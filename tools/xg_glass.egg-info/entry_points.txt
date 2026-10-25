@@ -1,0 +1,2 @@
+[console_scripts]
+xg-glass = xg_glass_cli.cli:main
