@@ -107,6 +107,11 @@ class SimulatorIosGlassesClient(
         return Result.failure(GlassesError.Unsupported("Simulator (iOS) mic not implemented"))
     }
 
+    override suspend fun ocrExtract(data: ByteArray): Result<OcrResult> =
+        Result.failure(
+            GlassesError.Unsupported("Simulator (iOS) OCR not implemented"),
+        )
+
     @OptIn(ExperimentalForeignApi::class)
     private fun renderPlaceholderJpeg(width: Int, height: Int, quality: Double): ByteArray {
         val rendererFormat = UIGraphicsImageRendererFormat.defaultFormat()

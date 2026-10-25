@@ -36,6 +36,7 @@ import com.xgglass.core.MicrophoneSession
 import com.xgglass.core.PcmFormat
 import com.xgglass.core.PhotoQuality
 import com.xgglass.core.PlayAudioOptions
+import com.xgglass.core.OcrResult
 import com.xgglass.core.android.playPcmViaAudioTrack
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
@@ -202,6 +203,10 @@ class RokidGlassesClient(
             val err = (e as? GlassesError) ?: GlassesError.Transport("Rokid capture failed: ${e.message}", e)
             Result.failure(err)
         }
+    }
+
+    override suspend fun ocrExtract(data: ByteArray): Result<OcrResult> {
+        return Result.failure(GlassesError.Unsupported("OCR extraction not implemented for Rokid"))
     }
 
     override suspend fun display(text: String, options: DisplayOptions): Result<Unit> {

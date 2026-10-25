@@ -15,6 +15,7 @@ import com.xgglass.core.GlassesModel
 import com.xgglass.core.MicrophoneOptions
 import com.xgglass.core.MicrophoneSession
 import com.xgglass.core.PlayAudioOptions
+import com.xgglass.core.OcrResult
 import com.xgglass.core.PushMicrophoneSession
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.ObjCSignatureOverride
@@ -318,6 +319,13 @@ class EvenIosGlassesClient(
 
     override fun mapConnectError(error: Exception): GlassesError =
         (error as? GlassesError) ?: GlassesError.Transport("Even G1 iOS connect failed: ${error.message}", error)
+
+    override suspend fun ocrExtract(imageData: ByteArray): Result<OcrResult> =
+        Result.failure(
+            GlassesError.Unsupported(
+                "Even Realities G1 adapter does not support OCR extraction.",
+            ),
+        )
 
     private suspend fun awaitPoweredOn(manager: CBCentralManager) {
         when (manager.state) {

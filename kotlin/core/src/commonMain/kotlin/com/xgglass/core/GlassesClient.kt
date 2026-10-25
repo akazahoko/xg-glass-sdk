@@ -80,4 +80,12 @@ interface GlassesClient {
                 "${model.name} does not support startVideoStream; check DeviceCapabilities.canStreamVideo"
             )
         )
+    
+    /**
+     * Extract text from an image or video frame using optical character recognition.
+     *
+     * @param data Image or video frame data (JPEG, PNG, etc.)
+     * @return Result containing extracted text and language information
+     */
+    suspend fun ocrExtract(data: ByteArray): Result<OcrResult>
 }

@@ -46,6 +46,7 @@ import com.xgglass.core.PlayAudioOptions
 import com.xgglass.core.PushVideoStreamSession
 import com.xgglass.core.VideoFormat
 import com.xgglass.core.VideoFrame
+import com.xgglass.core.OcrResult
 import com.xgglass.core.VideoFrameEncoding
 import com.xgglass.core.VideoStreamOptions
 import com.xgglass.core.VideoStreamSession
@@ -275,6 +276,10 @@ class InmoRuntimeGlassesClient(
                     ?: GlassesError.Transport("INMO startVideoStream failed: ${e.message ?: e::class.java.simpleName}", e)
             )
         }
+    }
+
+    override suspend fun ocrExtract(data: ByteArray): Result<OcrResult> {
+        return Result.failure(GlassesError.Unsupported("OCR extraction not implemented for Inmo Runtime device"))
     }
 
     override suspend fun display(text: String, options: DisplayOptions): Result<Unit> {

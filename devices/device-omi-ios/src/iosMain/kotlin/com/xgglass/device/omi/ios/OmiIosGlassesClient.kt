@@ -282,6 +282,13 @@ class OmiIosGlassesClient(
     override fun mapConnectError(error: Exception): GlassesError =
         (error as? GlassesError) ?: GlassesError.Transport("Omi connect failed: ${error.message}", error)
 
+    override suspend fun ocrExtract(data: ByteArray): Result<OcrResult> =
+        Result.failure(
+            GlassesError.Unsupported(
+                "Omi Realities adapter does not support OCR extraction.",
+            ),
+        )
+
     override fun publishConnectedState(): Boolean {
         // Base resumes on the caller's dispatcher after the CoreBluetooth main queue.
         // Coordinate publication with main-queue teardown so a disconnected link stays down.

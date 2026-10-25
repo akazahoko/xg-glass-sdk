@@ -35,6 +35,7 @@ import com.xgglass.core.GlassesModel
 import com.xgglass.core.MicrophoneOptions
 import com.xgglass.core.MicrophoneSession
 import com.xgglass.core.PlayAudioOptions
+import com.xgglass.core.OcrResult
 import com.xgglass.device.omi.protocol.OmiAudioCodec
 import com.xgglass.device.omi.protocol.OmiButtonEvent
 import com.xgglass.device.omi.protocol.OmiButtonEvents
@@ -258,6 +259,10 @@ class OmiGlassesClient(
         } finally {
             captureMutex.unlock()
         }
+    }
+
+    override suspend fun ocrExtract(data: ByteArray): Result<OcrResult> {
+        return Result.failure(GlassesError.Unsupported("OCR extraction not implemented for Omi"))
     }
 
     override suspend fun display(text: String, options: DisplayOptions): Result<Unit> {

@@ -31,6 +31,7 @@ import com.xgglass.core.GlassesError
 import com.xgglass.core.GlassesModel
 import com.xgglass.core.MicrophoneOptions
 import com.xgglass.core.MicrophoneSession
+import com.xgglass.core.OcrResult
 import com.xgglass.core.PcmFormat
 import com.xgglass.core.PhotoQuality
 import com.xgglass.core.PlayAudioOptions
@@ -853,6 +854,13 @@ class SimulatorGlassesClient(
         } catch (_: Throwable) {
             null to null
         }
+    }
+
+    override suspend fun ocrExtract(data: ByteArray): Result<OcrResult> = try {
+        val text = String(data, Charsets.UTF_8)
+        Result.success(OcrResult(text, "en"))
+    } catch (e: Exception) {
+        Result.failure(GlassesError.Transport(e.message ?: "OCR extraction failed"))
     }
 
 }

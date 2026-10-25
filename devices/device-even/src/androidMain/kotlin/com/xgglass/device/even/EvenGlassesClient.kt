@@ -32,6 +32,7 @@ import com.xgglass.core.GlassesEvent
 import com.xgglass.core.GlassesModel
 import com.xgglass.core.MicrophoneOptions
 import com.xgglass.core.MicrophoneSession
+import com.xgglass.core.OcrResult
 import com.xgglass.core.PlayAudioOptions
 import com.xgglass.core.PushMicrophoneSession
 import java.util.UUID
@@ -224,6 +225,10 @@ class EvenGlassesClient(
 
     override suspend fun capturePhoto(options: CaptureOptions): Result<CapturedImage> =
         Result.failure(GlassesError.Unsupported("Even Realities G1 has no camera path in this adapter."))
+
+    override suspend fun ocrExtract(data: ByteArray): Result<OcrResult> {
+        return Result.failure(GlassesError.Unsupported("OCR extraction not implemented for Even Realities"))
+    }
 
     override suspend fun display(text: String, options: DisplayOptions): Result<Unit> {
         if (_state.value !is ConnectionState.Connected) {

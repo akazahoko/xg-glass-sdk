@@ -54,6 +54,7 @@ import com.xgglass.core.android.openAndroidMicrophone
 import com.xgglass.core.android.playEncodedViaMediaPlayer
 import com.xgglass.core.android.stopEncodedPlayback
 import com.xgglass.core.android.playPcmViaAudioTrack
+import com.xgglass.core.OcrResult
 import com.xgglass.core.android.rayNeoPcmBufferSize
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -254,6 +255,10 @@ class RayNeoRuntimeGlassesClient(
                     ?: GlassesError.Transport("RayNeo startVideoStream failed: ${e.message ?: e::class.java.simpleName}", e)
             )
         }
+    }
+
+    override suspend fun ocrExtract(data: ByteArray): Result<OcrResult> {
+        return Result.failure(GlassesError.Unsupported("OCR extraction not implemented for RayNeo Runtime device"))
     }
 
     override suspend fun display(text: String, options: DisplayOptions): Result<Unit> {

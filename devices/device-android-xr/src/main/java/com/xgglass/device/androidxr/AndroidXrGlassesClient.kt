@@ -13,6 +13,7 @@ import com.xgglass.core.GlassesModel
 import com.xgglass.core.MicrophoneOptions
 import com.xgglass.core.MicrophoneSession
 import com.xgglass.core.PlayAudioOptions
+import com.xgglass.core.OcrResult
 
 /**
  * Proof-of-concept scaffold for Google Android XR projected AI glasses.
@@ -82,6 +83,10 @@ class AndroidXrGlassesClient(
         } catch (e: Exception) {
             Result.failure(mapError("capturePhoto", e))
         }
+    }
+
+    override suspend fun ocrExtract(data: ByteArray): Result<OcrResult> {
+        return Result.failure(GlassesError.Unsupported("OCR extraction not implemented for Android XR device"))
     }
 
     override suspend fun display(text: String, options: DisplayOptions): Result<Unit> {

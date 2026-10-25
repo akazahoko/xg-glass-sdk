@@ -13,6 +13,7 @@ import com.xgglass.core.MicrophoneOptions
 import com.xgglass.core.MicrophoneSession
 import com.xgglass.core.PlayAudioOptions
 import com.xgglass.core.PushMicrophoneSession
+import com.xgglass.core.OcrResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -151,6 +152,10 @@ class FrameGlassesClient(
             }
             session
         }
+    }
+
+    override suspend fun ocrExtract(data: ByteArray): Result<OcrResult> {
+        return Result.failure(GlassesError.Unsupported("ocrExtract on Frame"))
     }
 
     internal fun resolveBridgeStateTransition(
