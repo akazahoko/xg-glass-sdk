@@ -1,5 +1,7 @@
 package com.example.xgglassapp.logic
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import com.xgglass.appcontract.AIApiSettings
 import com.xgglass.appcontract.UniversalAppContext
 import com.xgglass.appcontract.UniversalAppEntrySimple
@@ -9,9 +11,15 @@ import com.xgglass.appcontract.UserSettingInputType
 import com.xgglass.core.AudioSource
 import com.xgglass.core.CaptureOptions
 import com.xgglass.core.CapturedImage
+import com.xgglass.core.DisplayImage
+import com.xgglass.core.DisplayImageOptions
 import com.xgglass.core.DisplayOptions
+import com.xgglass.core.GlassesModel
+import com.xgglass.core.ImageEncoding
+import com.xgglass.core.ImageScaleMode
 import com.xgglass.core.PlayAudioOptions
 import com.xgglass.core.VideoStreamOptions
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -50,9 +58,29 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             speakWelcomeCommand(),
             describeSceneCommand(),
             readTextCommand(),
+            enlargeViewCommand(),
+            askVoiceCommand(),
             startObstacleModeCommand(),
             stopObstacleModeCommand(),
         )
+    }
+
+    fun isObstacleModeRunning(): Boolean = obstacleJob?.isActive == true
+
+    suspend fun onTap(ctx: UniversalAppContext, count: Int): Result<Unit> {
+        return if (count >= 2) {
+            readTextCommand().run(ctx)
+        } else {
+            describeSceneCommand().run(ctx)
+        }
+    }
+
+    suspend fun onLongPress(ctx: UniversalAppContext): Result<Unit> {
+        return if (isObstacleModeRunning()) {
+            stopObstacleModeCommand().run(ctx)
+        } else {
+            startObstacleModeCommand().run(ctx)
+        }
     }
 
     private fun isCantonese(settings: Map<String, String>): Boolean {
@@ -70,12 +98,8 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         )
     }
 
-    private suspend fun announce(ctx: UniversalAppContext, text: String, cantonese: Boolean) {
+    private suspend fun speakOnly(ctx: UniversalAppContext, text: String, cantonese: Boolean) {
         ctx.log(text)
-        if (ctx.client.capabilities.canDisplayText) {
-            ctx.client.display(text, DisplayOptions())
-        }
-
         if (ctx.client.capabilities.canPlayAudioBytes) {
             val synth = MultilingualTts.synthesizeToWav(text, cantonese)
             if (synth.isSuccess) {
@@ -114,6 +138,13 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         }
     }
 
+    private suspend fun announce(ctx: UniversalAppContext, text: String, cantonese: Boolean) {
+        if (ctx.client.capabilities.canDisplayText) {
+            ctx.client.display(text, DisplayOptions())
+        }
+        speakOnly(ctx, text, cantonese)
+    }
+
     private fun speakWelcomeCommand(): UniversalCommand = object : UniversalCommand {
         override val id: String = "speak_welcome"
         override val title: String = "Speak Welcome (Test TTS)"
@@ -139,6 +170,19 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         }
     }
 
+    private suspend fun captureOrTestPhoto(ctx: UniversalAppContext): Result<CapturedImage> {
+        if (ctx.environment.model == GlassesModel.SIMULATOR) {
+            val testBytes = TestPhotoStore.loadBytesOrNull()
+            if (testBytes != null && testBytes.isNotEmpty()) {
+                ctx.log("Using test photo (${testBytes.size / 1024} KB)")
+                return Result.success(
+                    CapturedImage(jpegBytes = testBytes, sourceModel = ctx.environment.model)
+                )
+            }
+        }
+        return ctx.client.capturePhoto(CaptureOptions())
+    }
+
     private fun describeSceneCommand(): UniversalCommand = object : UniversalCommand {
         override val id: String = "describe_scene"
         override val title: String = "Describe Scene"
@@ -149,7 +193,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             }
 
             ctx.log("describe_scene: capturing photo")
-            val image = ctx.client.capturePhoto(CaptureOptions()).getOrElse { error ->
+            val image = captureOrTestPhoto(ctx).getOrElse { error ->
                 ctx.log("describe_scene: failed: ${error.message ?: error::class.simpleName}")
                 return Result.failure(error)
             }
@@ -220,7 +264,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             }
 
             ctx.log("read_text: capturing photo")
-            val image = ctx.client.capturePhoto(CaptureOptions()).getOrElse { error ->
+            val image = captureOrTestPhoto(ctx).getOrElse { error ->
                 ctx.log("read_text: failed: ${error.message ?: error::class.simpleName}")
                 return Result.failure(error)
             }
@@ -228,12 +272,26 @@ class BlindHelperEntry : UniversalAppEntrySimple {
 
             val kb = (image.jpegBytes.size + 1023) / 1024
             val cantonese = isCantonese(ctx.settings)
+
+            // Hybrid OCR: 1) Try fast on-device Google ML Kit OCR first (offline & free)
+            val ocrStart = System.currentTimeMillis()
+            val ocrResult = ctx.client.ocrExtract(image.jpegBytes)
+            val ocrMs = System.currentTimeMillis() - ocrStart
+            val ocr = ocrResult.getOrNull()
+            if (ocr != null && ocr.text.isNotBlank()) {
+                ctx.log("read_text: ML Kit OCR $ocrMs ms (lang=${ocr.language}, ${ocr.text.length} chars)")
+                announce(ctx, ocr.text, cantonese)
+                return Result.success(Unit)
+            }
+            ctx.log("read_text: ML Kit returned no text / unsupported ($ocrMs ms); falling back to Vision AI")
+
+            // 2) Fallback to Vision AI when ML Kit finds no text or device doesn't support it
             val config = buildAiConfig(ctx.settings)
             if (config.apiKey.isBlank()) {
                 val demoMessage = if (cantonese) {
-                    "已經影咗相（${kb} KB）。示範模式：請喺設定輸入 API 金鑰以啟用真實文字朗讀。"
+                    "已經影咗相（${kb} KB）。本機 OCR 未搵到清晰文字；請喺 AI 設定輸入金鑰以啟用 AI 文字朗讀備援。"
                 } else {
-                    "Photo captured (${kb} KB). Demo mode: add an API key in AI Settings to enable real text reading."
+                    "Photo captured (${kb} KB). On-device OCR found no clear text. Add an API key in AI Settings to enable Vision AI fallback."
                 }
                 announce(ctx, demoMessage, cantonese)
                 return Result.success(Unit)
@@ -269,6 +327,247 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 },
                 onFailure = { error ->
                     ctx.log("read_text: AI failed: ${error.message ?: error::class.simpleName}")
+                    val errText = if (cantonese) {
+                        "唔好意思，AI 連線失敗，請檢查網絡或者 API 設定。"
+                    } else {
+                        "Sorry, AI request failed. Please check your internet or API settings."
+                    }
+                    announce(ctx, errText, cantonese)
+                    Result.failure(error)
+                },
+            )
+        }
+    }
+
+    private suspend fun cropCenterAndUpscale(
+        jpegBytes: ByteArray,
+        cropFraction: Float = 0.45f,
+        targetWidth: Int = 640,
+    ): ByteArray? = withContext(Dispatchers.Default) {
+        val original = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size)
+            ?: return@withContext null
+        try {
+            val cropW = (original.width * cropFraction).toInt().coerceIn(1, original.width)
+            val cropH = (original.height * cropFraction).toInt().coerceIn(1, original.height)
+            val startX = ((original.width - cropW) / 2).coerceAtLeast(0)
+            val startY = ((original.height - cropH) / 2).coerceAtLeast(0)
+
+            val cropped = Bitmap.createBitmap(original, startX, startY, cropW, cropH)
+            try {
+                val scale = targetWidth.toFloat() / cropW.coerceAtLeast(1).toFloat()
+                val outW = targetWidth.coerceAtLeast(1)
+                val outH = (cropH * scale).toInt().coerceAtLeast(1)
+                val scaled = Bitmap.createScaledBitmap(cropped, outW, outH, true)
+                try {
+                    ByteArrayOutputStream().use { out ->
+                        scaled.compress(Bitmap.CompressFormat.JPEG, 88, out)
+                        out.toByteArray()
+                    }
+                } finally {
+                    if (scaled !== cropped) scaled.recycle()
+                }
+            } finally {
+                if (cropped !== original) cropped.recycle()
+            }
+        } finally {
+            original.recycle()
+        }
+    }
+
+    private fun enlargeViewCommand(): UniversalCommand = object : UniversalCommand {
+        override val id: String = "enlarge_view"
+        override val title: String = "Enlarge View (2.2x)"
+
+        override suspend fun run(ctx: UniversalAppContext): Result<Unit> {
+            if (!ctx.client.capabilities.canCapturePhoto) {
+                return Result.failure(IllegalStateException("enlarge_view: selected device cannot capture photos"))
+            }
+
+            ctx.log("enlarge_view: capturing photo")
+            val image = captureOrTestPhoto(ctx).getOrElse { error ->
+                ctx.log("enlarge_view: failed: ${error.message ?: error::class.simpleName}")
+                return Result.failure(error)
+            }
+            ctx.onCapturedImage?.invoke(image)
+
+            val enlargedBytes = cropCenterAndUpscale(image.jpegBytes)
+                ?: return Result.failure(IllegalStateException("enlarge_view: failed to decode image"))
+
+            if (ctx.client.capabilities.canDisplayImages) {
+                ctx.client.displayImage(
+                    DisplayImage(bytes = enlargedBytes, encoding = ImageEncoding.JPEG),
+                    DisplayImageOptions(scaleMode = ImageScaleMode.FIT),
+                )
+            }
+            ctx.log("enlarge_view: displayed 2.2x center crop (${enlargedBytes.size / 1024} KB)")
+
+            val cantonese = isCantonese(ctx.settings)
+            val config = buildAiConfig(ctx.settings)
+            if (config.apiKey.isBlank()) {
+                val msg = if (cantonese) {
+                    "已經放大畫面中央 2.2 倍並顯示。"
+                } else {
+                    "Enlarged center view displayed at 2.2x zoom."
+                }
+                speakOnly(ctx, msg, cantonese)
+                return Result.success(Unit)
+            }
+
+            val systemPrompt = if (cantonese) {
+                "你係智能眼鏡入面嘅放大鏡輔助助手。請用自然香港廣東話（繁體中文）簡潔描述呢張放大咗嘅畫面中央細節或者文字，唔好用 markdown 符號，限一至兩句。"
+            } else {
+                "You are a magnifier assistant inside smart glasses for a low-vision user. Briefly describe the zoomed-in center object, details, or any visible text in 1 to 2 sentences. Do not use markdown symbols."
+            }
+            val userPrompt = if (cantonese) {
+                "呢張係畫面中央放大 2.2 倍嘅相。請講出主要細節或者文字。"
+            } else {
+                "This is a 2.2x enlarged crop of the center view. Describe the key details or any visible text."
+            }
+
+            ctx.log("enlarge_view: calling AI...")
+            val result = AiClient.analyzeImage(
+                config = config,
+                jpegBytes = enlargedBytes,
+                systemPrompt = systemPrompt,
+                userPrompt = userPrompt,
+                maxTokens = 1024,
+                detail = "high",
+            )
+            return result.fold(
+                onSuccess = { res ->
+                    ctx.log("enlarge_view: AI ${res.latencyMs} ms (${res.resolvedModel})")
+                    speakOnly(ctx, res.text, cantonese)
+                    Result.success(Unit)
+                },
+                onFailure = { error ->
+                    ctx.log("enlarge_view: AI failed: ${error.message ?: error::class.simpleName}")
+                    val fallback = if (cantonese) {
+                        "已經放大畫面中央 2.2 倍並顯示，但 AI 描述失敗。"
+                    } else {
+                        "Enlarged center view displayed at 2.2x zoom, but AI description failed."
+                    }
+                    speakOnly(ctx, fallback, cantonese)
+                    Result.success(Unit)
+                },
+            )
+        }
+    }
+
+    private fun askVoiceCommand(): UniversalCommand = object : UniversalCommand {
+        override val id: String = "ask_voice"
+        override val title: String = "Ask Question (Voice)"
+
+        override suspend fun run(ctx: UniversalAppContext): Result<Unit> {
+            val cantonese = isCantonese(ctx.settings)
+            val prompt = if (cantonese) "請講。" else "Listening."
+            announce(ctx, prompt, cantonese)
+
+            ctx.log("ask_voice: listening (${if (cantonese) "yue-Hant-HK" else "en-US"})...")
+            val question = VoiceRecognizer.listenOnce(cantonese).getOrElse { err ->
+                ctx.log("ask_voice: recognition failed: ${err.message ?: err::class.simpleName}")
+                val retryMsg = if (cantonese) {
+                    "聽唔到你講嘢，請檢查咪高峰設定再試一次。"
+                } else {
+                    "I didn't hear a question. Please check microphone access and try again."
+                }
+                announce(ctx, retryMsg, cantonese)
+                return Result.failure(err)
+            }
+
+            val heardMsg = if (cantonese) "聽到：$question" else "Heard: $question"
+            ctx.log(heardMsg)
+            if (ctx.client.capabilities.canDisplayText) {
+                ctx.client.display(heardMsg, DisplayOptions())
+            }
+
+            val lower = question.lowercase()
+            if (
+                lower.contains("stop obstacle") ||
+                lower.contains("stop warning") ||
+                question.contains("停止障礙") ||
+                question.contains("停障礙") ||
+                question.contains("關閉障礙")
+            ) {
+                return stopObstacleModeCommand().run(ctx)
+            }
+            if (
+                lower.contains("start obstacle") ||
+                lower.contains("obstacle mode") ||
+                question.contains("開障礙") ||
+                question.contains("障礙物偵測")
+            ) {
+                return startObstacleModeCommand().run(ctx)
+            }
+            if (
+                lower.contains("enlarge") ||
+                lower.contains("zoom") ||
+                question.contains("放大")
+            ) {
+                return enlargeViewCommand().run(ctx)
+            }
+            if (
+                lower.contains("read text") ||
+                lower.contains("read this") ||
+                lower.contains("read sign") ||
+                question.contains("讀字") ||
+                question.contains("讀文字") ||
+                question.contains("讀出")
+            ) {
+                return readTextCommand().run(ctx)
+            }
+
+            if (!ctx.client.capabilities.canCapturePhoto) {
+                return Result.failure(IllegalStateException("ask_voice: selected device cannot capture photos"))
+            }
+
+            ctx.log("ask_voice: capturing photo for Q&A")
+            val image = captureOrTestPhoto(ctx).getOrElse { error ->
+                ctx.log("ask_voice: capture failed: ${error.message ?: error::class.simpleName}")
+                return Result.failure(error)
+            }
+            ctx.onCapturedImage?.invoke(image)
+
+            val config = buildAiConfig(ctx.settings)
+            if (config.apiKey.isBlank()) {
+                val demoMsg = if (cantonese) {
+                    "我聽到：$question。示範模式：請喺 AI 設定輸入金鑰以啟用 AI 回答。"
+                } else {
+                    "I heard: $question. Demo mode: add an API key in AI Settings for AI answers."
+                }
+                announce(ctx, demoMsg, cantonese)
+                return Result.success(Unit)
+            }
+
+            val systemPrompt = if (cantonese) {
+                "你係一對智能眼鏡入面嘅視障輔助助手。請根據相機影到嘅畫面，用自然香港廣東話（繁體中文）簡潔清晰咁回答用戶嘅問題，唔好用 markdown 符號，限一至兩句。"
+            } else {
+                "You are an assistive guide inside smart glasses for a blind user. Answer the user's question about the camera image concisely in 1 to 2 sentences. Do not use markdown symbols."
+            }
+            val userPrompt = if (cantonese) {
+                "用戶問：「$question」請根據呢張相回答。"
+            } else {
+                "The user asks: \"$question\". Answer concisely based on this image."
+            }
+
+            ctx.log("ask_voice: calling AI...")
+            val result = AiClient.analyzeImage(
+                config = config,
+                jpegBytes = image.jpegBytes,
+                systemPrompt = systemPrompt,
+                userPrompt = userPrompt,
+                maxTokens = 1024,
+                detail = "high",
+            )
+            return result.fold(
+                onSuccess = { res ->
+                    ctx.log(
+                        "ask_voice: AI ${res.latencyMs} ms (${res.resolvedModel}, ${res.compressedBytes / 1024} KB)"
+                    )
+                    announce(ctx, res.text, cantonese)
+                    Result.success(Unit)
+                },
+                onFailure = { error ->
+                    ctx.log("ask_voice: AI failed: ${error.message ?: error::class.simpleName}")
                     val errText = if (cantonese) {
                         "唔好意思，AI 連線失敗，請檢查網絡或者 API 設定。"
                     } else {
@@ -326,6 +625,8 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                     }
                 }
 
+                val modeStartMs = System.currentTimeMillis()
+                var speakJob: Job? = null
                 var checkCount = 0
                 var totalLatencyMs = 0L
                 var lastSpokenWarning = ""
@@ -333,14 +634,14 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 var lastDemoLogAtMs = 0L
 
                 val systemPrompt = if (cantonese) {
-                    "你係智能眼鏡入面嘅實時障礙物安全助手。只留意即時行路危險（樓梯、級位、路緣、車輛、單車、燈柱、門、牆、障礙物、濕滑地面）。如果前面安全無即時危險，只回覆「SAFE」。如果有危險，只用十個字以內講出危險同方向（左邊、右邊、前面），用廣東話繁體字。"
+                    "你係智能眼鏡入面嘅實時行路障礙物助手。只報告你清晰見到、直接擋住前面行路路徑嘅實體障礙物或者人（例如企喺或坐喺路中間嘅人、行李袋、路緣、樓梯級位、燈柱、門、牆、傢俬，或者清晰見到嘅單車/車輛）。絕對唔好靠估或者虛構睇唔到嘅車同單車。如果前面條路暢通，或者唔肯定，只回覆「SAFE」。如果有清晰障礙物，只用十個字以內講出物件同方向（前面、左邊、右邊），用廣東話繁體字。"
                 } else {
-                    "You are a real-time walking hazard detector inside smart glasses for a blind user. Check only for immediate physical walking hazards directly ahead or close to the user (stairs, step down, curbs, vehicles, bikes, poles, doors, walls, obstacles, wet floor). If the path is clear with no immediate hazard, reply with ONLY SAFE. If there IS a hazard, reply with ONLY a very short warning under 10 words stating the hazard and direction (left, right, ahead)."
+                    "You are a real-time walking obstacle detector inside smart glasses for a blind user. Report only clearly visible physical objects or people blocking the walking path ahead (person standing or sitting in the way, bags/luggage, curb, stairs/steps, pole, door, wall, furniture, or a clearly visible bike/vehicle). NEVER guess or invent cars or bikes if not clearly visible. If the path is clear or you are unsure, reply with ONLY SAFE. If there IS a clear obstacle, reply with ONLY a very short warning under 10 words stating the object and direction (ahead, left, right)."
                 }
                 val userPrompt = if (cantonese) {
-                    "檢查呢格畫面有冇即時障礙物或者危險。"
+                    "檢查呢格畫面有冇清晰擋路嘅障礙物或者人。唔肯定就答 SAFE。"
                 } else {
-                    "Check this frame for immediate walking hazards."
+                    "Check this frame for any clearly visible object or person blocking the walking path. If unsure or clear, reply SAFE."
                 }
 
                 try {
@@ -397,6 +698,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                             userPrompt = userPrompt,
                             maxTokens = 512,
                             detail = "low",
+                            maxWidth = 384,
                         )
 
                         result.fold(
@@ -423,7 +725,13 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                                     val isRepeat = answer.equals(lastSpokenWarning, ignoreCase = true) &&
                                         (now - lastSpokenAtMs) < 5_000L
                                     if (!isRepeat) {
-                                        announce(ctx, answer, cantonese)
+                                        if (speakJob?.isActive != true) {
+                                            speakJob = launch {
+                                                announce(ctx, answer, cantonese)
+                                            }
+                                        } else {
+                                            ctx.log("Obstacle warning (queued/skipped TTS): $answer")
+                                        }
                                         lastSpokenWarning = answer
                                         lastSpokenAtMs = now
                                     }
@@ -431,13 +739,13 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                             },
                             onFailure = { err ->
                                 ctx.log("Obstacle check error: ${err.message ?: err::class.simpleName}")
-                                delay(2_500L)
+                                delay(2_000L)
                             },
                         )
 
                         val elapsed = System.currentTimeMillis() - loopStart
-                        if (elapsed < 1_500L) {
-                            delay(1_500L - elapsed)
+                        if (elapsed < 800L) {
+                            delay(800L - elapsed)
                         }
                     }
                 } catch (ce: CancellationException) {
@@ -445,14 +753,18 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 } catch (e: Exception) {
                     ctx.log("Obstacle mode error: ${e.message ?: e::class.simpleName}")
                 } finally {
+                    speakJob?.cancel()
                     collectorJob.cancel()
                     withContext(NonCancellable) {
                         runCatching { session.stop() }
                     }
                     obstacleJob = null
                     if (checkCount > 0) {
+                        val elapsedMs = (System.currentTimeMillis() - modeStartMs).coerceAtLeast(1L)
+                        val elapsedSecTenths = (elapsedMs / 100L) / 10.0
+                        val fpsTenths = ((checkCount * 10_000L) / elapsedMs) / 10.0
                         ctx.log(
-                            "Obstacle mode summary: $checkCount checks, avg latency ${totalLatencyMs / checkCount} ms"
+                            "Obstacle mode summary: $checkCount checks in ${elapsedSecTenths}s (~${fpsTenths} checks/s), avg AI latency ${totalLatencyMs / checkCount} ms"
                         )
                     }
                 }

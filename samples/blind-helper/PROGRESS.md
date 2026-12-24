@@ -1,0 +1,154 @@
+# Blind Helper — Development Progress & Next Steps
+
+> **Last updated:** 2026-12-25  
+> **Project:** HKUST ECE Final Year Project (FYP) — *AI Vision Glasses for Visually Impaired Users*  
+> **Supervisor:** Prof. Zili Meng (`zilim@ust.hk`)  
+> **System proposal:** [`../../doc/proposal-system.md`](../../doc/proposal-system.md)
+
+## 1. Key Deadlines
+
+| Date | Deliverable |
+|---|---|
+| **13 Jan 2027, 23:59** | **Progress report** (Canvas + FYPMS) and **mid-term poster** (FYPMS) |
+| **25 Jan 2027** | Poster stands set up (LTK & LTJ communal area) |
+| **27 Jan 2027, before 1:00 PM** | Print & mount poster (up to HKD 200 reimbursed) |
+| **27 Jan 2027, 1:45 PM** | Mid-term Progress Day registration & ~5-minute poster pitch (2:00–5:30 PM, LTK) |
+
+---
+
+## 2. Everything Built & Changed (2026-12-24 to 2026-12-25)
+
+### Environment & Project Structure
+- Set up Android Studio (SDK Platform 36.1, Build Tools 36.0.0, Emulator API 37 with **WHPX** hardware acceleration), managed **JDK 21** (`~/.xg-glass/jdk/`), and `yt-dlp` for video-based simulator testing.
+- Moved the app into the team repository at **`samples/blind-helper/`** following the repo's `samples/` convention, with relative SDK references pointing to `../..`.
+- Configured [`xg-glass.yaml`](xg-glass.yaml) with **`devices: [rokid, simulator]`** (removed **Omi**, which has no camera or speaker).
+- Note on AI access in Hong Kong: Google AI Studio's free Gemini API is **region-blocked in HK**. We use the **HKUST GenAI API** (`https://hkust.azure-api.net/hkust-genai/v1/`, no VPN required) with the `api-key` header, giving access to Gemini, OpenAI, DeepSeek, and Qwen vision models from one OpenAI-compatible endpoint.
+
+### Added / Modified Files
+
+#### `samples/blind-helper/`
+- [`xgglass_app_logic/.../MultilingualTts.kt`](xgglass_app_logic/src/main/java/com/example/xgglassapp/logic/MultilingualTts.kt) *(new)*
+  - Fixes the SDK's English-only `playAudio(Tts(...))` limitation.
+  - Selects local Hong Kong Cantonese (`yue-hk-x-yud-local`, `yue-HK`) when Language is `yue` and `en-US` when Language is `en`.
+  - Synthesizes speech to a temp WAV file and plays via `AudioSource.RawBytes`, with fallback to direct `TextToSpeech.speak()`.
+- [`xgglass_app_logic/.../AiClient.kt`](xgglass_app_logic/src/main/java/com/example/xgglassapp/logic/AiClient.kt) *(new)*
+  - Lightweight OpenAI-compatible HTTP client using built-in `HttpURLConnection` + `org.json` (zero extra Gradle dependencies).
+  - Auto-selects `api-key` header for `azure-api.net` (HKUST GenAI API) and `Authorization: Bearer` for direct DeepSeek/OpenAI.
+  - Compresses JPEGs (configurable `maxWidth`: `640 px` default, `384 px` for Obstacle Mode) before Base64 upload.
+  - Measures and logs per-request latency (ms) and resolved model name.
+  - Defaults to `gemini-2.5-flash-lite` with `max_tokens = 1024` (prevents thinking-token truncation) and surfaces `finish_reason` on empty responses.
+  - Automatically maps legacy `deepseek-flash` setting to `deepseek/deepseek-v4-flash` on HKUST Azure.
+- [`xgglass_app_logic/.../VoiceRecognizer.kt`](xgglass_app_logic/src/main/java/com/example/xgglassapp/logic/VoiceRecognizer.kt) *(new)*
+  - Wraps Android `SpeechRecognizer` on `Dispatchers.Main` for single-utterance listening in **`en-US`** or **`yue-Hant-HK`**.
+  - Maps recognition error codes to clear messages and always cancels/destroys the recognizer cleanly.
+- [`xgglass_app_logic/.../TestPhotoStore.kt`](xgglass_app_logic/src/main/java/com/example/xgglassapp/logic/TestPhotoStore.kt) *(new)*
+  - Stores an optional local JPEG (`files/test_photo.jpg`) for simulator testing of menus, signs, and labels without changing the SDK camera layer.
+- [`xgglass_app_logic/.../BlindHelperEntry.kt`](xgglass_app_logic/src/main/java/com/example/xgglassapp/logic/BlindHelperEntry.kt) *(rewritten from `ExampleAppEntry.kt`)*
+  - **Settings (`▶ AI Settings`):** `API Base URL`, `Model`, `API Key` (stored in Android `SecureStore`), `Language (en / yue)`.
+  - **`Speak Welcome (Test TTS)`:** EN / Cantonese speech check.
+  - **`Describe Scene`:** 1–2 concise spoken sentences describing objects, layout, and obstacles (with Demo Mode fallback when API key is blank).
+  - **`Read Text` (`mode_ocr`, Hybrid):** tries fast on-device `client.ocrExtract()` first; falls back to Vision AI (`detail = "high"`) if no text is found or device returns unsupported.
+  - **`Enlarge View (2.2x)` (`mode_enlarge`):** crops center `45% × 45%`, smoothly upscales to `640 px` wide, displays it via `client.displayImage()`, and speaks zoomed-in details without clearing the displayed image.
+  - **`Ask Question (Voice)`:** listens via `VoiceRecognizer`, routes voice commands (*"read text"*, *"enlarge/zoom"*, *"start/stop obstacle"*, *"讀字"*, *"放大"*, *"開/停障礙物"*), or answers spoken questions about the camera image.
+  - **`Start / Stop Obstacle Mode` (`mode_obstacles`):** streams frames continuously, uses `384 px` JPEGs + `max_tokens = 512`, runs TTS **non-blocking** so AI keeps checking the next frame, suppresses duplicate warnings for 5 s, stays quiet on `SAFE`, forbids guessing cars/bikes, explicitly watches for blocking people/objects, and logs effective `checks/s` + avg latency on stop.
+  - **Gesture hooks:** `onTap(count)` (single tap → Describe Scene; double tap → Read Text) and `onLongPress()` (toggle Obstacle Mode).
+- [`app/src/main/java/com/example/xgglassapp/MainActivity.kt`](app/src/main/java/com/example/xgglassapp/MainActivity.kt)
+  - Initializes `MultilingualTts`, `VoiceRecognizer`, and `TestPhotoStore`.
+  - Wires `GlassesEvent.Tap` and `GlassesEvent.LongPress` using `collect` (not `collectLatest`) so log events never cancel gesture handling.
+  - Adds **`Pick Test Photo`** and **`Clear Test Photo`** buttons in `SIMULATOR` mode and displays saved test photo on connect.
+  - Removed `OmiGlassesClient` and updated `LOG_TAG` to `BlindHelper`.
+- [`app/src/main/AndroidManifest.xml`](app/src/main/AndroidManifest.xml) — renamed label to `Blind Helper`, pointed `com.xgglass.app_entry_class` to `BlindHelperEntry`, added `RECORD_AUDIO` and `<queries>` for `RecognitionService`.
+- [`app/src/main/res/layout/activity_main.xml`](app/src/main/res/layout/activity_main.xml) — wrapped layout in a `ScrollView` so expanded AI Settings and buttons are never clipped.
+- [`app/build.gradle.kts`](app/build.gradle.kts) — removed `xgglass-device-omi`, cleaned duplicate `buildConfigField` lines, and reset temporary `XG_SIM_VIDEO_PATH` to `""`.
+- [`settings.gradle.kts`](settings.gradle.kts) — renamed root project to `blind-helper` and removed Omi substitution.
+- [`.gitignore`](.gitignore) — ignores `*.keystore`, `*.jks`, `.env`, `.DS_Store`.
+
+#### `devices/device-simulator/`
+- [`build.gradle.kts`](../../devices/device-simulator/build.gradle.kts) — added bundled on-device OCR dependency `com.google.mlkit:text-recognition-chinese:16.0.1`.
+- [`SimulatorGlassesClient.kt`](../../devices/device-simulator/src/main/java/com/xgglass/device/sim/SimulatorGlassesClient.kt) — upgraded teammate's placeholder `ocrExtract()` (`String(data, UTF_8)`) to real on-device **Google ML Kit Chinese + Latin OCR**, returning `"zh"` when CJK characters are present and `"en"` otherwise, and releasing `ocrRecognizer` on `disconnect()`.
+- [`docs/ocr.md`](../../devices/device-simulator/docs/ocr.md) — updated docs to reflect real ML Kit implementation.
+
+---
+
+## 3. Measured Test Results & Key Findings (For Report & Poster)
+
+### A. Model Thinking-Token Truncation
+| Model | Latency | Result on `Describe Scene` (`max_tokens = 220`) |
+|---|---|---|
+| `gemini-2.5-flash` | `1931 ms` | Truncated after 6 chars (`你前面正對住`) — hidden thinking tokens exhausted `max_tokens`. Obstacle Mode (`80` tokens) returned empty choices. |
+| `gemini-2.5-flash-lite` | **`1477 ms`** | Complete natural Cantonese description (`你前面有一張電視櫃，上面放咗一部電視機，電視機左邊有一個綠色嘅小方塊。`). |
+
+**Fix applied:** Raised `max_tokens` to `1024` (Describe/Read/Enlarge/Voice Q&A) and `512` (Obstacle Mode), and switched default model to `gemini-2.5-flash-lite`.
+
+### B. Obstacle Mode v1 vs v2 (Tested on YouTube Short `7VyDBm8hzaQ`)
+| Version | Config | Avg AI Latency | Effective Rate | Accuracy Observation |
+|---|---|---|---|---|
+| **v1** | `640 px`, blocking TTS, `1.5 s` floor, example list incl. cars/bikes | `1146 ms` (`872–1519 ms`) | ~0.4–0.6 checks/s | False positives (`前面有車輛` / `前面有單車`) from prompt priming on yellow lines/cobblestones. |
+| **v2 (Quick Win)** | `384 px`, **non-blocking TTS**, `800 ms` floor, strict anti-hallucination prompt | `1107 ms` (`940–1084 ms` steady state) | ~0.5–1.0 checks/s *(~1/s while speaking)* | **Zero false car/bike alerts!** Accurately detected the person sitting on the curb (`前面有個人坐住。`). |
+
+*(Note: `Enlarge View (2.2x)` also worked in `1545 ms`: `畫面中央有幾個人著住長褸，行緊喺一條鋪滿石磚同埋有落葉嘅街度。`)*
+
+### C. On-Device ML Kit OCR Accuracy Audit (Bilingual 2-Column Menu, 43 KB JPEG)
+- **Latency:** `4228 ms` (first cold ML Kit model load on x86_64 emulator CPU; expected ~150–400 ms warmed up on a real phone).
+- **Volume:** Extracted `1148 chars`, raw Cantonese TTS WAV was `6.5 MB` (~**2 min 16 sec** of continuous speech).
+- **What worked well (~75–80% readable):**
+  - Preserved 2-column reading order cleanly (left set, then right set).
+  - Accurate on title (`熊本和牛夏至饗宴(一人前`, `Kumamoto Wagyu Summer Feast (One Person)`) and member prices (`HK$680 net`, `HK$800 net`).
+- **Critical errors caught (small font + 43 KB low-res JPEG):**
+  - **Price typos (high risk for blind users!):**
+    - `HK$1,180` → `HK21,180`
+    - `HK$780` → `HKS780`
+    - `HK$1,380` → `NKS180`
+    - `HK$980` → `HK2980`
+    - `HK$118` → `HKS138`
+  - **Small Chinese character errors:** `鐵板孔雀鮑魚` → `鹼板孔雀熱鱼`, `高菜山椒魚苗炒飯` → `高蘭山收魚炒飯`, `味噌汁` → `味喇汁`.
+  - **UX problem:** Reading **1,148 characters verbatim (2m16s)** is far too slow and overwhelming for a blind user.
+
+---
+
+## 4. What To Do Next (Prioritized Roadmap)
+
+### Priority 1 — Hybrid On-Device Object Detection *(Long-Term Obstacle Fix, \$0 cost)*
+Cloud-only VLM (~1 check/s) is borderline for slow walking and too slow for fast-moving cars/bikes.
+
+| Approach | Speed | Cost | Pros | Cons |
+|---|---|---|---|---|
+| **Cloud VLM only** *(current)* | ~0.8–1.2 FPS | Low (HKUST credit) | Understands stairs, curbs, wet floors, Cantonese naturally | Too slow for fast hazards; needs internet; occasional hallucinations |
+| **On-device YOLO / ML Kit Object Detection** | **~15–30 FPS (<50 ms)** | **\$0 (free)** | Real-time warnings, offline, zero API cost | Fixed trained classes only (misses stairs/curbs/glass doors); +5–15 MB APK; higher battery use |
+| **Hybrid** *(recommended target)* | **15–30 FPS + ~1 s context** | **\$0 safety + low API** | Instant local alerts for blocking people/vehicles/bags + Cloud VLM for complex hazards & descriptions | Slightly more engineering work |
+
+**Implementation plan:**
+1. Add **Google ML Kit Object Detection** or **YOLOv8n / YOLO11n (TFLite)** on the phone running over `startVideoStream()` frames.
+2. Estimate rough proximity from bounding-box height/area ratio + horizontal direction (left / center / right).
+3. Trigger short urgent audio/haptic alerts immediately when a large object enters the center walking zone.
+4. Keep Cloud VLM running on demand (or low frequency) for stairs, curbs, wet floors, and rich context.
+
+### Priority 2 — Smart OCR Summarization & Price Verification
+- In `readTextCommand()`:
+  - Keep fast offline **ML Kit OCR** for short signs/labels (`<= 150 chars`).
+  - When text is **long/dense** (`> 150 chars`, like a menu) or contains noisy characters/prices, **send the photo to Vision AI** to correct price typos and speak a **concise 10–15 second summary** (e.g., set names & price range) instead of 2+ minutes of raw text.
+  - Prompt the user to use **`Ask Question (Voice)`** for details (*"What's in Set A?"* / *"幾多錢？"*).
+
+### Priority 3 — Model Benchmark Table (for 13 Jan Report & 27 Jan Poster)
+Run the exact same test images and walking clips across:
+- `gemini-2.5-flash-lite`
+- `gemini-2.5-flash`
+- `deepseek/deepseek-v4-flash`
+- `gpt-4o-mini`
+- `qwen-vl`
+
+Record: **avg latency (ms)**, **false-positive rate**, **price/OCR accuracy**, and **Cantonese naturalness**.
+
+### Priority 4 — Custom HKUST Test Dataset
+Record 20–30 s phone videos (`.mp4`) around campus/HK streets covering:
+- Stairs / escalators / curbs
+- People & bags blocking walkways
+- Crosswalks & vehicles
+- Bilingual signs, lift panels, menus, and HKD banknotes
+
+Run via: `xg-glass run --sim --local_video C:\path\to\clip.mp4`
+
+### Priority 5 — Hardware Port & User Evaluation (Feb 2027+)
+- Deploy `samples/blind-helper` to assigned physical glasses (**Rokid / RayNeo / INMO**).
+- Verify BLE/Wi-Fi pairing, real camera latency, speaker clarity, and temple gesture mapping.
+- Conduct structured evaluation (latency CDF, accuracy, usability survey with blindfolded volunteers or NGO partners) and include a clear **safety disclaimer** (assistive aid, not a replacement for a cane or guide dog).

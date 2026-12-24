@@ -92,6 +92,7 @@ object AiClient {
         userPrompt: String,
         maxTokens: Int = 1024,
         detail: String = "low",
+        maxWidth: Int = 640,
     ): Result<AiResponse> = withContext(Dispatchers.IO) {
         val baseUrl = config.baseUrl.trim()
         val apiKey = config.apiKey.trim()
@@ -104,7 +105,7 @@ object AiClient {
 
         val endpointUrl = buildEndpointUrl(baseUrl)
         val resolvedModel = resolveModel(baseUrl, config.model)
-        val compressed = compressJpeg(jpegBytes)
+        val compressed = compressJpeg(jpegBytes, maxWidth = maxWidth)
         val base64Image = Base64.encodeToString(compressed, Base64.NO_WRAP)
 
         val payload = JSONObject().apply {

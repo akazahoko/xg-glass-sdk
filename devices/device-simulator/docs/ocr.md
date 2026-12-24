@@ -10,19 +10,15 @@ The [`SimulatorGlassesClient`](../../src/main/java/com/xgglass/device/sim/Simula
 
 ### Behavior
 
-The current simulator implementation provides a **dummy OCR function** that:
+The current simulator implementation uses **on-device Google ML Kit OCR (Chinese + Latin)** (`com.google.mlkit:text-recognition-chinese:16.0.1`):
 
-- Directly decodes image data as UTF-8 text
-- Returns all bytes interpreted as printable text with language code `"en"`
-- Maps exceptions to `GlassesError.Transport` errors
+- Decodes the JPEG/PNG `ByteArray` into an Android `Bitmap`
+- Runs ML Kit `TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())` on-device (offline, no API key required)
+- Returns extracted text and simple language detection (`"zh"` when CJK characters are present, otherwise `"en"`)
+- Maps failures to `GlassesError.Transport` errors
 
 ```kotlin
-override suspend fun ocrExtract(data: ByteArray): Result<OcrResult> = try {
-    val text = String(data, Charsets.UTF_8)
-    Result.success(OcrResult(text, "en"))
-} catch (e: Exception) {
-    Result.failure(GlassesError.Transport(e.message ?: "OCR extraction failed"))
-}
+override suspend fun ocrExtract(data: ByteArray): Result<OcrResult>
 ```
 
 ### Example Usage

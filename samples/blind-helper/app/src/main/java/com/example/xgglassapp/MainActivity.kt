@@ -37,7 +37,10 @@ import com.xgglass.core.GlassesClient
 import com.xgglass.core.GlassesModel
 import com.xgglass.core.ImageScaleMode
 import com.xgglass.core.android.SecureStore
+import com.example.xgglassapp.logic.BlindHelperEntry
 import com.example.xgglassapp.logic.MultilingualTts
+import com.example.xgglassapp.logic.TestPhotoStore
+import com.example.xgglassapp.logic.VoiceRecognizer
 import com.xgglass.device.rokid.RokidGlassesClient
 import com.xgglass.device.sim.SimulatorGlassesClient
 import kotlinx.coroutines.CancellationException
@@ -92,6 +95,7 @@ class MainActivity : AppCompatActivity() {
     private var connectJob: Job? = null
     private var stateJob: Job? = null
     private var eventsJob: Job? = null
+    private var gestureJob: Job? = null
     private var pendingConnectModel: GlassesModel? = null
     private var externalActivityContinuation: kotlinx.coroutines.CancellableContinuation<ExternalActivityResult>? = null
     private val externalActivityMutex = Mutex()
@@ -149,10 +153,32 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** Launcher for picking a simulator test photo (menu, sign, etc.). */
+    private val pickTestPhotoLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@registerForActivityResult
+        try {
+            val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            if (bytes == null || bytes.isEmpty()) {
+                appendLog("Test photo: selected file is empty.")
+                return@registerForActivityResult
+            }
+            TestPhotoStore.setBytes(bytes)
+            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            if (bmp != null) ivPreview.setImageBitmap(bmp)
+            appendLog("Test photo loaded (${bytes.size / 1024} KB)")
+        } catch (e: Exception) {
+            appendLog("Test photo: failed to load – ${e.message}")
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
         MultilingualTts.init(applicationContext)
+        VoiceRecognizer.init(applicationContext)
+        TestPhotoStore.init(applicationContext)
 
         tvStatus = findViewById(R.id.tvStatus)
         tvLog = findViewById(R.id.tvLog)
@@ -326,19 +352,57 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 eventsJob = launch {
-                    newClient.events.collectLatest { ev ->
+                    newClient.events.collect { ev ->
                         when (ev) {
                             is GlassesEvent.Log -> appendLog(ev.message)
                             is GlassesEvent.Warning -> appendLog("WARN: ${ev.message}")
-                            is GlassesEvent.Tap -> appendLog("TAP: ${ev.count}")
+                            is GlassesEvent.Tap -> {
+                                appendLog("TAP: ${ev.count}")
+                                val bh = entry as? BlindHelperEntry
+                                val activeClient = client
+                                if (bh != null && activeClient != null) {
+                                    if (gestureJob?.isActive == true) {
+                                        appendLog("Gesture ignored: previous action still running")
+                                    } else {
+                                        val env = HostEnvironment(hostKind = HostKind.PHONE, model = model)
+                                        gestureJob = scope.launch {
+                                            val r = bh.onTap(buildAppContext(env, activeClient), ev.count)
+                                            if (r.isFailure) {
+                                                appendLog("Tap action failed: ${r.exceptionOrNull()?.message ?: "unknown"}")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             is GlassesEvent.BatteryLevel -> appendLog("BATTERY: ${ev.percent}%")
-                            GlassesEvent.LongPress -> appendLog("LONG_PRESS")
+                            GlassesEvent.LongPress -> {
+                                appendLog("LONG_PRESS")
+                                val bh = entry as? BlindHelperEntry
+                                val activeClient = client
+                                if (bh != null && activeClient != null) {
+                                    val env = HostEnvironment(hostKind = HostKind.PHONE, model = model)
+                                    scope.launch {
+                                        val r = bh.onLongPress(buildAppContext(env, activeClient))
+                                        if (r.isFailure) {
+                                            appendLog("Long-press action failed: ${r.exceptionOrNull()?.message ?: "unknown"}")
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
 
                 val r = newClient.connect()
                 appendLog("connect(${model.name}) => ${r.isSuccess} ${r.exceptionOrNull()?.message ?: ""}")
+                if (model == GlassesModel.SIMULATOR && r.isSuccess) {
+                    val savedTestPhoto = TestPhotoStore.loadBytesOrNull()
+                    if (savedTestPhoto != null) {
+                        val bmp = BitmapFactory.decodeByteArray(savedTestPhoto, 0, savedTestPhoto.size)
+                        if (bmp != null) ivPreview.setImageBitmap(bmp)
+                        appendLog("Loaded saved test photo (${savedTestPhoto.size / 1024} KB)")
+                    }
+                }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
@@ -599,6 +663,18 @@ class MainActivity : AppCompatActivity() {
                     text = "Simulate Battery 77%"
                     setOnClickListener { simulatorClient.simulateBatteryLevel(77) }
                 })
+                llCommands.addView(Button(this).apply {
+                    text = "Pick Test Photo"
+                    setOnClickListener { pickTestPhotoLauncher.launch(arrayOf("image/*")) }
+                })
+                llCommands.addView(Button(this).apply {
+                    text = "Clear Test Photo"
+                    setOnClickListener {
+                        TestPhotoStore.clear()
+                        ivPreview.setImageDrawable(null)
+                        appendLog("Test photo cleared (back to camera/video)")
+                    }
+                })
             }
         }
 
@@ -608,25 +684,7 @@ class MainActivity : AppCompatActivity() {
                 setOnClickListener {
                     scope.launch {
                         try {
-                            val ctx = UniversalAppContext(
-                                environment = env,
-                                client = client!!,
-                                scope = scope,
-                                log = { appendLog(it) },
-                                onCapturedImage = { img ->
-                                    val bytes = img.jpegBytes
-                                    if (bytes.isNotEmpty()) {
-                                        scope.launch {
-                                            val bmp = withContext(Dispatchers.Default) {
-                                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                                            }
-                                            if (bmp != null) ivPreview.setImageBitmap(bmp)
-                                        }
-                                    }
-                                },
-                                settings = appliedSettings,
-                            )
-                            val r = cmd.run(ctx)
+                            val r = cmd.run(buildAppContext(env, client!!))
                             if (r.isFailure) appendLog("Command failed: ${r.exceptionOrNull()?.message ?: "unknown"}")
                         } catch (e: Exception) {
                             appendLog("Command error: ${e.javaClass.simpleName}: ${e.message}")
@@ -635,6 +693,30 @@ class MainActivity : AppCompatActivity() {
                 }
             })
         }
+    }
+
+    private fun buildAppContext(
+        env: HostEnvironment,
+        activeClient: GlassesClient,
+    ): UniversalAppContext {
+        return UniversalAppContext(
+            environment = env,
+            client = activeClient,
+            scope = scope,
+            log = { appendLog(it) },
+            onCapturedImage = { img ->
+                val bytes = img.jpegBytes
+                if (bytes.isNotEmpty()) {
+                    scope.launch {
+                        val bmp = withContext(Dispatchers.Default) {
+                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        }
+                        if (bmp != null) ivPreview.setImageBitmap(bmp)
+                    }
+                }
+            },
+            settings = appliedSettings,
+        )
     }
 
     // ===================================================================

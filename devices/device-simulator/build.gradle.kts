@@ -21,6 +21,9 @@ dependencies {
     api(libs.androidx.appcompat)
     api(libs.androidx.core.ktx)
 
+    // On-device Chinese + Latin OCR for SimulatorGlassesClient.ocrExtract()
+    implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
+
     testImplementation("org.jetbrains.kotlin:kotlin-test-junit")
     testImplementation(libs.junit4)
 }

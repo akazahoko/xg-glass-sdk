@@ -2,13 +2,18 @@
 
 An assistive smart-glasses Android app built with [`xg-glass-sdk`](https://github.com/hkust-spark/xg-glass-sdk). It captures what the user sees, analyzes it with a multimodal AI model, and speaks clear guidance aloud in **English** or **Hong Kong Cantonese**.
 
-## Features (MVP)
+> 📋 **Development log, test results & next steps:** see [`PROGRESS.md`](PROGRESS.md).
+
+## Features
 
 - **Describe Scene** — Captures a photo and speaks a concise 1–2 sentence description of objects, layout, and obstacles.
-- **Read Text** — Reads visible signs, menus, labels, and screens aloud (`detail: "high"` OCR mode).
-- **Start / Stop Obstacle Mode** — Streams video frames (~1.5 s interval), stays silent when the path is clear (`SAFE`), speaks short directional hazard warnings with repeat suppression, and logs average latency (ms).
+- **Read Text (`mode_ocr`, Hybrid)** — Tries fast, offline **Google ML Kit Chinese + Latin OCR** first (via `SimulatorGlassesClient.ocrExtract()`); automatically falls back to Vision AI (`detail: "high"`) if no text is found or the device doesn't support it.
+- **Enlarge View 2.2× (`mode_enlarge`)** — Crops and smoothly upscales the center of the view, displays it on screen, and speaks zoomed-in details (also triggered via voice *"enlarge"*, *"zoom"*, *"放大"*).
+- **Ask Question (Voice)** — Listens with Android Speech Recognition (`en-US` / `yue-Hant-HK`), routes voice commands, or answers spoken questions about the current view.
+- **Start / Stop Obstacle Mode (`mode_obstacles`)** — Streams video frames continuously with **non-blocking TTS**, repeat suppression, anti-hallucination prompting, and effective `checks/s` + latency logging.
+- **Hands-free Glasses Gestures** — Single tap → Describe Scene; double tap → Read Text; long press → toggle Obstacle Mode.
 - **English & Hong Kong Cantonese TTS** — Uses `MultilingualTts` (`en-US` and `yue-HK` / `zh-HK`) with automatic voice selection and WAV playback fallback.
-- **Demo Mode Fallback** — Works cleanly without an API key for camera, video stream, and TTS testing.
+- **Simulator Test Photo & Demo Mode** — Includes **`Pick Test Photo` / `Clear Test Photo`** buttons for testing menus/signs, plus graceful Demo Mode when no API key is configured.
 
 ## Supported Devices
 

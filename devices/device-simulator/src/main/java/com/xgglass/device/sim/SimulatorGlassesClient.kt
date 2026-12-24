@@ -16,6 +16,10 @@ import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.TextRecognizer
+import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import com.xgglass.core.AudioEncoding
 import com.xgglass.core.AudioSource
 import com.xgglass.core.BaseGlassesClient
@@ -132,6 +136,7 @@ class SimulatorGlassesClient(
     @Volatile private var activeVideoJob: Job? = null
     @Volatile private var tts: TextToSpeech? = null
     @Volatile private var activePlayer: MediaPlayer? = null
+    @Volatile private var ocrRecognizer: TextRecognizer? = null
 
     // ── Video-file playback state (used when videoPath != null) ────────
     /** The retriever used to extract frames from the video file. */
@@ -184,6 +189,8 @@ class SimulatorGlassesClient(
         // Release video retriever if active.
         try { videoRetriever?.release() } catch (_: Exception) {}
         videoRetriever = null
+        try { ocrRecognizer?.close() } catch (_: Exception) {}
+        ocrRecognizer = null
         try { videoCacheFile?.delete() } catch (_: Exception) {}
         videoCacheFile = null
         videoWidth = null
@@ -856,11 +863,37 @@ class SimulatorGlassesClient(
         }
     }
 
-    override suspend fun ocrExtract(data: ByteArray): Result<OcrResult> = try {
-        val text = String(data, Charsets.UTF_8)
-        Result.success(OcrResult(text, "en"))
-    } catch (e: Exception) {
-        Result.failure(GlassesError.Transport(e.message ?: "OCR extraction failed"))
+    override suspend fun ocrExtract(data: ByteArray): Result<OcrResult> {
+        if (data.isEmpty()) {
+            return Result.failure(GlassesError.Transport("OCR extraction failed: empty image bytes"))
+        }
+        val bitmap = withContext(Dispatchers.Default) {
+            BitmapFactory.decodeByteArray(data, 0, data.size)
+        } ?: return Result.failure(GlassesError.Transport("Failed to decode image bytes for OCR"))
+
+        return try {
+            val recognizer = ocrRecognizer
+                ?: TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
+                    .also { ocrRecognizer = it }
+            val inputImage = InputImage.fromBitmap(bitmap, 0)
+            val extractedText = suspendCancellableCoroutine<String> { cont ->
+                recognizer.process(inputImage)
+                    .addOnSuccessListener { visionText ->
+                        if (cont.isActive) cont.resume(visionText.text.trim())
+                    }
+                    .addOnFailureListener { e ->
+                        if (cont.isActive) cont.resumeWithException(e)
+                    }
+            }
+            val language = if (extractedText.any { it in '\u4E00'..'\u9FFF' }) "zh" else "en"
+            Result.success(OcrResult(text = extractedText, language = language))
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Result.failure(GlassesError.Transport(e.message ?: "OCR extraction failed", e))
+        } finally {
+            bitmap.recycle()
+        }
     }
 
 }
