@@ -14,8 +14,8 @@ import com.xgglass.appcontract.AIApiSettings
 /**
  * Settings page reachable from the main screen (Settings button / menu item).
  *
- * Shows the currently-configured AI API URL, API key, model, language and OCR
- * model, and lets the user change them. Values are persisted in
+ * Displays the currently-configured AI API URL, API key, model, language and
+ * OCR model, and lets the user change them. Values are read from/written to
  * SharedPreferences under the "blind_helper_prefs" key.
  */
 class SettingsPageActivity : AppCompatActivity() {
@@ -49,8 +49,10 @@ class SettingsPageActivity : AppCompatActivity() {
     }
 
     private fun setupApiFields() {
-        loadText(binding.etApiUrl, AIApiSettings.KEY_BASE_URL)
-        loadText(binding.etApiKey, AIApiSettings.KEY_API_KEY)
+        val url = binding.etApiUrl
+        val key = binding.etApiKey
+        url.setText(getSetting(AIApiSettings.KEY_BASE_URL))
+        key.setText(getSetting(AIApiSettings.KEY_API_KEY))
     }
 
     private fun setupModelField() {
@@ -62,7 +64,7 @@ class SettingsPageActivity : AppCompatActivity() {
         )
         val values = options.map { it.first }
         val labels = options.map { it.second }
-        val selected = loadSpinner(model, AIApiSettings.KEY_MODEL)
+        val selected = getSetting(AIApiSettings.KEY_MODEL)
         val idx = values.indexOf(selected)
         model.adapter = ArrayAdapter(
             this,
@@ -80,7 +82,7 @@ class SettingsPageActivity : AppCompatActivity() {
         )
         val values = options.map { it.first }
         val labels = options.map { it.second }
-        val selected = loadSpinner(language, BlindHelperEntry.KEY_LANGUAGE)
+        val selected = getSetting(BlindHelperEntry.KEY_LANGUAGE)
         val idx = values.indexOf(selected)
         language.adapter = ArrayAdapter(
             this,
@@ -100,7 +102,7 @@ class SettingsPageActivity : AppCompatActivity() {
         )
         val values = options.map { it.first }
         val labels = options.map { it.second }
-        val selected = loadSpinner(ocrModel, BlindHelperEntry.KEY_OCR_MODEL)
+        val selected = getSetting(BlindHelperEntry.KEY_OCR_MODEL)
         val idx = values.indexOf(selected)
         ocrModel.adapter = ArrayAdapter(
             this,
@@ -112,8 +114,8 @@ class SettingsPageActivity : AppCompatActivity() {
 
     private fun setupSaveButton() {
         binding.btnSaveSettings.setOnClickListener {
-            saveText(binding.etApiUrl, AIApiSettings.KEY_BASE_URL)
-            saveText(binding.etApiKey, AIApiSettings.KEY_API_KEY)
+            saveField(binding.etApiUrl, AIApiSettings.KEY_BASE_URL)
+            saveField(binding.etApiKey, AIApiSettings.KEY_API_KEY)
             saveSpinner(binding.spModel, AIApiSettings.KEY_MODEL)
             saveSpinner(binding.spLanguage, BlindHelperEntry.KEY_LANGUAGE)
             saveSpinner(binding.spOcrModel, BlindHelperEntry.KEY_OCR_MODEL)
@@ -121,22 +123,12 @@ class SettingsPageActivity : AppCompatActivity() {
         }
     }
 
-    private fun loadText(
-        editText: EditText,
-        key: String,
-    ): String {
-        return editText.text?.toString().orEmpty()
+    /** Read the current value stored under [key]. */
+    private fun getSetting(key: String): String {
+        return prefs.getString(key, "").orEmpty()
     }
 
-    private fun loadSpinner(
-        spinner: Spinner,
-        key: String,
-    ): String {
-        val selected = spinner.selectedItem?.toString().orEmpty()
-        return selected
-    }
-
-    private fun saveText(
+    private fun saveField(
         editText: EditText,
         key: String,
     ) {
