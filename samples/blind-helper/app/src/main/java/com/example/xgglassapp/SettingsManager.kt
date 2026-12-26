@@ -1,0 +1,178 @@
+package com.example.xgglassapp
+
+import android.content.Context
+import android.content.SharedPreferences
+
+/**
+ * Centralized settings manager - the single source of truth for every settings value in the app.
+ *
+ * All components (settings UI, tools, functions) read and write through this class. Nothing else
+ * touches SharedPreferences for settings.
+ *
+ * Storage keys are the canonical keys published by the xg.glass SDK contract, so that the same
+ * configuration is shared by the settings UI and by the logic module ([BlindHelperEntry]) which
+ * consumes it via [UniversalAppContext.settings]. Keeping one namespace here means there is no
+ * duplicated or mismatched settings layer between "settings", "tools" and "functions".
+ *
+ * Defaults below match the ones declared by [com.example.xgglassapp.logic.BlindHelperEntry.userSettings],
+ * so the settings UI and the logic agree on what an unset value is.
+ *
+ * Canonical keys (see [com.xgglass.appcontract.AIApiSettings] and
+ * [com.example.xgglassapp.logic.BlindHelperEntry]):
+ *  - ai_api_base_url      (was "api_url")
+ *  - ai_api_model         (was "model")
+ *  - ai_api_key           (was "api_key")
+ *  - blind_helper_language   (was "language" / "response_language")
+ *  - blind_helper_ocr_model  (was "ocr_model")
+ *  - selected_device, ray_neo_ip, rokid_secret (unchanged)
+ *
+ * The model language and the TTS response language are the same value:
+ * [blind_helper_language]. TTS voice selection reads this one setting, so the
+ * settings UI, the tools and the logic module can never disagree about the
+ * language the model and the spoken response use.
+ */
+class SettingsManager(private val context: Context) {
+    private val sharedPreferences: SharedPreferences =
+        context.getSharedPreferences("blind_helper_settings", Context.MODE_PRIVATE)
+
+    // ---------------------------------------------------------------------
+    // AI API settings (shared with the logic module)
+    // ---------------------------------------------------------------------
+    fun getApiUrl(): String {
+        return sharedPreferences.getString("ai_api_base_url", DEFAULT_AI_BASE_URL)
+            ?: DEFAULT_AI_BASE_URL
+    }
+
+    fun setApiUrl(url: String) {
+        sharedPreferences.edit().putString("ai_api_base_url", url).apply()
+    }
+
+    fun getApiKey(): String {
+        return sharedPreferences.getString("ai_api_key", "") ?: ""
+    }
+
+    fun setApiKey(key: String) {
+        sharedPreferences.edit().putString("ai_api_key", key).apply()
+    }
+
+    fun getModel(): String {
+        return sharedPreferences.getString("ai_api_model", DEFAULT_MODEL)
+            ?: DEFAULT_MODEL
+    }
+
+    fun setModel(model: String) {
+        sharedPreferences.edit().putString("ai_api_model", model).apply()
+    }
+
+    // ---------------------------------------------------------------------
+    // Language / OCR settings (shared with the logic module)
+    // ---------------------------------------------------------------------
+    fun getLanguage(): String {
+        return sharedPreferences.getString("blind_helper_language", DEFAULT_LANGUAGE)
+            ?: DEFAULT_LANGUAGE
+    }
+
+    fun setLanguage(language: String) {
+        sharedPreferences.edit().putString("blind_helper_language", language).apply()
+    }
+
+    fun getOcrModel(): String {
+        return sharedPreferences.getString("blind_helper_ocr_model", DEFAULT_OCR_MODEL)
+            ?: DEFAULT_OCR_MODEL
+    }
+
+    fun setOcrModel(ocrModel: String) {
+        sharedPreferences.edit().putString("blind_helper_ocr_model", ocrModel).apply()
+    }
+
+    // ---------------------------------------------------------------------
+    // Device / misc settings (app-local)
+    // ---------------------------------------------------------------------
+    fun getSelectedDevice(): String {
+        return sharedPreferences.getString("selected_device", "RayNeo X Air (ray-neo-3)")
+            ?: "RayNeo X Air (ray-neo-3)"
+    }
+
+    fun setSelectedDevice(device: String) {
+        sharedPreferences.edit().putString("selected_device", device).apply()
+    }
+
+    fun getRayNeoIp(): String {
+        return sharedPreferences.getString("ray_neo_ip", "") ?: ""
+    }
+
+    fun setRayNeoIp(ip: String) {
+        sharedPreferences.edit().putString("ray_neo_ip", ip).apply()
+    }
+
+    fun getRokidSecret(): String {
+        return sharedPreferences.getString("rokid_secret", "") ?: ""
+    }
+
+    fun setRokidSecret(secret: String) {
+        sharedPreferences.edit().putString("rokid_secret", secret).apply()
+    }
+
+    // ---------------------------------------------------------------------
+    // Defaults, mirrored from BlindHelperEntry.userSettings()
+    // ---------------------------------------------------------------------
+    private companion object {
+        /** Canonical keys - these are what [UniversalAppContext.settings] must be keyed by. */
+        const val AI_BASE_URL = "ai_api_base_url"
+        const val AI_MODEL = "ai_api_model"
+        const val AI_KEY = "ai_api_key"
+        const val LANGUAGE = "blind_helper_language"
+        const val OCR_MODEL = "blind_helper_ocr_model"
+
+        /** Default values - these match [com.example.xgglassapp.logic.BlindHelperEntry.userSettings]. */
+        const val DEFAULT_AI_BASE_URL = "https://hkust.azure-api.net/hkust-genai/v1/"
+        const val DEFAULT_MODEL = "gemini-2.5-flash-lite"
+        const val DEFAULT_AI_KEY = ""
+        const val DEFAULT_LANGUAGE = "en"
+        const val DEFAULT_OCR_MODEL = "hybrid"
+    }
+
+    // ---------------------------------------------------------------------
+    // Load all settings as a map for easy access
+    //
+    // The returned map is keyed by the canonical keys consumed by
+    // [com.example.xgglassapp.logic.BlindHelperEntry] via [UniversalAppContext.settings],
+    // so hosts can hand it straight to commands without re-keying or duplicating
+    // the configuration.
+    // ---------------------------------------------------------------------
+    fun getAllSettings(): Map<String, String> {
+        val settings = mutableMapOf<String, String>()
+
+        settings[AI_BASE_URL] = getApiUrl()
+        settings[AI_MODEL] = getModel()
+        settings[AI_KEY] = getApiKey()
+        settings[LANGUAGE] = getLanguage()
+        settings[OCR_MODEL] = getOcrModel()
+
+        settings["selected_device"] = getSelectedDevice()
+        settings["ray_neo_ip"] = getRayNeoIp()
+        settings["rokid_secret"] = getRokidSecret()
+
+        return settings
+    }
+
+    // Save all settings from a map
+    fun saveAllSettings(settings: Map<String, String>) {
+        val editor = sharedPreferences.edit()
+
+        settings.forEach { (key, value) ->
+            when (key) {
+                AI_BASE_URL -> editor.putString(AI_BASE_URL, value)
+                AI_MODEL -> editor.putString(AI_MODEL, value)
+                AI_KEY -> editor.putString(AI_KEY, value)
+                LANGUAGE -> editor.putString(LANGUAGE, value)
+                OCR_MODEL -> editor.putString(OCR_MODEL, value)
+                "selected_device" -> editor.putString("selected_device", value)
+                "ray_neo_ip" -> editor.putString("ray_neo_ip", value)
+                "rokid_secret" -> editor.putString("rokid_secret", value)
+            }
+        }
+
+        editor.apply()
+    }
+}

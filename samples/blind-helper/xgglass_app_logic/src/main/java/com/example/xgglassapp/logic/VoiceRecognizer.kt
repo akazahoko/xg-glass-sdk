@@ -25,7 +25,7 @@ object VoiceRecognizer {
         appContext = context.applicationContext
     }
 
-    suspend fun listenOnce(cantonese: Boolean, timeoutMs: Long = 10_000L): Result<String> {
+    suspend fun listenOnce(modelLanguage: String?, timeoutMs: Long = 10_000L): Result<String> {
         return listenMutex.withLock {
             val ctx = appContext
                 ?: return@withLock Result.failure(
@@ -78,7 +78,7 @@ object VoiceRecognizer {
                         override fun onEvent(eventType: Int, params: Bundle?) {}
                     })
 
-                    val langTag = if (cantonese) "yue-Hant-HK" else "en-US"
+                    val langTag = LanguageHelper.recognitionLanguage(modelLanguage)
                     val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                         putExtra(
                             RecognizerIntent.EXTRA_LANGUAGE_MODEL,

@@ -44,7 +44,11 @@ Configured in `xg-glass.yaml`:
 
 ## AI Settings (In-App)
 
-Expand **▶ AI Settings** inside the app and enter your own key (stored locally in Android `SecureStore` — **never commit API keys to Git**):
+## AI Settings (In-App)
+
+All settings live in a single `SettingsManager` (`app/src/main/java/.../SettingsManager.kt`, persisted under the `blind_helper_settings` key) — the one source of truth shared by the settings UI, the logic module, and background tools. The settings UI shows friendly labels but persists the exact raw tokens the logic reads (e.g. `en` / `yue` for language). Nothing else in the app touches SharedPreferences for settings.
+
+Expand **▶ AI Settings** inside the app and enter your own key (stored locally in Android `SharedPreferences` — **never commit API keys to Git**):
 
 - **API Base URL:** `https://hkust.azure-api.net/hkust-genai/v1/` *(uses `api-key` header automatically for `azure-api.net`, or `Authorization: Bearer` for OpenAI/DeepSeek endpoints)*
 - **Model:** `gemini-2.5-flash-lite` *(also tested with `gemini-2.5-flash`; supports `deepseek/deepseek-v4-flash`, `gpt-4o-mini`, `qwen-vl`, etc.)*

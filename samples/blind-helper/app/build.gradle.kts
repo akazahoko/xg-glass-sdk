@@ -1,9 +1,13 @@
+import java.io.File
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
 }
 
-import java.io.File
-import java.util.Properties
+android {
+    // viewBinding is enabled by default, no need to specify
+}
 
 // Device-specific local config (do NOT commit secrets).
 // These BuildConfig fields are OPTIONAL fallbacks: users can now enter Rokid
@@ -50,18 +54,82 @@ android {
         
         
         
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
         buildConfigField("String", "XG_SIM_VIDEO_PATH", "\"\"")
 buildConfigField("boolean", "XG_SIMULATOR", "true")
 buildConfigField("String", "XG_SIM_VIDEO_PATH", "\"\"")
 buildConfigField("boolean", "XG_SIMULATOR", "true")
-applicationId = "com.example.xgglassapp"
+buildConfigField("String", "XG_SIM_VIDEO_PATH", "\"\"")
+buildConfigField("boolean", "XG_SIMULATOR", "true")
+buildConfigField("String", "XG_SIM_VIDEO_PATH", "\"\"")
+buildConfigField("boolean", "XG_SIMULATOR", "true")
+buildConfigField("String", "XG_SIM_VIDEO_PATH", "\"\"")
+buildConfigField("boolean", "XG_SIMULATOR", "true")
+buildConfigField("String", "XG_SIM_VIDEO_PATH", "\"\"")
+buildConfigField("boolean", "XG_SIMULATOR", "true")
+buildConfigField("String", "XG_SIM_VIDEO_PATH", "\"\"")
+buildConfigField("boolean", "XG_SIMULATOR", "true")
+buildConfigField("String", "XG_SIM_VIDEO_PATH", "\"\"")
+buildConfigField("boolean", "XG_SIMULATOR", "true")
+buildConfigField("String", "XG_SIM_VIDEO_PATH", "\"\"")
+buildConfigField("boolean", "XG_SIMULATOR", "true")
+buildConfigField("String", "XG_SIM_VIDEO_PATH", "\"\"")
+buildConfigField("boolean", "XG_SIMULATOR", "true")
+buildConfigField("String", "XG_SIM_VIDEO_PATH", "\"\"")
+buildConfigField("boolean", "XG_SIMULATOR", "true")
+buildConfigField("String", "XG_SIM_VIDEO_PATH", "\"\"")
+buildConfigField("boolean", "XG_SIMULATOR", "true")
+buildConfigField("String", "XG_SIM_VIDEO_PATH", "\"\"")
+buildConfigField("boolean", "XG_SIMULATOR", "true")
+buildConfigField("String", "XG_SIM_VIDEO_PATH", "\"\"")
+buildConfigField("boolean", "XG_SIMULATOR", "true")
+buildConfigField("String", "XG_SIM_VIDEO_PATH", "\"\"")
+buildConfigField("boolean", "XG_SIMULATOR", "true")
+buildConfigField("String", "XG_SIM_VIDEO_PATH", "\"\"")
+buildConfigField("boolean", "XG_SIMULATOR", "true")
+buildConfigField("String", "XG_SIM_VIDEO_PATH", "\"\"")
+buildConfigField("boolean", "XG_SIMULATOR", "true")
+buildConfigField("String", "XG_SIM_VIDEO_PATH", "\"\"")
+buildConfigField("boolean", "XG_SIMULATOR", "true")
+buildConfigField("String", "XG_SIM_VIDEO_PATH", "\"\"")
+        buildConfigField("boolean", "XG_SIMULATOR", "true")
+        applicationId = "com.example.xgglassapp"
         minSdk = appMinSdk
         targetSdk = 34
         versionCode = 1
         versionName = "0.0.1"
 
-        buildConfigField("boolean", "XG_SIMULATOR", "true")
-        buildConfigField("String", "XG_SIM_VIDEO_PATH", "\"\"")
         buildConfigField("String", "ROKID_CLIENT_SECRET", "\"${_escapeForBuildConfig(rokidClientSecret)}\"")
         buildConfigField("String", "ROKID_SN_RAW_NAME", "\"${_escapeForBuildConfig(rokidSnRawName)}\"")
     }
@@ -72,7 +140,7 @@ applicationId = "com.example.xgglassapp"
     }
 
     // Keep APK size reasonable when Flutter is present (Frame integration).
-    // Generate per‑ABI APKs instead of one universal APK.
+    // Generate per-ABI APKs instead of one universal APK.
     splits {
         abi {
             isEnable = true
@@ -114,4 +182,10 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.core:core-ktx:1.17.0")
     implementation("com.google.android.material:material:1.12.0")
+
+    // WorkManager for periodic background connectivity checks
+    implementation("androidx.work:work-runtime-ktx:2.9.0")
+    
+    // JSON parsing for API health worker
+    implementation("com.google.code.gson:gson:2.10.1")
 }

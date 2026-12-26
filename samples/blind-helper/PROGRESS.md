@@ -1,6 +1,6 @@
 # Blind Helper — Development Progress & Next Steps
 
-> **Last updated:** 2026-12-26  
+> **Last updated:** 2026-12-27  
 > **Project:** HKUST ECE Final Year Project (FYP) — *AI Vision Glasses for Visually Impaired Users*  
 > **Supervisor:** Prof. Zili Meng (`zilim@ust.hk`)  
 > **System proposal:** [`../../doc/proposal-system.md`](../../doc/proposal-system.md)
@@ -44,7 +44,7 @@
 - [`xgglass_app_logic/.../TestPhotoStore.kt`](xgglass_app_logic/src/main/java/com/example/xgglassapp/logic/TestPhotoStore.kt) *(new)*
   - Stores an optional local JPEG (`files/test_photo.jpg`) for simulator testing of menus, signs, and labels without changing the SDK camera layer.
 - [`xgglass_app_logic/.../BlindHelperEntry.kt`](xgglass_app_logic/src/main/java/com/example/xgglassapp/logic/BlindHelperEntry.kt) *(rewritten from `ExampleAppEntry.kt`)*
-  - **Settings (`▶ AI Settings`):** `API Base URL`, `Model`, `API Key` (stored in Android `SecureStore`), `Language (en / yue)`.
+  - **Settings (`▶ AI Settings`):** `API Base URL`, `Model`, `API Key`, `Language (en / yue)`. All values are persisted by the single `SettingsManager` (key `blind_helper_settings`), so the UI and the logic module read the same configuration.
   - **`Speak Welcome (Test TTS)`:** EN / Cantonese speech check.
   - **`Describe Scene`:** 1–2 concise spoken sentences describing objects, layout, and obstacles (with Demo Mode fallback when API key is blank).
   - **`Read Text` (`mode_ocr`, Hybrid):** tries fast on-device `client.ocrExtract()` first; falls back to Vision AI (`detail = "high"`) if no text is found or device returns unsupported.
@@ -62,6 +62,20 @@
 - [`app/build.gradle.kts`](app/build.gradle.kts) — removed `xgglass-device-omi`, cleaned duplicate `buildConfigField` lines, and reset temporary `XG_SIM_VIDEO_PATH` to `""`.
 - [`settings.gradle.kts`](settings.gradle.kts) — renamed root project to `blind-helper` and removed Omi substitution.
 - [`.gitignore`](.gitignore) — ignores `*.keystore`, `*.jks`, `.env`, `.DS_Store`.
+
+#### Settings cleanup — single `SettingsManager` + one merged language setting (2026-12-27)
+Settings, tools and functions no longer touch settings independently. [`SettingsManager`](app/src/main/java/com/example/xgglassapp/SettingsManager.kt) is the single source of truth: it owns every setting under the canonical `AIApiSettings` keys (`ai_api_base_url`, `ai_api_model`, `ai_api_key`, `blind_helper_language`, `blind_helper_ocr_model`, `selected_device`, `ray_neo_ip`, `rokid_secret`), and `SettingsActivity` / `MainActivity` only read/write through it. The logic module consumes the same configuration through `UniversalAppContext.settings`.
+
+- **`getAllSettings()` / `saveAllSettings()` key contract.** Both methods use the canonical `AIApiSettings` keys (`ai_api_base_url`, `ai_api_model`, `ai_api_key`) as the **map keys** of the returned `Map<String, String>`, so `AIApiSettings.baseUrl(model)(settings)` / `apiKey(settings)` resolve correctly when the host builds a `UniversalAppContext`. Defaults are stored separately from keys.
+- **Model language + TTS response language merged** into the single `blind_helper_language` setting. The old `response_language` control was removed; `MultilingualTts`, `VoiceRecognizer`, `OnDeviceObstacleDetector` and the model prompt all read the one value, so the UI, tools and functions can never disagree about the language in use.
+- **Label vs. raw-token spinners:** the UI shows friendly labels (`yue (Cantonese)`) but persists the exact token the logic reads (`yue`) via `languageRaw()` / `ocrModelRaw()`. Selecting on the display label alone stuck the language at `en`; fixed by selecting on the raw value.
+- **Language plumbing in the tools:** `VoiceRecognizer.listenOnce(modelLanguage)` and `OnDeviceObstacleDetector.detect(jpegBytes, modelLanguage)` now take the model language (`String?`) instead of a `cantonese` boolean, deriving the `yue-Hant-HK`/`en-US` tag and the Cantonese-vs-English branch locally via [`LanguageHelper`](xgglass_app_logic/src/main/java/com/example/xgglassapp/logic/LanguageHelper.kt).
+- **`ApiHealthWorker`** reads `api_url` via `SettingsManager` (now `ai_api_base_url`).
+
+#### Settings page — label→raw-token spinner fix (2026-12-27)
+The model language was stuck at `en` even when the user chose `yue (Cantonese)`. Cause: `setupSpinner` matched the spinner's **display label** against the value stored in `SettingsManager`, but the language is stored as the raw token `yue` while the UI shows `yue (Cantonese)`. `indexOf("yue")` never matched, so the spinner always selected index 0 (`en (English)`) and re-saved `en` on every tap.
+
+Fixed by making `setupSpinner` take a `(display label, raw value)` pair list and selecting on the **raw value**. `saveSettings` now persists the raw token via `languageRaw(...)` / `ocrModelRaw(...)`, and the OCR model (which has the same label/raw mismatch, e.g. `mlkit-zh (ML Kit offline zh)` vs `mlkit-zh`) is handled by the same mechanism. The TTS response-language dropdown was also removed — model language and TTS response language are now the single `blind_helper_language` setting, so a separate control is redundant.
 
 #### `devices/device-simulator/`
 - [`build.gradle.kts`](../../devices/device-simulator/build.gradle.kts) — added bundled on-device OCR dependency `com.google.mlkit:text-recognition-chinese:16.0.1`.

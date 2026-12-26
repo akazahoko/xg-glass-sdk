@@ -120,13 +120,6 @@ class BlindHelperEntry : UniversalAppEntrySimple {
     suspend fun stopObstacleMode(ctx: UniversalAppContext): Result<Unit> =
         stopObstacleModeCommand().run(ctx)
 
-    private fun isCantonese(settings: Map<String, String>): Boolean {
-        return when (settings[KEY_LANGUAGE]?.trim()?.lowercase()) {
-            "yue", "yue-hk", "zh", "zh-hk", "cantonese", "粵語", "廣東話", "中文" -> true
-            else -> false
-        }
-    }
-
     private fun buildAiConfig(settings: Map<String, String>): VisionAiClient.VisionAiConfig {
         return VisionAiClient.VisionAiConfig(
             baseUrl = AIApiSettings.baseUrl(settings),
@@ -135,11 +128,15 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         )
     }
 
-    private suspend fun speakOnly(ctx: UniversalAppContext, text: String, cantonese: Boolean) {
+    /** The model language the user configured, read once per command. */
+    private fun modelLanguage(settings: Map<String, String>): String =
+        settings[KEY_LANGUAGE] ?: "en"
+
+    private suspend fun speakOnly(ctx: UniversalAppContext, text: String) {
         ctx.log("AI output: $text")
         ctx.log(text)
         if (ctx.client.capabilities.canPlayAudioBytes) {
-            val synth = MultilingualTts.synthesizeToWav(text, cantonese)
+            val synth = MultilingualTts.synthesizeToWav(text)
             if (synth.isSuccess) {
                 val res = synth.getOrThrow()
                 ctx.log("TTS (${res.voiceDescription}, ${res.wavBytes.size} bytes)")
@@ -152,14 +149,14 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             } else {
                 val errMsg = synth.exceptionOrNull()?.message ?: "unknown"
                 ctx.log("Multilingual TTS synthesis fallback: $errMsg")
-                if (cantonese && errMsg.contains("not installed", ignoreCase = true)) {
+                if (errMsg.contains("not installed", ignoreCase = true)) {
                     ctx.log(
                         "Tip: In Android Settings → Accessibility → Text-to-speech output → ⚙️ → Install voice data → Cantonese (Hong Kong)."
                     )
                 }
             }
 
-            val direct = MultilingualTts.speakDirectly(text, cantonese)
+            val direct = MultilingualTts.speakDirectly(text)
             if (direct.isSuccess) {
                 ctx.log("TTS direct (${direct.getOrNull()})")
                 return
@@ -176,11 +173,17 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         }
     }
 
-    private suspend fun announce(ctx: UniversalAppContext, text: String, cantonese: Boolean) {
+    private suspend fun announce(ctx: UniversalAppContext, text: String) {
         if (ctx.client.capabilities.canDisplayText) {
             ctx.client.display(text, DisplayOptions())
         }
-        speakOnly(ctx, text, cantonese)
+        MultilingualTts.applyLanguage(modelLanguage(ctx.settings))
+        speakOnly(ctx, text)
+    }
+
+    private suspend fun speakWelcome(ctx: UniversalAppContext) {
+        MultilingualTts.applyLanguage(modelLanguage(ctx.settings))
+        announce(ctx, "歡迎使用視障輔助功能。")
     }
 
     private fun speakWelcomeCommand(): UniversalCommand = object : UniversalCommand {
@@ -188,8 +191,9 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         override val title: String = "Speak Welcome (Test TTS)"
 
         override suspend fun run(ctx: UniversalAppContext): Result<Unit> {
-            val cantonese = isCantonese(ctx.settings)
+            val language = modelLanguage(ctx.settings)
             val hasApiKey = AIApiSettings.apiKey(ctx.settings).isNotBlank()
+            val cantonese = LanguageHelper.isCantoneseModelLanguage(language)
             val message = if (cantonese) {
                 if (hasApiKey) {
                     "歡迎使用 Blind Helper。語音功能同 AI 設定已經準備好。"
@@ -203,7 +207,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                     "Welcome to Blind Helper. Text-to-speech is working in demo mode."
                 }
             }
-            announce(ctx, message, cantonese)
+            announce(ctx, message)
             return Result.success(Unit)
         }
     }
@@ -238,7 +242,8 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             ctx.onCapturedImage?.invoke(image)
 
             val kb = (image.jpegBytes.size + 1023) / 1024
-            val cantonese = isCantonese(ctx.settings)
+            val language = modelLanguage(ctx.settings)
+            val cantonese = LanguageHelper.isCantoneseModelLanguage(language)
             val config = buildAiConfig(ctx.settings)
             if (config.apiKey.isBlank()) {
                 val demoMessage = if (cantonese) {
@@ -246,7 +251,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 } else {
                     "Photo captured (${kb} KB). Demo mode: add an API key in AI Settings to enable real scene descriptions."
                 }
-                announce(ctx, demoMessage, cantonese)
+                announce(ctx, demoMessage)
                 return Result.success(Unit)
             }
 
@@ -275,7 +280,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                     ctx.log(
                         "describe_scene: AI ${res.latencyMs} ms (${res.resolvedModel}, ${res.compressedBytes / 1024} KB)"
                     )
-                    announce(ctx, res.text, cantonese)
+                    announce(ctx, res.text)
                     Result.success(Unit)
                 },
                 onFailure = { error ->
@@ -285,7 +290,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                     } else {
                         "Sorry, AI request failed. Please check your internet or API settings."
                     }
-                    announce(ctx, errText, cantonese)
+                    announce(ctx, errText)
                     Result.failure(error)
                 },
             )
@@ -318,7 +323,8 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             ctx.onCapturedImage?.invoke(image)
 
             val kb = (image.jpegBytes.size + 1023) / 1024
-            val cantonese = isCantonese(ctx.settings)
+            val language = modelLanguage(ctx.settings)
+            val cantonese = LanguageHelper.isCantoneseModelLanguage(language)
             val config = buildAiConfig(ctx.settings)
             val selectedOcrModel = resolveOcrModel(ctx.settings)
             val ocrOptions = OcrOptions(
@@ -326,7 +332,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 aiBaseUrl = config.baseUrl,
                 aiModel = config.model,
                 aiApiKey = config.apiKey,
-                languageHint = if (cantonese) "yue" else "en",
+                languageHint = LanguageHelper.ocrLanguageHint(language),
                 maxSummaryChars = 150,
             )
 
@@ -354,7 +360,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                                 "No readable text found."
                             }
                         }
-                        announce(ctx, emptyMsg, cantonese)
+                        announce(ctx, emptyMsg)
                     } else {
                         val sourceBadge = when (used) {
                             OcrModel.MLKIT_CHINESE -> "ML Kit Offline (zh+en)"
@@ -369,7 +375,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                                 DisplayOptions(),
                             )
                         }
-                        speakOnly(ctx, ocr.text, cantonese)
+                        speakOnly(ctx, ocr.text)
                     }
                     Result.success(Unit)
                 },
@@ -388,7 +394,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                             "Sorry, OCR failed. Please check your settings and try again."
                         }
                     }
-                    announce(ctx, errText, cantonese)
+                    announce(ctx, errText)
                     Result.failure(error)
                 },
             )
@@ -457,7 +463,8 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             }
             ctx.log("enlarge_view: displayed 2.2x center crop (${enlargedBytes.size / 1024} KB)")
 
-            val cantonese = isCantonese(ctx.settings)
+            val language = modelLanguage(ctx.settings)
+            val cantonese = LanguageHelper.isCantoneseModelLanguage(language)
             val config = buildAiConfig(ctx.settings)
             if (config.apiKey.isBlank()) {
                 val msg = if (cantonese) {
@@ -465,7 +472,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 } else {
                     "Enlarged center view displayed at 2.2x zoom."
                 }
-                speakOnly(ctx, msg, cantonese)
+                speakOnly(ctx, msg)
                 return Result.success(Unit)
             }
 
@@ -492,7 +499,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             return result.fold(
                 onSuccess = { res ->
                     ctx.log("enlarge_view: AI ${res.latencyMs} ms (${res.resolvedModel})")
-                    speakOnly(ctx, res.text, cantonese)
+                    speakOnly(ctx, res.text)
                     Result.success(Unit)
                 },
                 onFailure = { error ->
@@ -502,7 +509,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                     } else {
                         "Enlarged center view displayed at 2.2x zoom, but AI description failed."
                     }
-                    speakOnly(ctx, fallback, cantonese)
+                    speakOnly(ctx, fallback)
                     Result.success(Unit)
                 },
             )
@@ -514,19 +521,20 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         override val title: String = "Ask Question (Voice)"
 
         override suspend fun run(ctx: UniversalAppContext): Result<Unit> {
-            val cantonese = isCantonese(ctx.settings)
+            val language = modelLanguage(ctx.settings)
+            val cantonese = LanguageHelper.isCantoneseModelLanguage(language)
             val prompt = if (cantonese) "請講。" else "Listening."
-            announce(ctx, prompt, cantonese)
+            announce(ctx, prompt)
 
-            ctx.log("ask_voice: listening (${if (cantonese) "yue-Hant-HK" else "en-US"})...")
-            val question = VoiceRecognizer.listenOnce(cantonese).getOrElse { err ->
+            ctx.log("ask_voice: listening (${LanguageHelper.recognitionLanguage(language)})...")
+            val question = VoiceRecognizer.listenOnce(language).getOrElse { err ->
                 ctx.log("ask_voice: recognition failed: ${err.message ?: err::class.simpleName}")
                 val retryMsg = if (cantonese) {
                     "聽唔到你講嘢，請檢查咪高峰設定再試一次。"
                 } else {
                     "I didn't hear a question. Please check microphone access and try again."
                 }
-                announce(ctx, retryMsg, cantonese)
+                announce(ctx, retryMsg)
                 return Result.failure(err)
             }
 
@@ -590,7 +598,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 } else {
                     "I heard: $question. Demo mode: add an API key in AI Settings for AI answers."
                 }
-                announce(ctx, demoMsg, cantonese)
+                announce(ctx, demoMsg)
                 return Result.success(Unit)
             }
 
@@ -619,7 +627,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                     ctx.log(
                         "ask_voice: AI ${res.latencyMs} ms (${res.resolvedModel}, ${res.compressedBytes / 1024} KB)"
                     )
-                    announce(ctx, res.text, cantonese)
+                    announce(ctx, res.text)
                     Result.success(Unit)
                 },
                 onFailure = { error ->
@@ -629,7 +637,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                     } else {
                         "Sorry, AI request failed. Please check your internet or API settings."
                     }
-                    announce(ctx, errText, cantonese)
+                    announce(ctx, errText)
                     Result.failure(error)
                 },
             )
@@ -645,7 +653,8 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 return Result.failure(IllegalStateException("obstacle_start: selected device cannot stream video"))
             }
 
-            val cantonese = isCantonese(ctx.settings)
+            val language = modelLanguage(ctx.settings)
+            val cantonese = LanguageHelper.isCantoneseModelLanguage(language)
             val config = buildAiConfig(ctx.settings)
             val runScope = ctx.scope ?: CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -673,7 +682,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                             } else {
                                 "Unable to start obstacle mode: ${error.message ?: "unknown error"}"
                             }
-                            announce(ctx, failureText, cantonese)
+                            announce(ctx, failureText)
                             return@launch
                         }
 
@@ -696,6 +705,8 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                                 throw ce
                             } catch (e: Exception) {
                                 ctx.log("obstacle_start: frame collector error: ${e.message ?: e::class.simpleName}")
+                            } finally {
+                                streamEnded.set(true)
                             }
                         }
 
@@ -739,7 +750,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                             "Hybrid obstacle mode started. On-device alerts and cloud context checks are active."
                         }
                     }
-                    announce(ctx, startMsg, cantonese)
+                    announce(ctx, startMsg)
 
                     while (isActive && !streamEnded.get()) {
                         val frameSample = latestFrame.getAndSet(null)
@@ -760,7 +771,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                         val loopStart = System.currentTimeMillis()
 
                         // 1) Fast on-device ML Kit Object Detection (~15-30 FPS, $0 cost, offline)
-                        val localResult = OnDeviceObstacleDetector.detect(frameBytes, cantonese)
+                        val localResult = OnDeviceObstacleDetector.detect(frameBytes, language)
                         localResult.onSuccess { det ->
                             localCheckCount += 1
                             localLatencyTotalMs += det.latencyMs
@@ -785,7 +796,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                                     }
                                     if (speakJob?.isActive != true) {
                                         speakJob = launch {
-                                            speakOnly(ctx, hazard.message, cantonese)
+                                            speakOnly(ctx, hazard.message)
                                         }
                                     }
                                 }
@@ -852,7 +863,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                                                 lastCloudWarningAtMs = currentNow
                                                 if (speakJob?.isActive != true) {
                                                     speakJob = launch {
-                                                        announce(ctx, answer, cantonese)
+                                                        announce(ctx, answer)
                                                     }
                                                 } else {
                                                     ctx.log("Cloud VLM warning (TTS busy): $answer")
@@ -911,7 +922,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             } else {
                 "Obstacle mode is already running."
             }
-            announce(ctx, alreadyMsg, cantonese)
+            announce(ctx, alreadyMsg)
             }
             return Result.success(Unit)
         }
@@ -922,7 +933,8 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         override val title: String = "Stop Obstacle Mode"
 
         override suspend fun run(ctx: UniversalAppContext): Result<Unit> {
-            val cantonese = isCantonese(ctx.settings)
+            val language = modelLanguage(ctx.settings)
+            val cantonese = LanguageHelper.isCantoneseModelLanguage(language)
             val stopped = obstacleStateMutex.withLock {
                 val job = obstacleJob
                 if (obstacleState == ObstacleModeState.IDLE ||
@@ -948,7 +960,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 } else {
                     "Obstacle mode is not running."
                 }
-                announce(ctx, msg, cantonese)
+                announce(ctx, msg)
                 return Result.success(Unit)
             }
 
@@ -957,7 +969,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             } else {
                 "Obstacle mode stopped."
             }
-            announce(ctx, stoppedMsg, cantonese)
+            announce(ctx, stoppedMsg)
             return Result.success(Unit)
         }
     }

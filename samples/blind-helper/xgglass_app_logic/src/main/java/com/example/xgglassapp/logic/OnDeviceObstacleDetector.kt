@@ -77,7 +77,8 @@ object OnDeviceObstacleDetector {
         }
     }
 
-    suspend fun detect(jpegBytes: ByteArray, cantonese: Boolean): Result<DetectionResult> {
+    suspend fun detect(jpegBytes: ByteArray, modelLanguage: String?): Result<DetectionResult> {
+        val cantonese = LanguageHelper.isCantoneseModelLanguage(modelLanguage)
         if (jpegBytes.isEmpty()) {
             return Result.failure(IllegalArgumentException("Empty frame bytes"))
         }
@@ -103,7 +104,7 @@ object OnDeviceObstacleDetector {
                     }
             }
 
-            val candidate = selectTopHazard(objects, imgWidth, imgHeight, cantonese)
+            val candidate = selectTopHazard(objects, imgWidth, imgHeight, modelLanguage)
             val topHazard = stabilizeHazard(candidate)
             val latencyMs = System.currentTimeMillis() - startMs
             Result.success(
@@ -126,7 +127,7 @@ object OnDeviceObstacleDetector {
         objects: List<DetectedObject>,
         imgWidth: Int,
         imgHeight: Int,
-        cantonese: Boolean,
+        modelLanguage: String?,
     ): HazardAlert? {
         val totalArea = (imgWidth * imgHeight).toFloat().coerceAtLeast(1f)
         var bestHazard: HazardAlert? = null
@@ -168,7 +169,7 @@ object OnDeviceObstacleDetector {
                 bestScore = score
                 val rawLabel = obj.labels.maxByOrNull { it.confidence }?.text.orEmpty()
                 val isVeryClose = areaRatio >= 0.25f || heightRatio >= 0.55f
-                val message = formatWarning(zone, rawLabel, isVeryClose, cantonese)
+                val message = formatWarning(zone, rawLabel, isVeryClose, modelLanguage)
                 bestHazard = HazardAlert(
                     message = message,
                     zone = zone,
@@ -221,8 +222,9 @@ object OnDeviceObstacleDetector {
         zone: Zone,
         rawLabel: String,
         isVeryClose: Boolean,
-        cantonese: Boolean,
+        modelLanguage: String?,
     ): String {
+        val cantonese = LanguageHelper.isCantoneseModelLanguage(modelLanguage)
         return if (cantonese) {
             val dir = when (zone) {
                 Zone.LEFT -> "左邊"

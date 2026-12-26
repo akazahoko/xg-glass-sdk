@@ -62,13 +62,6 @@
                 android:text="Disconnect"
                 android:visibility="gone" />
 
-            <Button
-                android:id="@+id/btnToolsMenu"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:contentDescription="Show test tools and settings"
-                android:minWidth="48dp"
-                android:text="⋮" />
         </LinearLayout>
 
         <EditText
@@ -215,30 +208,6 @@
                     android:hint="Client Secret"
                     android:inputType="textPassword" />
             </LinearLayout>
-
-            <TextView
-                android:id="@+id/tvSettingsTitle"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:clickable="true"
-                android:focusable="true"
-                android:paddingTop="8dp"
-                android:paddingBottom="8dp"
-                android:text="▶ AI Settings"
-                android:textStyle="bold" />
-
-            <LinearLayout
-                android:id="@+id/llSettings"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical" />
-
-            <Button
-                android:id="@+id/btnApplySettings"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="Apply Settings" />
 
             <Button
                 android:id="@+id/btnOpenSettings"
