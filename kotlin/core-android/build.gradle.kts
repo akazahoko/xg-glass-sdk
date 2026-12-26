@@ -14,6 +14,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation("com.google.mlkit:text-recognition:16.0.1")
     implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
+    implementation("com.google.mlkit:object-detection:16.0.0")
 
     testImplementation("org.jetbrains.kotlin:kotlin-test")
     testImplementation(libs.junit4)

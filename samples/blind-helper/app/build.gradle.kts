@@ -46,7 +46,15 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.example.xgglassapp"
+        
+        
+        
+        
+        buildConfigField("String", "XG_SIM_VIDEO_PATH", "\"\"")
+buildConfigField("boolean", "XG_SIMULATOR", "true")
+buildConfigField("String", "XG_SIM_VIDEO_PATH", "\"\"")
+buildConfigField("boolean", "XG_SIMULATOR", "true")
+applicationId = "com.example.xgglassapp"
         minSdk = appMinSdk
         targetSdk = 34
         versionCode = 1
@@ -60,6 +68,7 @@ android {
 
     buildFeatures {
         buildConfig = true
+        viewBinding = true
     }
 
     // Keep APK size reasonable when Flutter is present (Frame integration).

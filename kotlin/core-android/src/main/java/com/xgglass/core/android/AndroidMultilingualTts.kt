@@ -1,0 +1,204 @@
+package com.xgglass.core.android
+
+import android.content.Context
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
+import java.util.Locale
+import java.util.UUID
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+object AndroidMultilingualTts {
+    data class SynthesisResult(val wavBytes: ByteArray, val voiceDescription: String)
+
+    @Volatile
+    private var appContext: Context? = null
+    @Volatile
+    private var tts: TextToSpeech? = null
+    private val mutex = Mutex()
+
+    fun init(context: Context) {
+        appContext = context.applicationContext
+    }
+
+    suspend fun stop() {
+        withContext(Dispatchers.Main) {
+            tts?.stop()
+        }
+    }
+
+    private suspend fun ensureEngine(): TextToSpeech {
+        tts?.let { return it }
+        val ctx = appContext
+            ?: throw IllegalStateException("AndroidMultilingualTts.init(context) was not called")
+        return withContext(Dispatchers.Main) {
+            tts?.let { return@withContext it }
+            suspendCancellableCoroutine { cont ->
+                var engine: TextToSpeech? = null
+                engine = TextToSpeech(ctx) { status ->
+                    val inst = engine ?: return@TextToSpeech
+                    if (!cont.isActive) return@TextToSpeech
+                    if (status != TextToSpeech.SUCCESS) {
+                        runCatching { inst.shutdown() }
+                        cont.resumeWithException(IllegalStateException("TextToSpeech init failed: $status"))
+                    } else {
+                        tts = inst
+                        cont.resume(inst)
+                    }
+                }
+                cont.invokeOnCancellation { runCatching { engine?.shutdown() } }
+            }
+        }
+    }
+
+    private fun isCantoneseVoice(voice: Voice): Boolean {
+        val language = voice.locale.language
+        val country = voice.locale.country
+        return language.equals("yue", true) ||
+            (language.equals("zh", true) && country.equals("HK", true))
+    }
+
+    private fun selectVoice(engine: TextToSpeech, languageTag: String?): Pair<Boolean, String> {
+        val cantonese = languageTag?.lowercase()?.let {
+            it.startsWith("yue") || it.startsWith("zh-hk") || it.startsWith("zh-hant")
+        } == true
+        if (!cantonese) {
+            val result = engine.setLanguage(Locale.forLanguageTag(languageTag ?: "en-US"))
+            return (result >= TextToSpeech.LANG_AVAILABLE) to (languageTag ?: "en-US")
+        }
+        val voices = runCatching { engine.voices }.getOrNull().orEmpty()
+        val matched = voices
+            .filter { isCantoneseVoice(it) &&
+                it.features?.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED) != true }
+            .sortedByDescending { !it.isNetworkConnectionRequired }
+            .firstOrNull()
+        if (matched != null) {
+            if (runCatching { engine.voice = matched }.isSuccess) {
+                return true to matched.locale.toLanguageTag()
+            }
+        }
+        for (locale in listOf(
+            Locale.forLanguageTag("yue-HK"),
+            Locale.forLanguageTag("yue-Hant-HK"),
+            Locale.forLanguageTag("zh-HK"),
+        )) {
+            if (engine.setLanguage(locale) >= TextToSpeech.LANG_AVAILABLE) {
+                return true to locale.toLanguageTag()
+            }
+        }
+        return false to "missing"
+    }
+
+    suspend fun synthesizeToWav(
+        text: String,
+        languageTag: String? = null,
+    ): Result<SynthesisResult> = mutex.withLock {
+        val ctx = appContext
+            ?: return@withLock Result.failure(IllegalStateException("AndroidMultilingualTts.init(context) was not called"))
+        try {
+            val engine = ensureEngine()
+            val (available, voiceDescription) = withContext(Dispatchers.Main) {
+                selectVoice(engine, languageTag)
+            }
+            val cantonese = languageTag?.lowercase()?.let {
+                it.startsWith("yue") || it.startsWith("zh-hk")
+            } == true
+            if (cantonese && !available) {
+                return@withLock Result.failure(IllegalStateException("Cantonese voice data is not installed"))
+            }
+            val outFile = withContext(Dispatchers.IO) {
+                java.io.File.createTempFile("xgglass_tts_", ".wav", ctx.cacheDir)
+            }
+            val utteranceId = "tts-${UUID.randomUUID()}"
+            val done = CompletableDeferred<Result<Unit>>()
+            engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(id: String?) {}
+                override fun onDone(id: String?) {
+                    if (id == utteranceId && !done.isCompleted) done.complete(Result.success(Unit))
+                }
+                @Deprecated("Deprecated in API 21")
+                override fun onError(id: String?) {
+                    if (id == utteranceId && !done.isCompleted) {
+                        done.complete(Result.failure(IllegalStateException("TTS synthesis failed")))
+                    }
+                }
+                override fun onError(id: String?, errorCode: Int) {
+                    if (id == utteranceId && !done.isCompleted) {
+                        done.complete(Result.failure(IllegalStateException("TTS synthesis error $errorCode")))
+                    }
+                }
+            })
+            withContext(Dispatchers.Main) {
+                val status = engine.synthesizeToFile(text, null, outFile, utteranceId)
+                if (status != TextToSpeech.SUCCESS) throw IllegalStateException("TTS synthesis returned $status")
+            }
+            val result = withTimeoutOrNull(15_000L) { done.await() }
+                ?: Result.failure(IllegalStateException("TTS synthesis timed out"))
+            result.getOrThrow()
+            val bytes = withContext(Dispatchers.IO) {
+                if (outFile.exists()) outFile.readBytes() else ByteArray(0)
+            }
+            runCatching { outFile.delete() }
+            if (bytes.isEmpty()) {
+                Result.failure(IllegalStateException("Synthesized WAV file is empty"))
+            } else {
+                Result.success(SynthesisResult(bytes, voiceDescription))
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun speakDirectly(text: String, languageTag: String? = null): Result<String> =
+        mutex.withLock {
+            try {
+                val engine = ensureEngine()
+                val (available, description) = withContext(Dispatchers.Main) {
+                    selectVoice(engine, languageTag)
+                }
+                if (!available) {
+                    return@withLock Result.failure(IllegalStateException("Requested TTS language is unavailable"))
+                }
+                val utteranceId = "direct-${UUID.randomUUID()}"
+                val done = CompletableDeferred<Result<Unit>>()
+                engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(id: String?) {}
+                    override fun onDone(id: String?) {
+                        if (id == utteranceId && !done.isCompleted) done.complete(Result.success(Unit))
+                    }
+                    @Deprecated("Deprecated in API 21")
+                    override fun onError(id: String?) {
+                        if (id == utteranceId && !done.isCompleted) done.complete(Result.failure(IllegalStateException("TTS speak failed")))
+                    }
+                    override fun onError(id: String?, errorCode: Int) {
+                        if (id == utteranceId && !done.isCompleted) done.complete(Result.failure(IllegalStateException("TTS speak error $errorCode")))
+                    }
+                })
+                withContext(Dispatchers.Main) {
+                    val status = engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+                    if (status != TextToSpeech.SUCCESS) throw IllegalStateException("TTS speak returned $status")
+                }
+                val result = withTimeoutOrNull(20_000L) { done.await() }
+                    ?: Result.failure(IllegalStateException("TTS speak timed out"))
+                result.fold(
+                    onSuccess = { Result.success(description) },
+                    onFailure = { Result.failure(it) },
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+}
