@@ -6,8 +6,10 @@ import android.text.InputType
 import android.view.View
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
+import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.Spinner
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -18,8 +20,8 @@ import com.xgglass.appcontract.UserSettingField
 import com.example.xgglassapp.databinding.ActivitySettingsBinding
 
 class SettingsActivity : AppCompatActivity() {
-    
-        private lateinit var binding: ActivitySettingsBinding
+
+    private lateinit var binding: ActivitySettingsBinding
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -27,9 +29,10 @@ class SettingsActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         setupToolbar()
-        setupConnectDisconnectButtons()
+        setupDeviceSection()
         setupRokidConfig()
         setupAiSettings()
+        setupAiApiSettings()
         setupApplySettings()
     }
 
@@ -45,7 +48,7 @@ class SettingsActivity : AppCompatActivity() {
         }
     }
 
-    private fun setupConnectDisconnectButtons() {
+    private fun setupDeviceSection() {
         binding.btnConnect.setOnClickListener {
             showConnectDialog()
         }
@@ -81,10 +84,10 @@ class SettingsActivity : AppCompatActivity() {
         if (ip.isNotEmpty()) {
             // Update status text to show connection attempt
             binding.tvStatus.text = "Status: connecting to $ip"
-            
+
             // Store the IP for later use
             // In a real app, you would call the appropriate SDK methods here
-            
+
             // Simulate successful connection after delay
             android.os.Handler().postDelayed({
                 if (binding.btnConnect.visibility == View.VISIBLE) {
@@ -106,59 +109,87 @@ class SettingsActivity : AppCompatActivity() {
         binding.etRayNeoIp.visibility = View.VISIBLE
     }
 
-    private fun showConnectDialogState() {
-        // Show/hide connection dialog based on state
-        // No device context in this sample
-        binding.tvStatus.text = "Status: idle"
-        binding.btnConnect.visibility = View.VISIBLE
-        binding.btnDisconnect.visibility = View.GONE
-    }
-
     private fun setupRokidConfig() {
-        val btnPickSnLicense = binding.btnPickSnLicense
-        
-        btnPickSnLicense.setOnClickListener {
+        binding.btnPickSnLicense.setOnClickListener {
             // Show file picker dialog to select license file
             showToast("Select a .lc license file...")
         }
     }
 
     private fun setupAiSettings() {
-        val tvAiSettings = binding.tvSettingsTitle
-        val llSettings = binding.llSettings
-        
-        tvAiSettings.setOnClickListener {
+        binding.tvAiSettingsTitle.setOnClickListener {
             showAiSettingsDialog()
         }
-        
-        // AI settings displayed in dialog when clicked
     }
 
     private fun showAiSettingsDialog() {
         val builder = AlertDialog.Builder(this)
         builder.setTitle("AI Settings")
-        
+
         // Display current AI settings as read-only text
         val aiSettingsText = """
             Current Configuration:
-            
+
             Temperature: 0.7
             Max Tokens: 2048
             Top P: 0.9
             System Prompt Enabled: Yes
             Debug Mode: No
-            
+
             To change these values, please contact support.
         """.trimIndent()
-        
+
         builder.setMessage(aiSettingsText)
-        
+
         builder.setPositiveButton("OK") { _, _ ->
             // Dialog closed
         }
-        
+
         val dialog = builder.create()
         dialog.show()
+    }
+
+    private fun setupAiApiSettings() {
+        setupSpinner(
+            binding.spModel,
+            listOf(
+                "gemini-2.5-flash-lite" to "Gemini 2.5 Flash Lite",
+                "gemini-2.0-flash" to "Gemini 2.0 Flash",
+                "gpt-4o" to "GPT-4o",
+            ),
+        )
+
+        setupSpinner(
+            binding.spLanguage,
+            listOf(
+                "en" to "English",
+                "yue" to "Cantonese (Hong Kong)",
+            ),
+        )
+
+        setupSpinner(
+            binding.spOcrModel,
+            listOf(
+                "hybrid" to "Hybrid (ML Kit + Vision AI)",
+                "mlkit-zh" to "ML Kit Offline (Chinese + English)",
+                "mlkit-en" to "ML Kit Offline (English / Latin)",
+                "vision-ai" to "Vision AI Online (LLM)",
+            ),
+        )
+    }
+
+    private fun setupSpinner(
+        spinner: Spinner,
+        options: List<Pair<String, String>>,
+    ) {
+        val values = options.map { it.first }
+        val labels = options.map { it.second }
+        spinner.adapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_spinner_dropdown_item,
+            labels,
+        )
+        spinner.setSelection(0)
     }
 
     private fun setupApplySettings() {

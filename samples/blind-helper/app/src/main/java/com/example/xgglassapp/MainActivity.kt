@@ -285,7 +285,7 @@ class MainActivity : AppCompatActivity() {
         btnApplySettings.setOnClickListener { applySettings() }
 
         btnOpenSettings.setOnClickListener {
-            val intent = Intent(this, SettingsPageActivity::class.java)
+            val intent = Intent(this, SettingsActivity::class.java)
             startActivity(intent)
         }
 

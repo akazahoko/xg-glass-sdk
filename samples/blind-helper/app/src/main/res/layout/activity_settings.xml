@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:fillViewport="true"
@@ -16,7 +17,8 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:background="#14212B"
-            android:theme="@style/ThemeOverlay.AppCompat.Dark.ActionBar" />
+            android:theme="@style/ThemeOverlay.AppCompat.Dark.ActionBar"
+            app:navigationIcon="@drawable/ic_back" />
 
         <TextView
             android:id="@+id/tvStatus"
@@ -25,6 +27,17 @@
             android:paddingTop="8dp"
             android:paddingBottom="8dp"
             android:text="Status: idle"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+
+        <!-- Device connection -->
+        <TextView
+            android:id="@+id/tvDeviceTitle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:paddingBottom="6dp"
+            android:text="DEVICE"
             android:textSize="14sp"
             android:textStyle="bold" />
 
@@ -62,6 +75,7 @@
             android:inputType="text"
             android:visibility="gone" />
 
+        <!-- ROKID configuration -->
         <TextView
             android:id="@+id/tvRokidConfigTitle"
             android:layout_width="match_parent"
@@ -119,8 +133,9 @@
                 android:layout_marginTop="8dp" />
         </LinearLayout>
 
+        <!-- AI model settings -->
         <TextView
-            android:id="@+id/tvSettingsTitle"
+            android:id="@+id/tvAiSettingsTitle"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
@@ -133,36 +148,41 @@
             android:textStyle="bold" />
 
         <LinearLayout
-            android:id="@+id/llSettings"
+            android:id="@+id/llAiSettings"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical">
 
             <TextView
+                android:id="@+id/tvTemperature"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:paddingTop="8dp"
                 android:text="• Temperature: [0.7]" />
 
             <TextView
+                android:id="@+id/tvMaxTokens"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:paddingTop="4dp"
                 android:text="• Max Tokens: [2048]" />
 
             <TextView
+                android:id="@+id/tvTopP"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:paddingTop="4dp"
                 android:text="• Top P: [0.9]" />
 
             <TextView
+                android:id="@+id/tvSystemPrompt"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:paddingTop="4dp"
                 android:text="• System Prompt Enabled: [Yes]" />
 
             <TextView
+                android:id="@+id/tvDebugMode"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:paddingTop="4dp"
@@ -175,21 +195,64 @@
             android:layout_height="wrap_content"
             android:text="Apply Settings" />
 
+        <!-- AI API settings -->
         <TextView
-            android:id="@+id/tvUtilityCommandsTitle"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
             android:paddingBottom="6dp"
-            android:text="UTILITY COMMANDS"
+            android:text="AI API"
             android:textSize="14sp"
             android:textStyle="bold" />
 
-        <LinearLayout
-            android:id="@+id/llUtilityCommands"
+        <EditText
+            android:id="@+id/etApiUrl"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="vertical" />
+            android:hint="API URL"
+            android:inputType="textUri"
+            android:layout_marginTop="8dp" />
+
+        <EditText
+            android:id="@+id/etApiKey"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="API Key"
+            android:inputType="textPassword"
+            android:layout_marginTop="8dp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingTop="12dp"
+            android:text="Model"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+
+        <Spinner
+            android:id="@+id/spModel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp" />
+
+        <Spinner
+            android:id="@+id/spLanguage"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp" />
+
+        <Spinner
+            android:id="@+id/spOcrModel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp" />
+
+        <Button
+            android:id="@+id/btnSaveSettings"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:text="Save Settings" />
 
     </LinearLayout>
 </ScrollView>
