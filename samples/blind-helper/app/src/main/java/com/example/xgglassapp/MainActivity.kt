@@ -68,11 +68,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnConnect: Button
     private lateinit var btnDisconnect: Button
     private lateinit var ivPreview: ImageView
+    private lateinit var tvInputPlaceholder: TextView
     private lateinit var tvDisplay: TextView
     private lateinit var ivDisplayImage: ImageView
     private lateinit var tvDisplayTitle: TextView
     private lateinit var etRayNeoIp: EditText
     private lateinit var llCommands: LinearLayout
+    private lateinit var llUtilityCommands: LinearLayout
+    private lateinit var llToolsPanel: LinearLayout
+    private lateinit var btnToolsMenu: Button
     private lateinit var tvSettingsTitle: TextView
     private lateinit var llSettings: LinearLayout
     private lateinit var btnApplySettings: Button
@@ -170,7 +174,10 @@ class MainActivity : AppCompatActivity() {
             }
             TestPhotoStore.setBytes(bytes)
             val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-            if (bmp != null) ivPreview.setImageBitmap(bmp)
+            if (bmp != null) {
+                ivPreview.setImageBitmap(bmp)
+                tvInputPlaceholder.visibility = android.view.View.GONE
+            }
             appendLog("Test photo loaded (${bytes.size / 1024} KB)")
         } catch (e: Exception) {
             appendLog("Test photo: failed to load – ${e.message}")
@@ -191,11 +198,15 @@ class MainActivity : AppCompatActivity() {
         btnConnect = findViewById(R.id.btnConnect)
         btnDisconnect = findViewById(R.id.btnDisconnect)
         ivPreview = findViewById(R.id.ivPreview)
+        tvInputPlaceholder = findViewById(R.id.tvInputPlaceholder)
         tvDisplay = findViewById(R.id.tvDisplay)
         ivDisplayImage = findViewById(R.id.ivDisplayImage)
         tvDisplayTitle = findViewById(R.id.tvDisplayTitle)
         etRayNeoIp = findViewById(R.id.etRayNeoIp)
         llCommands = findViewById(R.id.llCommands)
+        llUtilityCommands = findViewById(R.id.llUtilityCommands)
+        llToolsPanel = findViewById(R.id.llToolsPanel)
+        btnToolsMenu = findViewById(R.id.btnToolsMenu)
         tvSettingsTitle = findViewById(R.id.tvSettingsTitle)
         llSettings = findViewById(R.id.llSettings)
         btnApplySettings = findViewById(R.id.btnApplySettings)
@@ -259,6 +270,13 @@ class MainActivity : AppCompatActivity() {
             ensurePermissionsThenConnect(model)
         }
         btnDisconnect.setOnClickListener { disconnectCurrentClient() }
+        btnToolsMenu.setOnClickListener {
+            val showTools = llToolsPanel.visibility != android.view.View.VISIBLE
+            llToolsPanel.visibility = if (showTools) android.view.View.VISIBLE else android.view.View.GONE
+            btnToolsMenu.text = if (showTools) "×" else "⋮"
+            btnToolsMenu.contentDescription =
+                if (showTools) "Hide test tools and settings" else "Show test tools and settings"
+        }
 
         renderSettings()
 
@@ -297,6 +315,15 @@ class MainActivity : AppCompatActivity() {
                 val old = client
                 client = null
                 try {
+                    val bh = entry as? BlindHelperEntry
+                    if (bh != null && old != null) {
+                        bh.stopObstacleMode(
+                            buildAppContext(
+                                HostEnvironment(hostKind = HostKind.PHONE, model = old.model),
+                                old,
+                            )
+                        )
+                    }
                     old?.disconnect()
                 } catch (ce: CancellationException) {
                     throw ce
@@ -433,6 +460,15 @@ class MainActivity : AppCompatActivity() {
                 val oldManager = deviceManager
                 client = null
                 deviceManager = null
+                val bh = entry as? BlindHelperEntry
+                if (bh != null && oldClient != null) {
+                    bh.stopObstacleMode(
+                        buildAppContext(
+                            HostEnvironment(hostKind = HostKind.PHONE, model = oldClient.model),
+                            oldClient,
+                        )
+                    )
+                }
                 oldClient?.disconnect()
                 oldManager?.close()
                 tvStatus.text = "Status: Disconnected"
@@ -585,14 +621,14 @@ class MainActivity : AppCompatActivity() {
         llRokidConfig.visibility =
             if (selected == "ROKID") android.view.View.VISIBLE else android.view.View.GONE
 
-        // Display section is only useful for SIMULATOR mode
-        val showDisplay = selected == "SIMULATOR"
-        tvDisplayTitle.visibility =
-            if (showDisplay) android.view.View.VISIBLE else android.view.View.GONE
-        tvDisplay.visibility =
-            if (showDisplay) android.view.View.VISIBLE else android.view.View.GONE
+        tvDisplayTitle.visibility = android.view.View.VISIBLE
+        tvDisplay.visibility = android.view.View.VISIBLE
         ivDisplayImage.visibility =
-            if (showDisplay) android.view.View.VISIBLE else android.view.View.GONE
+            if (selected == "SIMULATOR" && ivDisplayImage.drawable != null) {
+                android.view.View.VISIBLE
+            } else {
+                android.view.View.GONE
+            }
     }
 
     private fun ImageScaleMode.toAndroidScaleType(): ImageView.ScaleType = when (this) {
@@ -628,6 +664,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         llCommands.removeAllViews()
+        llUtilityCommands.removeAllViews()
         if (model == GlassesModel.RAYNEO) {
             llCommands.addView(TextView(this).apply {
                 text = "RayNeo uses an on-glasses app. Install it to the glasses, then run commands on the glasses."
@@ -642,7 +679,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         if (!connected || client == null) {
-            llCommands.addView(TextView(this).apply { text = "Connect first to enable commands." })
+            llCommands.addView(TextView(this).apply {
+                text = "Connect your glasses to enable the main actions."
+                textSize = 16f
+                setPadding(0, 8, 0, 8)
+            })
             return
         }
 
@@ -656,47 +697,90 @@ class MainActivity : AppCompatActivity() {
         if (model == GlassesModel.SIMULATOR) {
             val simulatorClient = client as? SimulatorGlassesClient
             if (simulatorClient != null) {
-                llCommands.addView(Button(this).apply {
+                llUtilityCommands.addView(Button(this).apply {
                     text = "Simulate Tap"
                     setOnClickListener { simulatorClient.simulateTap(1) }
                 })
-                llCommands.addView(Button(this).apply {
+                llUtilityCommands.addView(Button(this).apply {
                     text = "Simulate Long-press"
                     setOnClickListener { simulatorClient.simulateLongPress() }
                 })
-                llCommands.addView(Button(this).apply {
+                llUtilityCommands.addView(Button(this).apply {
                     text = "Simulate Battery 77%"
                     setOnClickListener { simulatorClient.simulateBatteryLevel(77) }
                 })
-                llCommands.addView(Button(this).apply {
+                llUtilityCommands.addView(Button(this).apply {
                     text = "Pick Test Photo"
                     setOnClickListener { pickTestPhotoLauncher.launch(arrayOf("image/*")) }
                 })
-                llCommands.addView(Button(this).apply {
+                llUtilityCommands.addView(Button(this).apply {
                     text = "Clear Test Photo"
                     setOnClickListener {
                         TestPhotoStore.clear()
                         ivPreview.setImageDrawable(null)
+                        tvInputPlaceholder.visibility = android.view.View.VISIBLE
                         appendLog("Test photo cleared (back to camera/video)")
                     }
                 })
             }
         }
 
-        cmds.forEach { cmd ->
-            llCommands.addView(Button(this).apply {
-                text = cmd.title
-                setOnClickListener {
-                    scope.launch {
-                        try {
-                            val r = cmd.run(buildAppContext(env, client!!))
-                            if (r.isFailure) appendLog("Command failed: ${r.exceptionOrNull()?.message ?: "unknown"}")
-                        } catch (e: Exception) {
-                            appendLog("Command error: ${e.javaClass.simpleName}: ${e.message}")
+        val primaryCommandIds = setOf(
+            "describe_scene",
+            "read_text",
+            "enlarge_view",
+            "ask_voice",
+            "obstacle_start",
+            "obstacle_stop",
+        )
+        val (primaryCommands, utilityCommands) = cmds.partition { it.id in primaryCommandIds }
+        addCommandButtons(llCommands, primaryCommands, env)
+        addCommandButtons(llUtilityCommands, utilityCommands, env)
+    }
+
+    private fun addCommandButtons(
+        container: LinearLayout,
+        commands: List<com.xgglass.appcontract.UniversalCommand>,
+        env: HostEnvironment,
+    ) {
+        commands.chunked(2).forEach { rowCommands ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                )
+            }
+            rowCommands.forEach { cmd ->
+                row.addView(Button(this).apply {
+                    text = cmd.title
+                    minHeight = (64 * resources.displayMetrics.density).toInt()
+                    layoutParams = LinearLayout.LayoutParams(
+                        0,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        1f,
+                    ).apply {
+                        marginEnd = (4 * resources.displayMetrics.density).toInt()
+                    }
+                    setOnClickListener {
+                        scope.launch {
+                            try {
+                                val activeClient = client ?: return@launch
+                                val result = cmd.run(buildAppContext(env, activeClient))
+                                if (result.isFailure) {
+                                    appendLog("Command failed: ${result.exceptionOrNull()?.message ?: "unknown"}")
+                                }
+                            } catch (e: Exception) {
+                                appendLog("Command error: ${e.javaClass.simpleName}: ${e.message}")
+                            }
                         }
                     }
-                }
-            })
+                })
+            }
+            if (rowCommands.size == 1) {
+                row.addView(android.view.View(this), LinearLayout.LayoutParams(0, 1, 1f))
+            }
+            container.addView(row)
         }
     }
 
@@ -708,7 +792,12 @@ class MainActivity : AppCompatActivity() {
             environment = env,
             client = activeClient,
             scope = scope,
-            log = { appendLog(it) },
+            log = { message ->
+                if (message.startsWith("AI output: ")) {
+                    tvDisplay.text = message.removePrefix("AI output: ")
+                }
+                appendLog(message)
+            },
             onCapturedImage = { img ->
                 val bytes = img.jpegBytes
                 if (bytes.isNotEmpty()) {
@@ -716,7 +805,10 @@ class MainActivity : AppCompatActivity() {
                         val bmp = withContext(Dispatchers.Default) {
                             BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                         }
-                        if (bmp != null) ivPreview.setImageBitmap(bmp)
+                        if (bmp != null) {
+                            ivPreview.setImageBitmap(bmp)
+                            tvInputPlaceholder.visibility = android.view.View.GONE
+                        }
                     }
                 }
             },
@@ -756,6 +848,32 @@ class MainActivity : AppCompatActivity() {
                 setPadding(0, 12, 0, 2)
             }
             llSettings.addView(label)
+
+            if (field.key == BlindHelperEntry.KEY_LANGUAGE) {
+                val options = listOf(
+                    "en" to "English",
+                    "yue" to "Cantonese (Hong Kong)",
+                )
+                val values = options.map { it.first }
+                val labels = options.map { it.second }
+                val spinner = Spinner(this).apply {
+                    adapter = ArrayAdapter(
+                        this@MainActivity,
+                        android.R.layout.simple_spinner_dropdown_item,
+                        labels,
+                    )
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                    )
+                    val stored = (secureSettings.getString(field.key) ?: field.defaultValue).trim().lowercase()
+                    val selectedIdx = values.indexOf(stored).let { if (it >= 0) it else 0 }
+                    setSelection(selectedIdx)
+                }
+                llSettings.addView(spinner)
+                settingSpinners[field.key] = spinner to values
+                continue
+            }
 
             if (field.key == BlindHelperEntry.KEY_OCR_MODEL) {
                 val options = listOf(
