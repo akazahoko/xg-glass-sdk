@@ -1,4 +1,4 @@
-package com.example.xgglassapp.logic
+package com.xgglass.core.android
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -12,29 +12,37 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
-object AiClient {
-    data class AiConfig(
+/**
+ * Shared SDK Vision AI HTTP client for OpenAI-compatible `/chat/completions` endpoints
+ * (including HKUST GenAI Azure API, OpenAI, and DeepSeek).
+ *
+ * Handles JPEG downscaling/compression, `api-key` vs `Bearer` auth headers, and latency timing
+ * using built-in Android APIs with zero extra Gradle dependencies.
+ */
+object VisionAiClient {
+    data class VisionAiConfig(
         val baseUrl: String,
         val model: String,
         val apiKey: String,
     )
 
-    data class AiResponse(
+    data class VisionAiResponse(
         val text: String,
         val latencyMs: Long,
         val compressedBytes: Int,
         val resolvedModel: String,
     )
 
-    private fun compressJpeg(
+    fun compressJpeg(
         jpegBytes: ByteArray,
         maxWidth: Int = 640,
         quality: Int = 75,
+        skipIfUnderBytes: Int = 120_000,
     ): ByteArray {
         val original = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size)
             ?: return jpegBytes
         return try {
-            if (original.width <= maxWidth && jpegBytes.size <= 120_000) {
+            if (original.width <= maxWidth && jpegBytes.size <= skipIfUnderBytes) {
                 jpegBytes
             } else {
                 val scale = maxWidth.toFloat() / original.width.coerceAtLeast(1).toFloat()
@@ -86,14 +94,16 @@ object AiClient {
     }
 
     suspend fun analyzeImage(
-        config: AiConfig,
+        config: VisionAiConfig,
         jpegBytes: ByteArray,
         systemPrompt: String,
         userPrompt: String,
         maxTokens: Int = 1024,
         detail: String = "low",
         maxWidth: Int = 640,
-    ): Result<AiResponse> = withContext(Dispatchers.IO) {
+        quality: Int = 75,
+        skipIfUnderBytes: Int = 120_000,
+    ): Result<VisionAiResponse> = withContext(Dispatchers.IO) {
         val baseUrl = config.baseUrl.trim()
         val apiKey = config.apiKey.trim()
         if (baseUrl.isEmpty()) {
@@ -105,7 +115,12 @@ object AiClient {
 
         val endpointUrl = buildEndpointUrl(baseUrl)
         val resolvedModel = resolveModel(baseUrl, config.model)
-        val compressed = compressJpeg(jpegBytes, maxWidth = maxWidth)
+        val compressed = compressJpeg(
+            jpegBytes = jpegBytes,
+            maxWidth = maxWidth,
+            quality = quality,
+            skipIfUnderBytes = skipIfUnderBytes,
+        )
         val base64Image = Base64.encodeToString(compressed, Base64.NO_WRAP)
 
         val payload = JSONObject().apply {
@@ -209,7 +224,7 @@ object AiClient {
             }
 
             Result.success(
-                AiResponse(
+                VisionAiResponse(
                     text = text,
                     latencyMs = latencyMs,
                     compressedBytes = compressed.size,

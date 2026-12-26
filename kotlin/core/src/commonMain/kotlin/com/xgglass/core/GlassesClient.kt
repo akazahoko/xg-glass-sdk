@@ -88,4 +88,13 @@ interface GlassesClient {
      * @return Result containing extracted text and language information
      */
     suspend fun ocrExtract(data: ByteArray): Result<OcrResult>
+
+    /**
+     * Extract text from an image or video frame using the specified [OcrOptions].
+     *
+     * Implementations that support model selection (offline ML Kit, online Vision AI, or hybrid)
+     * override this method; legacy implementations fall back to [ocrExtract].
+     */
+    suspend fun ocrExtract(data: ByteArray, options: OcrOptions): Result<OcrResult> =
+        ocrExtract(data)
 }

@@ -78,6 +78,18 @@
 - [`xgglass_app_logic/build.gradle.kts`](xgglass_app_logic/build.gradle.kts), [`app/src/main/AndroidManifest.xml`](app/src/main/AndroidManifest.xml), & [`MainActivity.kt`](app/src/main/java/com/example/xgglassapp/MainActivity.kt) — added `com.google.mlkit:object-detection:17.0.2`, `VIBRATE` permission, and `OnDeviceObstacleDetector.init(applicationContext)`.
 - Verified compilation via `./gradlew :xgglass_app_logic:compileDebugKotlin :app:compileDebugKotlin`.
 
+### SDK-Level OCR & Vision AI Integration (2026-12-26)
+- [`kotlin/core/.../OcrResult.kt`](../../kotlin/core/src/commonMain/kotlin/com/xgglass/core/OcrResult.kt) & [`GlassesClient.kt`](../../kotlin/core/src/commonMain/kotlin/com/xgglass/core/GlassesClient.kt)
+  - Added `OcrModel` (`MLKIT_CHINESE`, `MLKIT_LATIN`, `VISION_AI`, `HYBRID`), `OcrOptions`, and `ocrExtract(data, options)` overload, plus optional `usedModel` and `latencyMs` on `OcrResult`.
+- [`kotlin/core-android/.../VisionAiClient.kt`](../../kotlin/core-android/src/main/java/com/xgglass/core/android/VisionAiClient.kt) *(new)* & [`AndroidOcrEngine.kt`](../../kotlin/core-android/src/main/java/com/xgglass/core/android/AndroidOcrEngine.kt) *(new)*
+  - Moved the OpenAI-compatible Vision AI HTTP client (`VisionAiClient`) into the SDK (`core-android`), handling JPEG compression, HKUST Azure `api-key` vs `Bearer` headers, and latency timing.
+  - Implemented `AndroidOcrEngine` supporting offline ML Kit (`MLKIT_CHINESE` with mixed `zh+en` detection, `MLKIT_LATIN`), online Vision AI (`VISION_AI`), and `HYBRID` (offline ML Kit first with Vision AI upgrade/fallback).
+- **Device adapters wired to `AndroidOcrEngine`:** [`SimulatorGlassesClient.kt`](../../devices/device-simulator/src/main/java/com/xgglass/device/sim/SimulatorGlassesClient.kt), [`RokidGlassesClient.kt`](../../devices/device-rokid/src/main/java/com/xgglass/device/rokid/RokidGlassesClient.kt), [`RayNeoRuntimeGlassesClient.kt`](../../devices/device-rayneo-runtime/src/main/java/com/xgglass/device/rayneo/runtime/RayNeoRuntimeGlassesClient.kt), and [`InmoRuntimeGlassesClient.kt`](../../devices/device-inmo-runtime/src/main/java/com/xgglass/device/inmo/runtime/InmoRuntimeGlassesClient.kt).
+- **App updates ([`MainActivity.kt`](app/src/main/java/com/example/xgglassapp/MainActivity.kt), [`BlindHelperEntry.kt`](xgglass_app_logic/src/main/java/com/example/xgglassapp/logic/BlindHelperEntry.kt)):**
+  - Added a `Spinner` dropdown for **OCR Model** (`Hybrid`, `ML Kit Offline zh+en`, `ML Kit Offline en`, `Vision AI Online`).
+  - Displays OCR source badge (`[OCR: ML Kit Offline (zh+en) · ...]` or `[OCR: Vision AI (Online) · ...]`) in the **Glasses Display** box and logs.
+  - Removed redundant app-level `AiClient.kt` in favor of SDK `VisionAiClient`.
+
 ---
 
 ## 3. Measured Test Results & Key Findings (For Report & Poster)

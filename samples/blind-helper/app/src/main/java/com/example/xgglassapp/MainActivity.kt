@@ -88,6 +88,9 @@ class MainActivity : AppCompatActivity() {
     /** Map of setting key → EditText widget, populated by [renderSettings]. */
     private val settingEdits = mutableMapOf<String, EditText>()
 
+    /** Map of setting key → (Spinner, optionValues), populated by [renderSettings]. */
+    private val settingSpinners = mutableMapOf<String, Pair<Spinner, List<String>>>()
+
     /** Current applied settings (key → value). */
     private var appliedSettings: Map<String, String> = emptyMap()
 
@@ -745,6 +748,7 @@ class MainActivity : AppCompatActivity() {
         tvSettingsTitle.text = "▶ AI Settings"
         llSettings.removeAllViews()
         settingEdits.clear()
+        settingSpinners.clear()
 
         for (field in fields) {
             val label = TextView(this).apply {
@@ -752,6 +756,34 @@ class MainActivity : AppCompatActivity() {
                 setPadding(0, 12, 0, 2)
             }
             llSettings.addView(label)
+
+            if (field.key == BlindHelperEntry.KEY_OCR_MODEL) {
+                val options = listOf(
+                    "hybrid" to "Hybrid (ML Kit + Vision AI)",
+                    "mlkit-zh" to "ML Kit Offline (Chinese + English)",
+                    "mlkit-en" to "ML Kit Offline (English / Latin)",
+                    "vision-ai" to "Vision AI Online (LLM)",
+                )
+                val values = options.map { it.first }
+                val labels = options.map { it.second }
+                val spinner = Spinner(this).apply {
+                    adapter = ArrayAdapter(
+                        this@MainActivity,
+                        android.R.layout.simple_spinner_dropdown_item,
+                        labels,
+                    )
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                    )
+                    val stored = (secureSettings.getString(field.key) ?: field.defaultValue).trim().lowercase()
+                    val selectedIdx = values.indexOf(stored).let { if (it >= 0) it else 0 }
+                    setSelection(selectedIdx)
+                }
+                llSettings.addView(spinner)
+                settingSpinners[field.key] = spinner to values
+                continue
+            }
 
             val editText = EditText(this).apply {
                 hint = field.hint
@@ -786,7 +818,13 @@ class MainActivity : AppCompatActivity() {
         val e = entry ?: return
         val fields = e.userSettings()
         for (field in fields) {
-            val value = settingEdits[field.key]?.text?.toString().orEmpty()
+            val spinnerEntry = settingSpinners[field.key]
+            val value = if (spinnerEntry != null) {
+                val (spinner, values) = spinnerEntry
+                values.getOrElse(spinner.selectedItemPosition) { field.defaultValue }
+            } else {
+                settingEdits[field.key]?.text?.toString().orEmpty()
+            }
             secureSettings.putString(field.key, value)
         }
         appliedSettings = buildSettingsMap(fields)

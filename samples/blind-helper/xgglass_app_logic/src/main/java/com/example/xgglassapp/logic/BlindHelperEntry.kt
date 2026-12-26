@@ -17,8 +17,11 @@ import com.xgglass.core.DisplayOptions
 import com.xgglass.core.GlassesModel
 import com.xgglass.core.ImageEncoding
 import com.xgglass.core.ImageScaleMode
+import com.xgglass.core.OcrModel
+import com.xgglass.core.OcrOptions
 import com.xgglass.core.PlayAudioOptions
 import com.xgglass.core.VideoStreamOptions
+import com.xgglass.core.android.VisionAiClient
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
@@ -44,12 +47,21 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         return AIApiSettings.fields(
             defaultBaseUrl = "https://hkust.azure-api.net/hkust-genai/v1/",
             defaultModel = "gemini-2.5-flash-lite",
-        ) + UserSettingField(
-            key = KEY_LANGUAGE,
-            label = "Language (en / yue)",
-            hint = "en for English, yue for Cantonese",
-            defaultValue = "en",
-            inputType = UserSettingInputType.TEXT,
+        ) + listOf(
+            UserSettingField(
+                key = KEY_LANGUAGE,
+                label = "Language (en / yue)",
+                hint = "en for English, yue for Cantonese",
+                defaultValue = "en",
+                inputType = UserSettingInputType.TEXT,
+            ),
+            UserSettingField(
+                key = KEY_OCR_MODEL,
+                label = "OCR Model",
+                hint = "Select OCR backend",
+                defaultValue = "hybrid",
+                inputType = UserSettingInputType.TEXT,
+            ),
         )
     }
 
@@ -90,8 +102,8 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         }
     }
 
-    private fun buildAiConfig(settings: Map<String, String>): AiClient.AiConfig {
-        return AiClient.AiConfig(
+    private fun buildAiConfig(settings: Map<String, String>): VisionAiClient.VisionAiConfig {
+        return VisionAiClient.VisionAiConfig(
             baseUrl = AIApiSettings.baseUrl(settings),
             model = AIApiSettings.model(settings),
             apiKey = AIApiSettings.apiKey(settings),
@@ -224,7 +236,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             }
 
             ctx.log("describe_scene: calling AI...")
-            val result = AiClient.analyzeImage(
+            val result = VisionAiClient.analyzeImage(
                 config = config,
                 jpegBytes = image.jpegBytes,
                 systemPrompt = systemPrompt,
@@ -254,18 +266,12 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         }
     }
 
-    private fun needsVisionOcrVerification(ocrText: String): Boolean {
-        if (ocrText.length > 150) return true
-        return SUSPICIOUS_PRICE_REGEX.containsMatchIn(ocrText)
-    }
-
-    private fun formatOfflineOcrPreview(ocrText: String, cantonese: Boolean): String {
-        if (ocrText.length <= 160) return ocrText
-        val preview = ocrText.take(160).trimEnd()
-        return if (cantonese) {
-            "$preview。文字太長，共 ${ocrText.length} 字，請加入 API 金鑰以啟用 AI 精簡摘要。"
-        } else {
-            "$preview. Text is ${ocrText.length} characters long; add an API key for a concise AI summary."
+    private fun resolveOcrModel(settings: Map<String, String>): OcrModel {
+        return when (settings[KEY_OCR_MODEL]?.trim()?.lowercase()) {
+            "mlkit-zh", "mlkit_chinese", "chinese", "zh" -> OcrModel.MLKIT_CHINESE
+            "mlkit-en", "mlkit_latin", "latin", "en" -> OcrModel.MLKIT_LATIN
+            "vision-ai", "vision_ai", "ai", "llm", "online" -> OcrModel.VISION_AI
+            else -> OcrModel.HYBRID
         }
     }
 
@@ -288,113 +294,73 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             val kb = (image.jpegBytes.size + 1023) / 1024
             val cantonese = isCantonese(ctx.settings)
             val config = buildAiConfig(ctx.settings)
-
-            // Hybrid OCR: 1) Try fast on-device Google ML Kit OCR first (offline & free)
-            val ocrStart = System.currentTimeMillis()
-            val ocrResult = ctx.client.ocrExtract(image.jpegBytes)
-            val ocrMs = System.currentTimeMillis() - ocrStart
-            val ocr = ocrResult.getOrNull()
-            val ocrText = ocr?.text?.trim().orEmpty()
-
-            if (ocrText.isNotEmpty()) {
-                val verifyWithAi = needsVisionOcrVerification(ocrText)
-                ctx.log(
-                    "read_text: ML Kit OCR $ocrMs ms (lang=${ocr?.language}, ${ocrText.length} chars, verifyWithAi=$verifyWithAi)"
-                )
-
-                if (!verifyWithAi) {
-                    announce(ctx, ocrText, cantonese)
-                    return Result.success(Unit)
-                }
-
-                if (config.apiKey.isBlank()) {
-                    announce(ctx, formatOfflineOcrPreview(ocrText, cantonese), cantonese)
-                    return Result.success(Unit)
-                }
-
-                // Long/dense text (>150 chars) or noisy price OCR -> Vision AI verifies prices & summarizes
-                val summarySystemPrompt = if (cantonese) {
-                    "你係視障人士嘅智能讀字助手。請直接睇相片核對文字同價錢（特別留意 HK$ 銀碼唔好讀錯），用自然香港廣東話（繁體中文）做一個 10 至 15 秒講完嘅精簡重點摘要（例如標題、主要套餐或項目、價錢範圍），唔好用 markdown 符號，最後提醒用戶可以用語音問問題查詢細節。"
-                } else {
-                    "You are a smart text-reading assistant for a blind user. Inspect the image directly to verify any prices or small text accurately, then give a concise 10 to 15 second spoken summary (title, key items/sets, and price range) without markdown symbols. End by reminding the user they can use Ask Question (Voice) for details."
-                }
-                val summaryUserPrompt = if (cantonese) {
-                    "呢張相片有較多文字或者可能有價錢字體細唔清晰。本機 OCR 初稿參考：${ocrText.take(400)}。請直接以相片為準，核對準確價錢同講出精簡摘要，最後提示用戶可以用「Ask Question」問細節。"
-                } else {
-                    "This image has dense text or possible OCR price typos. Draft on-device OCR for reference: ${ocrText.take(400)}. Verify prices directly from the image, speak a concise 10-15 second summary, and prompt the user to use Ask Question (Voice) for details."
-                }
-
-                ctx.log("read_text: calling Vision AI for price verification & summary...")
-                val summaryResult = AiClient.analyzeImage(
-                    config = config,
-                    jpegBytes = image.jpegBytes,
-                    systemPrompt = summarySystemPrompt,
-                    userPrompt = summaryUserPrompt,
-                    maxTokens = 1024,
-                    detail = "high",
-                )
-                summaryResult.fold(
-                    onSuccess = { res ->
-                        ctx.log(
-                            "read_text: Vision AI summary ${res.latencyMs} ms (${res.resolvedModel}, ${res.compressedBytes / 1024} KB)"
-                        )
-                        announce(ctx, res.text, cantonese)
-                        return Result.success(Unit)
-                    },
-                    onFailure = { error ->
-                        ctx.log("read_text: Vision AI summary failed (${error.message}); falling back to ML Kit preview")
-                        announce(ctx, formatOfflineOcrPreview(ocrText, cantonese), cantonese)
-                        return Result.success(Unit)
-                    },
-                )
-            }
-            ctx.log("read_text: ML Kit returned no text / unsupported ($ocrMs ms); falling back to Vision AI")
-
-            // 2) Fallback to Vision AI when ML Kit finds no text or device doesn't support it
-            if (config.apiKey.isBlank()) {
-                val demoMessage = if (cantonese) {
-                    "已經影咗相（${kb} KB）。本機 OCR 未搵到清晰文字；請喺 AI 設定輸入金鑰以啟用 AI 文字朗讀備援。"
-                } else {
-                    "Photo captured (${kb} KB). On-device OCR found no clear text. Add an API key in AI Settings to enable Vision AI fallback."
-                }
-                announce(ctx, demoMessage, cantonese)
-                return Result.success(Unit)
-            }
-
-            val systemPrompt = if (cantonese) {
-                "你係視障人士嘅文字朗讀助手。請用繁體中文同自然廣東話簡潔讀出畫面入面清晰見到嘅文字，唔好用 markdown 符號。"
-            } else {
-                "You are a text-reading assistant for a blind user. Read visible text concisely and clearly. Do not use markdown symbols."
-            }
-            val userPrompt = if (cantonese) {
-                "請讀出畫面入面所有清晰嘅文字（路牌、標籤、餐牌、螢幕）。如果睇唔到清晰文字，淨係講「畫面入面睇唔到清晰文字。」"
-            } else {
-                "Read all clearly visible text in this image (signs, labels, menus, screens) concisely. If no readable text is visible, say exactly: No readable text found."
-            }
-
-            ctx.log("read_text: calling AI...")
-            val result = AiClient.analyzeImage(
-                config = config,
-                jpegBytes = image.jpegBytes,
-                systemPrompt = systemPrompt,
-                userPrompt = userPrompt,
-                maxTokens = 1024,
-                detail = "high",
+            val selectedOcrModel = resolveOcrModel(ctx.settings)
+            val ocrOptions = OcrOptions(
+                model = selectedOcrModel,
+                aiBaseUrl = config.baseUrl,
+                aiModel = config.model,
+                aiApiKey = config.apiKey,
+                languageHint = if (cantonese) "yue" else "en",
+                maxSummaryChars = 150,
             )
-            return result.fold(
-                onSuccess = { res ->
-                    ctx.log(
-                        "read_text: AI ${res.latencyMs} ms (${res.resolvedModel}, ${res.compressedBytes / 1024} KB)"
-                    )
-                    announce(ctx, res.text, cantonese)
+
+            ctx.log("read_text: calling SDK ocrExtract (model=$selectedOcrModel)...")
+            val ocrStart = System.currentTimeMillis()
+            val ocrResult = ctx.client.ocrExtract(image.jpegBytes, ocrOptions)
+            val ocrMs = System.currentTimeMillis() - ocrStart
+
+            return ocrResult.fold(
+                onSuccess = { ocr ->
+                    val elapsed = ocr.latencyMs ?: ocrMs
+                    val used = ocr.usedModel ?: selectedOcrModel
+                    if (ocr.text.isBlank()) {
+                        ctx.log("read_text: OCR $elapsed ms (model=$used) found no text")
+                        val emptyMsg = if (cantonese) {
+                            if (config.apiKey.isBlank() && selectedOcrModel == OcrModel.HYBRID) {
+                                "已經影咗相（${kb} KB）。本機 OCR 未搵到清晰文字；請喺 AI 設定輸入金鑰以啟用雲端 Vision AI。"
+                            } else {
+                                "畫面入面睇唔到清晰文字。"
+                            }
+                        } else {
+                            if (config.apiKey.isBlank() && selectedOcrModel == OcrModel.HYBRID) {
+                                "Photo captured (${kb} KB). On-device OCR found no clear text. Add an API key in AI Settings to enable Vision AI."
+                            } else {
+                                "No readable text found."
+                            }
+                        }
+                        announce(ctx, emptyMsg, cantonese)
+                    } else {
+                        val sourceBadge = when (used) {
+                            OcrModel.MLKIT_CHINESE -> "ML Kit Offline (zh+en)"
+                            OcrModel.MLKIT_LATIN -> "ML Kit Offline (en)"
+                            OcrModel.VISION_AI -> "Vision AI (Online)"
+                            OcrModel.HYBRID -> "Hybrid"
+                        }
+                        ctx.log("read_text: [$sourceBadge] $elapsed ms (lang=${ocr.language}, ${ocr.text.length} chars)")
+                        if (ctx.client.capabilities.canDisplayText) {
+                            ctx.client.display(
+                                "[OCR: $sourceBadge · ${ocr.language} · ${elapsed} ms]\n${ocr.text}",
+                                DisplayOptions(),
+                            )
+                        }
+                        speakOnly(ctx, ocr.text, cantonese)
+                    }
                     Result.success(Unit)
                 },
                 onFailure = { error ->
-                    ctx.log("read_text: AI failed: ${error.message ?: error::class.simpleName}")
+                    ctx.log("read_text: OCR failed ($selectedOcrModel): ${error.message ?: error::class.simpleName}")
                     val errText = if (cantonese) {
-                        "唔好意思，AI 連線失敗，請檢查網絡或者 API 設定。"
+                        if (selectedOcrModel == OcrModel.VISION_AI && config.apiKey.isBlank()) {
+                            "你揀咗 Vision AI 模式，但未輸入 API 金鑰。請喺 AI 設定輸入金鑰，或者改用 hybrid / mlkit-zh。"
+                        } else {
+                            "唔好意思，文字辨識失敗，請檢查設定或者再試一次。"
+                        }
                     } else {
-                        "Sorry, AI request failed. Please check your internet or API settings."
+                        if (selectedOcrModel == OcrModel.VISION_AI && config.apiKey.isBlank()) {
+                            "Vision AI OCR requires an API key in AI Settings, or switch OCR Model to hybrid or mlkit-zh."
+                        } else {
+                            "Sorry, OCR failed. Please check your settings and try again."
+                        }
                     }
                     announce(ctx, errText, cantonese)
                     Result.failure(error)
@@ -489,7 +455,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             }
 
             ctx.log("enlarge_view: calling AI...")
-            val result = AiClient.analyzeImage(
+            val result = VisionAiClient.analyzeImage(
                 config = config,
                 jpegBytes = enlargedBytes,
                 systemPrompt = systemPrompt,
@@ -614,7 +580,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             }
 
             ctx.log("ask_voice: calling AI...")
-            val result = AiClient.analyzeImage(
+            val result = VisionAiClient.analyzeImage(
                 config = config,
                 jpegBytes = image.jpegBytes,
                 systemPrompt = systemPrompt,
@@ -798,7 +764,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                         ) {
                             lastCloudStartedAtMs = now
                             cloudJob = launch {
-                                val result = AiClient.analyzeImage(
+                                val result = VisionAiClient.analyzeImage(
                                     config = config,
                                     jpegBytes = frameBytes,
                                     systemPrompt = systemPrompt,
@@ -922,6 +888,6 @@ class BlindHelperEntry : UniversalAppEntrySimple {
 
     companion object {
         const val KEY_LANGUAGE = "blind_helper_language"
-        private val SUSPICIOUS_PRICE_REGEX = Regex("""(?i)\b(?:HK[S258]|NK[S$258]|H[A-Z]\$)\s*\d""")
+        const val KEY_OCR_MODEL = "blind_helper_ocr_model"
     }
 }
