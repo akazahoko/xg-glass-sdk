@@ -273,11 +273,7 @@ class MainActivity : AppCompatActivity() {
         }
         btnDisconnect.setOnClickListener { disconnectCurrentClient() }
         btnToolsMenu.setOnClickListener {
-            val showTools = llToolsPanel.visibility != android.view.View.VISIBLE
-            llToolsPanel.visibility = if (showTools) android.view.View.VISIBLE else android.view.View.GONE
-            btnToolsMenu.text = if (showTools) "×" else "⋮"
-            btnToolsMenu.contentDescription =
-                if (showTools) "Hide test tools and settings" else "Show test tools and settings"
+            // Tools & settings are always visible on the main screen.
         }
 
         renderSettings()
@@ -288,9 +284,6 @@ class MainActivity : AppCompatActivity() {
             val intent = Intent(this, SettingsActivity::class.java)
             startActivity(intent)
         }
-
-        // Settings title click toggles collapsible content
-        tvSettingsTitle.setOnClickListener { toggleSettingsCollapse() }
 
         renderCommandsForCurrentSelection(connected = false)
 
@@ -642,20 +635,6 @@ class MainActivity : AppCompatActivity() {
         ImageScaleMode.FIT -> ImageView.ScaleType.FIT_CENTER
         ImageScaleMode.FILL -> ImageView.ScaleType.CENTER_CROP
         ImageScaleMode.CENTER -> ImageView.ScaleType.CENTER
-    }
-
-    /** Toggle the collapsible settings panel. */
-    private fun toggleSettingsCollapse() {
-        val isVisible = llSettings.visibility == android.view.View.VISIBLE
-        if (isVisible) {
-            llSettings.visibility = android.view.View.GONE
-            btnApplySettings.visibility = android.view.View.GONE
-            tvSettingsTitle.text = "▶ Settings"
-        } else {
-            llSettings.visibility = android.view.View.VISIBLE
-            btnApplySettings.visibility = android.view.View.VISIBLE
-            tvSettingsTitle.text = "▼ Settings"
-        }
     }
 
     private fun renderCommandsForCurrentSelection(connected: Boolean) {

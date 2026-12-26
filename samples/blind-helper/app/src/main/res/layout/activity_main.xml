@@ -159,8 +159,7 @@
             android:layout_marginTop="12dp"
             android:background="#FFFFFF"
             android:orientation="vertical"
-            android:padding="12dp"
-            android:visibility="gone">
+            android:padding="12dp">
 
             <TextView
                 android:id="@+id/tvToolsTitle"
@@ -227,22 +226,19 @@
                 android:paddingTop="8dp"
                 android:paddingBottom="8dp"
                 android:text="▶ AI Settings"
-                android:textStyle="bold"
-                android:visibility="gone" />
+                android:textStyle="bold" />
 
             <LinearLayout
                 android:id="@+id/llSettings"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:visibility="gone" />
+                android:orientation="vertical" />
 
             <Button
                 android:id="@+id/btnApplySettings"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="Apply Settings"
-                android:visibility="gone" />
+                android:text="Apply Settings" />
 
             <Button
                 android:id="@+id/btnOpenSettings"
