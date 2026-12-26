@@ -254,6 +254,21 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         }
     }
 
+    private fun needsVisionOcrVerification(ocrText: String): Boolean {
+        if (ocrText.length > 150) return true
+        return SUSPICIOUS_PRICE_REGEX.containsMatchIn(ocrText)
+    }
+
+    private fun formatOfflineOcrPreview(ocrText: String, cantonese: Boolean): String {
+        if (ocrText.length <= 160) return ocrText
+        val preview = ocrText.take(160).trimEnd()
+        return if (cantonese) {
+            "$preview。文字太長，共 ${ocrText.length} 字，請加入 API 金鑰以啟用 AI 精簡摘要。"
+        } else {
+            "$preview. Text is ${ocrText.length} characters long; add an API key for a concise AI summary."
+        }
+    }
+
     private fun readTextCommand(): UniversalCommand = object : UniversalCommand {
         override val id: String = "read_text"
         override val title: String = "Read Text"
@@ -272,21 +287,70 @@ class BlindHelperEntry : UniversalAppEntrySimple {
 
             val kb = (image.jpegBytes.size + 1023) / 1024
             val cantonese = isCantonese(ctx.settings)
+            val config = buildAiConfig(ctx.settings)
 
             // Hybrid OCR: 1) Try fast on-device Google ML Kit OCR first (offline & free)
             val ocrStart = System.currentTimeMillis()
             val ocrResult = ctx.client.ocrExtract(image.jpegBytes)
             val ocrMs = System.currentTimeMillis() - ocrStart
             val ocr = ocrResult.getOrNull()
-            if (ocr != null && ocr.text.isNotBlank()) {
-                ctx.log("read_text: ML Kit OCR $ocrMs ms (lang=${ocr.language}, ${ocr.text.length} chars)")
-                announce(ctx, ocr.text, cantonese)
-                return Result.success(Unit)
+            val ocrText = ocr?.text?.trim().orEmpty()
+
+            if (ocrText.isNotEmpty()) {
+                val verifyWithAi = needsVisionOcrVerification(ocrText)
+                ctx.log(
+                    "read_text: ML Kit OCR $ocrMs ms (lang=${ocr?.language}, ${ocrText.length} chars, verifyWithAi=$verifyWithAi)"
+                )
+
+                if (!verifyWithAi) {
+                    announce(ctx, ocrText, cantonese)
+                    return Result.success(Unit)
+                }
+
+                if (config.apiKey.isBlank()) {
+                    announce(ctx, formatOfflineOcrPreview(ocrText, cantonese), cantonese)
+                    return Result.success(Unit)
+                }
+
+                // Long/dense text (>150 chars) or noisy price OCR -> Vision AI verifies prices & summarizes
+                val summarySystemPrompt = if (cantonese) {
+                    "你係視障人士嘅智能讀字助手。請直接睇相片核對文字同價錢（特別留意 HK$ 銀碼唔好讀錯），用自然香港廣東話（繁體中文）做一個 10 至 15 秒講完嘅精簡重點摘要（例如標題、主要套餐或項目、價錢範圍），唔好用 markdown 符號，最後提醒用戶可以用語音問問題查詢細節。"
+                } else {
+                    "You are a smart text-reading assistant for a blind user. Inspect the image directly to verify any prices or small text accurately, then give a concise 10 to 15 second spoken summary (title, key items/sets, and price range) without markdown symbols. End by reminding the user they can use Ask Question (Voice) for details."
+                }
+                val summaryUserPrompt = if (cantonese) {
+                    "呢張相片有較多文字或者可能有價錢字體細唔清晰。本機 OCR 初稿參考：${ocrText.take(400)}。請直接以相片為準，核對準確價錢同講出精簡摘要，最後提示用戶可以用「Ask Question」問細節。"
+                } else {
+                    "This image has dense text or possible OCR price typos. Draft on-device OCR for reference: ${ocrText.take(400)}. Verify prices directly from the image, speak a concise 10-15 second summary, and prompt the user to use Ask Question (Voice) for details."
+                }
+
+                ctx.log("read_text: calling Vision AI for price verification & summary...")
+                val summaryResult = AiClient.analyzeImage(
+                    config = config,
+                    jpegBytes = image.jpegBytes,
+                    systemPrompt = summarySystemPrompt,
+                    userPrompt = summaryUserPrompt,
+                    maxTokens = 1024,
+                    detail = "high",
+                )
+                summaryResult.fold(
+                    onSuccess = { res ->
+                        ctx.log(
+                            "read_text: Vision AI summary ${res.latencyMs} ms (${res.resolvedModel}, ${res.compressedBytes / 1024} KB)"
+                        )
+                        announce(ctx, res.text, cantonese)
+                        return Result.success(Unit)
+                    },
+                    onFailure = { error ->
+                        ctx.log("read_text: Vision AI summary failed (${error.message}); falling back to ML Kit preview")
+                        announce(ctx, formatOfflineOcrPreview(ocrText, cantonese), cantonese)
+                        return Result.success(Unit)
+                    },
+                )
             }
             ctx.log("read_text: ML Kit returned no text / unsupported ($ocrMs ms); falling back to Vision AI")
 
             // 2) Fallback to Vision AI when ML Kit finds no text or device doesn't support it
-            val config = buildAiConfig(ctx.settings)
             if (config.apiKey.isBlank()) {
                 val demoMessage = if (cantonese) {
                     "已經影咗相（${kb} KB）。本機 OCR 未搵到清晰文字；請喺 AI 設定輸入金鑰以啟用 AI 文字朗讀備援。"
@@ -627,35 +691,42 @@ class BlindHelperEntry : UniversalAppEntrySimple {
 
                 val modeStartMs = System.currentTimeMillis()
                 var speakJob: Job? = null
-                var checkCount = 0
-                var totalLatencyMs = 0L
-                var lastSpokenWarning = ""
-                var lastSpokenAtMs = 0L
-                var lastDemoLogAtMs = 0L
+                var cloudJob: Job? = null
+                var localCheckCount = 0
+                var localLatencyTotalMs = 0L
+                var localUrgentCount = 0
+                var cloudCheckCount = 0
+                var cloudLatencyTotalMs = 0L
+                var lastCloudStartedAtMs = 0L
+                var lastLocalAlert = ""
+                var lastLocalAlertAtMs = 0L
+                var lastCloudWarning = ""
+                var lastCloudWarningAtMs = 0L
+                var lastDemoDisplayAtMs = 0L
 
                 val systemPrompt = if (cantonese) {
-                    "你係智能眼鏡入面嘅實時行路障礙物助手。只報告你清晰見到、直接擋住前面行路路徑嘅實體障礙物或者人（例如企喺或坐喺路中間嘅人、行李袋、路緣、樓梯級位、燈柱、門、牆、傢俬，或者清晰見到嘅單車/車輛）。絕對唔好靠估或者虛構睇唔到嘅車同單車。如果前面條路暢通，或者唔肯定，只回覆「SAFE」。如果有清晰障礙物，只用十個字以內講出物件同方向（前面、左邊、右邊），用廣東話繁體字。"
+                    "你係智能眼鏡入面嘅實時行路障礙物助手。只報告你清晰見到、直接擋住前面行路路徑嘅實體障礙物或者環境危險（例如樓梯、路緣、濕滑地面、斑馬線、玻璃門、企或坐喺路中間嘅人、行李袋、單車/車輛）。絕對唔好靠估或者虛構睇唔到嘅車同單車。如果前面條路暢通，或者唔肯定，只回覆「SAFE」。如果有清晰障礙物，只用十個字以內講出物件同方向（前面、左邊、右邊），用廣東話繁體字。"
                 } else {
-                    "You are a real-time walking obstacle detector inside smart glasses for a blind user. Report only clearly visible physical objects or people blocking the walking path ahead (person standing or sitting in the way, bags/luggage, curb, stairs/steps, pole, door, wall, furniture, or a clearly visible bike/vehicle). NEVER guess or invent cars or bikes if not clearly visible. If the path is clear or you are unsure, reply with ONLY SAFE. If there IS a clear obstacle, reply with ONLY a very short warning under 10 words stating the object and direction (ahead, left, right)."
+                    "You are a real-time walking obstacle detector inside smart glasses for a blind user. Report only clearly visible physical obstacles or environmental hazards blocking the walking path ahead (stairs, curbs, wet floors, crosswalks, glass doors, person standing/sitting in the way, bags, or clearly visible bikes/vehicles). NEVER guess or invent cars or bikes if not clearly visible. If the path is clear or you are unsure, reply with ONLY SAFE. If there IS a clear obstacle, reply with ONLY a very short warning under 10 words stating the object and direction (ahead, left, right)."
                 }
                 val userPrompt = if (cantonese) {
-                    "檢查呢格畫面有冇清晰擋路嘅障礙物或者人。唔肯定就答 SAFE。"
+                    "檢查呢格畫面有冇清晰擋路嘅障礙物、樓梯、路緣或者人。唔肯定就答 SAFE。"
                 } else {
-                    "Check this frame for any clearly visible object or person blocking the walking path. If unsure or clear, reply SAFE."
+                    "Check this frame for any clearly visible obstacle, stairs, curb, or person blocking the walking path. If unsure or clear, reply SAFE."
                 }
 
                 try {
                     val startMsg = if (config.apiKey.isBlank()) {
                         if (cantonese) {
-                            "障礙物偵測示範模式已開啟。請喺 AI 設定輸入金鑰以啟用真實警告。"
+                            "混合障礙物偵測已開啟（本機即時偵測運作中；加入 API 金鑰可啟用雲端樓梯及環境分析）。"
                         } else {
-                            "Obstacle mode started in demo mode. Add an API key in AI Settings for AI warnings."
+                            "Hybrid obstacle mode started (on-device detection active; add an API key for cloud stairs & context checks)."
                         }
                     } else {
                         if (cantonese) {
-                            "障礙物偵測已開啟。前面有危險我會即刻提醒你。"
+                            "混合障礙物偵測已開啟。本機即時偵測同雲端分析已經準備好。"
                         } else {
-                            "Obstacle mode started. I will warn you if there is a hazard ahead."
+                            "Hybrid obstacle mode started. On-device alerts and cloud context checks are active."
                         }
                     }
                     announce(ctx, startMsg, cantonese)
@@ -663,7 +734,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                     while (isActive) {
                         val frameBytes = latestFrame.getAndSet(null)
                         if (frameBytes == null) {
-                            delay(200L)
+                            delay(40L)
                             continue
                         }
 
@@ -671,81 +742,119 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                             CapturedImage(jpegBytes = frameBytes, sourceModel = ctx.environment.model)
                         )
 
-                        if (config.apiKey.isBlank()) {
-                            val now = System.currentTimeMillis()
-                            if (now - lastDemoLogAtMs >= 3_000L) {
-                                lastDemoLogAtMs = now
-                                val kb = frameBytes.size / 1024
-                                ctx.log("obstacle_demo: streaming live frame ($kb KB) — add API key for AI checks")
-                                if (ctx.client.capabilities.canDisplayText) {
-                                    val demoText = if (cantonese) {
-                                        "示範模式：串流中 ($kb KB)"
-                                    } else {
-                                        "Demo mode: streaming ($kb KB)"
+                        val loopStart = System.currentTimeMillis()
+
+                        // 1) Fast on-device ML Kit Object Detection (~15-30 FPS, $0 cost, offline)
+                        val localResult = OnDeviceObstacleDetector.detect(frameBytes, cantonese)
+                        localResult.onSuccess { det ->
+                            localCheckCount += 1
+                            localLatencyTotalMs += det.latencyMs
+                            val hazard = det.topHazard
+                            if (hazard != null && hazard.isUrgent) {
+                                localUrgentCount += 1
+                                val now = System.currentTimeMillis()
+                                val sameAlert = hazard.message.equals(lastLocalAlert, ignoreCase = true)
+                                val cooldownMs = if (sameAlert) 2_500L else 1_200L
+                                if (now - lastLocalAlertAtMs >= cooldownMs) {
+                                    lastLocalAlert = hazard.message
+                                    lastLocalAlertAtMs = now
+                                    OnDeviceObstacleDetector.vibrateUrgent()
+                                    ctx.log(
+                                        "Local obstacle (${det.latencyMs} ms, area=${(hazard.areaRatio * 100).toInt()}%, ${hazard.rawLabel}): ${hazard.message}"
+                                    )
+                                    if (ctx.client.capabilities.canDisplayText) {
+                                        ctx.client.display(
+                                            "LOCAL (${det.latencyMs} ms): ${hazard.message}",
+                                            DisplayOptions(),
+                                        )
                                     }
-                                    ctx.client.display(demoText, DisplayOptions())
+                                    if (speakJob?.isActive != true) {
+                                        speakJob = launch {
+                                            speakOnly(ctx, hazard.message, cantonese)
+                                        }
+                                    }
+                                }
+                            } else if (config.apiKey.isBlank()) {
+                                val now = System.currentTimeMillis()
+                                if (now - lastDemoDisplayAtMs >= 1_500L) {
+                                    lastDemoDisplayAtMs = now
+                                    if (ctx.client.capabilities.canDisplayText) {
+                                        val statusText = if (cantonese) {
+                                            "本機安全 (${det.latencyMs} ms, ${det.objectCount} 物件)"
+                                        } else {
+                                            "Local clear (${det.latencyMs} ms, ${det.objectCount} obj)"
+                                        }
+                                        ctx.client.display(statusText, DisplayOptions())
+                                    }
                                 }
                             }
-                            delay(1_500L)
-                            continue
                         }
 
-                        val loopStart = System.currentTimeMillis()
-                        val result = AiClient.analyzeImage(
-                            config = config,
-                            jpegBytes = frameBytes,
-                            systemPrompt = systemPrompt,
-                            userPrompt = userPrompt,
-                            maxTokens = 512,
-                            detail = "low",
-                            maxWidth = 384,
-                        )
+                        // 2) Background Cloud VLM context check every ~3.5s for stairs, curbs, wet floors
+                        val now = System.currentTimeMillis()
+                        if (config.apiKey.isNotBlank() &&
+                            cloudJob?.isActive != true &&
+                            now - lastCloudStartedAtMs >= 3_500L
+                        ) {
+                            lastCloudStartedAtMs = now
+                            cloudJob = launch {
+                                val result = AiClient.analyzeImage(
+                                    config = config,
+                                    jpegBytes = frameBytes,
+                                    systemPrompt = systemPrompt,
+                                    userPrompt = userPrompt,
+                                    maxTokens = 512,
+                                    detail = "low",
+                                    maxWidth = 384,
+                                )
+                                result.fold(
+                                    onSuccess = { res ->
+                                        cloudCheckCount += 1
+                                        cloudLatencyTotalMs += res.latencyMs
+                                        val answer = res.text.trim()
+                                        val isSafe = answer.equals("SAFE", ignoreCase = true) ||
+                                            answer.startsWith("SAFE", ignoreCase = true) ||
+                                            answer == "安全"
+                                        ctx.log("Cloud VLM #$cloudCheckCount (${res.latencyMs} ms, ${res.resolvedModel}): $answer")
 
-                        result.fold(
-                            onSuccess = { res ->
-                                checkCount += 1
-                                totalLatencyMs += res.latencyMs
-                                val answer = res.text.trim()
-                                val isSafe = answer.equals("SAFE", ignoreCase = true) ||
-                                    answer.startsWith("SAFE", ignoreCase = true) ||
-                                    answer == "安全"
-                                ctx.log("Obstacle #$checkCount (${res.latencyMs} ms, ${res.resolvedModel}): $answer")
-
-                                if (isSafe) {
-                                    if (ctx.client.capabilities.canDisplayText) {
-                                        val clearText = if (cantonese) {
-                                            "前方安全 (${res.latencyMs} ms)"
-                                        } else {
-                                            "Path clear (${res.latencyMs} ms)"
-                                        }
-                                        ctx.client.display(clearText, DisplayOptions())
-                                    }
-                                } else {
-                                    val now = System.currentTimeMillis()
-                                    val isRepeat = answer.equals(lastSpokenWarning, ignoreCase = true) &&
-                                        (now - lastSpokenAtMs) < 5_000L
-                                    if (!isRepeat) {
-                                        if (speakJob?.isActive != true) {
-                                            speakJob = launch {
-                                                announce(ctx, answer, cantonese)
+                                        val currentNow = System.currentTimeMillis()
+                                        val recentLocalAlert = (currentNow - lastLocalAlertAtMs) < 1_500L
+                                        if (isSafe) {
+                                            if (!recentLocalAlert && ctx.client.capabilities.canDisplayText) {
+                                                val avgLocal = if (localCheckCount > 0) localLatencyTotalMs / localCheckCount else 0L
+                                                val clearText = if (cantonese) {
+                                                    "前方安全 (本機 ${avgLocal}ms / 雲端 ${res.latencyMs}ms)"
+                                                } else {
+                                                    "Path clear (Local ${avgLocal}ms / Cloud ${res.latencyMs}ms)"
+                                                }
+                                                ctx.client.display(clearText, DisplayOptions())
                                             }
                                         } else {
-                                            ctx.log("Obstacle warning (queued/skipped TTS): $answer")
+                                            val isRepeat = answer.equals(lastCloudWarning, ignoreCase = true) &&
+                                                (currentNow - lastCloudWarningAtMs) < 5_000L
+                                            if (!isRepeat && !recentLocalAlert) {
+                                                lastCloudWarning = answer
+                                                lastCloudWarningAtMs = currentNow
+                                                if (speakJob?.isActive != true) {
+                                                    speakJob = launch {
+                                                        announce(ctx, answer, cantonese)
+                                                    }
+                                                } else {
+                                                    ctx.log("Cloud VLM warning (TTS busy): $answer")
+                                                }
+                                            }
                                         }
-                                        lastSpokenWarning = answer
-                                        lastSpokenAtMs = now
-                                    }
-                                }
-                            },
-                            onFailure = { err ->
-                                ctx.log("Obstacle check error: ${err.message ?: err::class.simpleName}")
-                                delay(2_000L)
-                            },
-                        )
+                                    },
+                                    onFailure = { err ->
+                                        ctx.log("Cloud VLM error: ${err.message ?: err::class.simpleName}")
+                                    },
+                                )
+                            }
+                        }
 
                         val elapsed = System.currentTimeMillis() - loopStart
-                        if (elapsed < 800L) {
-                            delay(800L - elapsed)
+                        if (elapsed < 50L) {
+                            delay(50L - elapsed)
                         }
                     }
                 } catch (ce: CancellationException) {
@@ -753,18 +862,24 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 } catch (e: Exception) {
                     ctx.log("Obstacle mode error: ${e.message ?: e::class.simpleName}")
                 } finally {
+                    cloudJob?.cancel()
                     speakJob?.cancel()
                     collectorJob.cancel()
                     withContext(NonCancellable) {
                         runCatching { session.stop() }
                     }
+                    OnDeviceObstacleDetector.close()
                     obstacleJob = null
-                    if (checkCount > 0) {
-                        val elapsedMs = (System.currentTimeMillis() - modeStartMs).coerceAtLeast(1L)
-                        val elapsedSecTenths = (elapsedMs / 100L) / 10.0
-                        val fpsTenths = ((checkCount * 10_000L) / elapsedMs) / 10.0
+                    val elapsedMs = (System.currentTimeMillis() - modeStartMs).coerceAtLeast(1L)
+                    val elapsedSecTenths = (elapsedMs / 100L) / 10.0
+                    if (localCheckCount > 0 || cloudCheckCount > 0) {
+                        val localFpsTenths = ((localCheckCount * 10_000L) / elapsedMs) / 10.0
+                        val avgLocalMs = if (localCheckCount > 0) localLatencyTotalMs / localCheckCount else 0L
+                        val avgCloudMs = if (cloudCheckCount > 0) cloudLatencyTotalMs / cloudCheckCount else 0L
                         ctx.log(
-                            "Obstacle mode summary: $checkCount checks in ${elapsedSecTenths}s (~${fpsTenths} checks/s), avg AI latency ${totalLatencyMs / checkCount} ms"
+                            "Hybrid obstacle summary (${elapsedSecTenths}s): " +
+                                "Local=$localCheckCount checks (~${localFpsTenths} FPS, avg ${avgLocalMs} ms, $localUrgentCount urgent), " +
+                                "Cloud=$cloudCheckCount checks (avg ${avgCloudMs} ms)"
                         )
                     }
                 }
@@ -807,5 +922,6 @@ class BlindHelperEntry : UniversalAppEntrySimple {
 
     companion object {
         const val KEY_LANGUAGE = "blind_helper_language"
+        private val SUSPICIOUS_PRICE_REGEX = Regex("""(?i)\b(?:HK[S258]|NK[S$258]|H[A-Z]\$)\s*\d""")
     }
 }

@@ -1,6 +1,6 @@
 # Blind Helper — Development Progress & Next Steps
 
-> **Last updated:** 2026-12-25  
+> **Last updated:** 2026-12-26  
 > **Project:** HKUST ECE Final Year Project (FYP) — *AI Vision Glasses for Visually Impaired Users*  
 > **Supervisor:** Prof. Zili Meng (`zilim@ust.hk`)  
 > **System proposal:** [`../../doc/proposal-system.md`](../../doc/proposal-system.md)
@@ -68,6 +68,16 @@
 - [`SimulatorGlassesClient.kt`](../../devices/device-simulator/src/main/java/com/xgglass/device/sim/SimulatorGlassesClient.kt) — upgraded teammate's placeholder `ocrExtract()` (`String(data, UTF_8)`) to real on-device **Google ML Kit Chinese + Latin OCR**, returning `"zh"` when CJK characters are present and `"en"` otherwise, and releasing `ocrRecognizer` on `disconnect()`.
 - [`docs/ocr.md`](../../devices/device-simulator/docs/ocr.md) — updated docs to reflect real ML Kit implementation.
 
+### Hybrid Obstacle Detection & Smart OCR (2026-12-26)
+- [`xgglass_app_logic/.../OnDeviceObstacleDetector.kt`](xgglass_app_logic/src/main/java/com/example/xgglassapp/logic/OnDeviceObstacleDetector.kt) *(new)*
+  - Real-time on-device **Google ML Kit Object Detection** (`STREAM_MODE`, multiple objects + classification) running offline at \$0 API cost.
+  - Estimates proximity from bounding-box area/height ratios and horizontal walking zone (`LEFT` / `CENTER` / `RIGHT`), generating concise EN/Cantonese alerts and triggering `vibrateUrgent()` haptic feedback.
+- [`xgglass_app_logic/.../BlindHelperEntry.kt`](xgglass_app_logic/src/main/java/com/example/xgglassapp/logic/BlindHelperEntry.kt)
+  - **Hybrid Obstacle Mode (`startObstacleModeCommand`):** runs `OnDeviceObstacleDetector` on every incoming frame (~50 ms loop floor, works offline without an API key) alongside asynchronous Cloud VLM context checks every ~3.5 s (for stairs, curbs, wet floors, crosswalks), logging separate local (`checks`, `FPS`, `avg ms`, `urgent`) and cloud (`checks`, `avg ms`) summaries on stop.
+  - **Smart OCR (`readTextCommand`):** keeps fast offline ML Kit OCR for short, clean text (`<= 150` chars); routes dense text (`> 150` chars) or suspicious price typos (`SUSPICIOUS_PRICE_REGEX`) to Vision AI (`detail = "high"`) for price verification and a 10–15 s spoken summary + Voice Q&A prompt, with a 160-char offline preview fallback when offline or if AI fails.
+- [`xgglass_app_logic/build.gradle.kts`](xgglass_app_logic/build.gradle.kts), [`app/src/main/AndroidManifest.xml`](app/src/main/AndroidManifest.xml), & [`MainActivity.kt`](app/src/main/java/com/example/xgglassapp/MainActivity.kt) — added `com.google.mlkit:object-detection:17.0.2`, `VIBRATE` permission, and `OnDeviceObstacleDetector.init(applicationContext)`.
+- Verified compilation via `./gradlew :xgglass_app_logic:compileDebugKotlin :app:compileDebugKotlin`.
+
 ---
 
 ## 3. Measured Test Results & Key Findings (For Report & Poster)
@@ -108,26 +118,19 @@
 
 ## 4. What To Do Next (Prioritized Roadmap)
 
-### Priority 1 — Hybrid On-Device Object Detection *(Long-Term Obstacle Fix, \$0 cost)*
+### Priority 1 — Hybrid On-Device Object Detection *(Implemented 2026-12-26 — ready for simulator/device benchmarking)*
 Cloud-only VLM (~1 check/s) is borderline for slow walking and too slow for fast-moving cars/bikes.
 
 | Approach | Speed | Cost | Pros | Cons |
 |---|---|---|---|---|
-| **Cloud VLM only** *(current)* | ~0.8–1.2 FPS | Low (HKUST credit) | Understands stairs, curbs, wet floors, Cantonese naturally | Too slow for fast hazards; needs internet; occasional hallucinations |
+| **Cloud VLM only** *(previous)* | ~0.8–1.2 FPS | Low (HKUST credit) | Understands stairs, curbs, wet floors, Cantonese naturally | Too slow for fast hazards; needs internet; occasional hallucinations |
 | **On-device YOLO / ML Kit Object Detection** | **~15–30 FPS (<50 ms)** | **\$0 (free)** | Real-time warnings, offline, zero API cost | Fixed trained classes only (misses stairs/curbs/glass doors); +5–15 MB APK; higher battery use |
-| **Hybrid** *(recommended target)* | **15–30 FPS + ~1 s context** | **\$0 safety + low API** | Instant local alerts for blocking people/vehicles/bags + Cloud VLM for complex hazards & descriptions | Slightly more engineering work |
+| **Hybrid** *(implemented via ML Kit)* | **15–30 FPS + ~3.5 s cloud context** | **\$0 safety + low API** | Instant local alerts + haptics for blocking people/objects + Cloud VLM for stairs/curbs/descriptions | Optional future upgrade to custom YOLOv8n/YOLO11n TFLite if finer classes are needed |
 
-**Implementation plan:**
-1. Add **Google ML Kit Object Detection** or **YOLOv8n / YOLO11n (TFLite)** on the phone running over `startVideoStream()` frames.
-2. Estimate rough proximity from bounding-box height/area ratio + horizontal direction (left / center / right).
-3. Trigger short urgent audio/haptic alerts immediately when a large object enters the center walking zone.
-4. Keep Cloud VLM running on demand (or low frequency) for stairs, curbs, wet floors, and rich context.
-
-### Priority 2 — Smart OCR Summarization & Price Verification
-- In `readTextCommand()`:
-  - Keep fast offline **ML Kit OCR** for short signs/labels (`<= 150 chars`).
-  - When text is **long/dense** (`> 150 chars`, like a menu) or contains noisy characters/prices, **send the photo to Vision AI** to correct price typos and speak a **concise 10–15 second summary** (e.g., set names & price range) instead of 2+ minutes of raw text.
-  - Prompt the user to use **`Ask Question (Voice)`** for details (*"What's in Set A?"* / *"幾多錢？"*).
+### Priority 2 — Smart OCR Summarization & Price Verification *(Implemented 2026-12-26 — ready for testing)*
+- Implemented in `readTextCommand()` (`BlindHelperEntry.kt`):
+  - Keeps fast offline **ML Kit OCR** for short signs/labels (`<= 150 chars`).
+  - Routes long/dense text (`> 150 chars`) or suspicious price typos to **Vision AI** (`detail = "high"`) to verify prices and speak a **10–15 s summary** + prompt for **`Ask Question (Voice)`**, with a 160-char offline preview fallback.
 
 ### Priority 3 — Model Benchmark Table (for 13 Jan Report & 27 Jan Poster)
 Run the exact same test images and walking clips across:

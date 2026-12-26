@@ -39,6 +39,7 @@ import com.xgglass.core.ImageScaleMode
 import com.xgglass.core.android.SecureStore
 import com.example.xgglassapp.logic.BlindHelperEntry
 import com.example.xgglassapp.logic.MultilingualTts
+import com.example.xgglassapp.logic.OnDeviceObstacleDetector
 import com.example.xgglassapp.logic.TestPhotoStore
 import com.example.xgglassapp.logic.VoiceRecognizer
 import com.xgglass.device.rokid.RokidGlassesClient
@@ -179,6 +180,7 @@ class MainActivity : AppCompatActivity() {
         MultilingualTts.init(applicationContext)
         VoiceRecognizer.init(applicationContext)
         TestPhotoStore.init(applicationContext)
+        OnDeviceObstacleDetector.init(applicationContext)
 
         tvStatus = findViewById(R.id.tvStatus)
         tvLog = findViewById(R.id.tvLog)
