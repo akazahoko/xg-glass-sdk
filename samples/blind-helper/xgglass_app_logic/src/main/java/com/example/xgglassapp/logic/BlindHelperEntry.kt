@@ -21,6 +21,7 @@ import com.xgglass.core.OcrModel
 import com.xgglass.core.OcrOptions
 import com.xgglass.core.PlayAudioOptions
 import com.xgglass.core.VideoStreamOptions
+import com.xgglass.core.VideoStreamSession
 import com.xgglass.core.android.VisionAiClient
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicReference
@@ -35,13 +36,28 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 class BlindHelperEntry : UniversalAppEntrySimple {
     override val id: String = "blind_helper"
     override val displayName: String = "Blind Helper"
 
+    enum class ObstacleModeState {
+        IDLE,
+        STARTING,
+        RUNNING,
+        STOPPING,
+        FAILED,
+    }
+
+    @Volatile
+    private var obstacleState = ObstacleModeState.IDLE
+    private val obstacleStateMutex = Mutex()
     @Volatile
     private var obstacleJob: Job? = null
+    @Volatile
+    private var activeVideoSession: VideoStreamSession? = null
 
     override fun userSettings(): List<UserSettingField> {
         return AIApiSettings.fields(
@@ -50,8 +66,8 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         ) + listOf(
             UserSettingField(
                 key = KEY_LANGUAGE,
-                label = "Language (en / yue)",
-                hint = "en for English, yue for Cantonese",
+                label = "Language",
+                hint = "Choose English or Cantonese",
                 defaultValue = "en",
                 inputType = UserSettingInputType.TEXT,
             ),
@@ -77,7 +93,13 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         )
     }
 
-    fun isObstacleModeRunning(): Boolean = obstacleJob?.isActive == true
+    fun isObstacleModeRunning(): Boolean =
+        obstacleState == ObstacleModeState.RUNNING
+
+    private fun isObstacleModeActive(): Boolean =
+        obstacleState == ObstacleModeState.RUNNING ||
+            obstacleState == ObstacleModeState.STARTING ||
+            obstacleState == ObstacleModeState.STOPPING
 
     suspend fun onTap(ctx: UniversalAppContext, count: Int): Result<Unit> {
         return if (count >= 2) {
@@ -88,12 +110,15 @@ class BlindHelperEntry : UniversalAppEntrySimple {
     }
 
     suspend fun onLongPress(ctx: UniversalAppContext): Result<Unit> {
-        return if (isObstacleModeRunning()) {
+        return if (isObstacleModeActive()) {
             stopObstacleModeCommand().run(ctx)
         } else {
             startObstacleModeCommand().run(ctx)
         }
     }
+
+    suspend fun stopObstacleMode(ctx: UniversalAppContext): Result<Unit> =
+        stopObstacleModeCommand().run(ctx)
 
     private fun isCantonese(settings: Map<String, String>): Boolean {
         return when (settings[KEY_LANGUAGE]?.trim()?.lowercase()) {
@@ -111,6 +136,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
     }
 
     private suspend fun speakOnly(ctx: UniversalAppContext, text: String, cantonese: Boolean) {
+        ctx.log("AI output: $text")
         ctx.log(text)
         if (ctx.client.capabilities.canPlayAudioBytes) {
             val synth = MultilingualTts.synthesizeToWav(text, cantonese)
@@ -620,40 +646,58 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             }
 
             val cantonese = isCantonese(ctx.settings)
-            if (obstacleJob?.isActive == true) {
-                val alreadyMsg = if (cantonese) {
-                    "障礙物偵測已經開啟緊。"
-                } else {
-                    "Obstacle mode is already running."
-                }
-                announce(ctx, alreadyMsg, cantonese)
-                return Result.success(Unit)
-            }
-
             val config = buildAiConfig(ctx.settings)
             val runScope = ctx.scope ?: CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
-            obstacleJob = runScope.launch {
-                val session = ctx.client.startVideoStream(VideoStreamOptions()).getOrElse { error ->
-                    ctx.log("obstacle_start: failed to start stream: ${error.message ?: error::class.simpleName}")
-                    obstacleJob = null
-                    return@launch
-                }
+            val alreadyActive = obstacleStateMutex.withLock {
+                if (obstacleState == ObstacleModeState.RUNNING ||
+                    obstacleState == ObstacleModeState.STARTING ||
+                    obstacleState == ObstacleModeState.STOPPING
+                ) {
+                    true
+                } else {
+                    obstacleState = ObstacleModeState.STARTING
+                    obstacleJob = runScope.launch {
+                        val session = ctx.client.startVideoStream(
+                            VideoStreamOptions(
+                                preferredWidth = 640,
+                                preferredHeight = 480,
+                                frameRateTier = com.xgglass.core.VideoFrameRateTier.MEDIUM,
+                            )
+                        ).getOrElse { error ->
+                            ctx.log("obstacle_start: failed to start stream: ${error.message ?: error::class.simpleName}")
+                            obstacleState = ObstacleModeState.FAILED
+                            obstacleJob = null
+                            val failureText = if (cantonese) {
+                                "障礙物偵測開唔到：${error.message ?: "未知錯誤"}"
+                            } else {
+                                "Unable to start obstacle mode: ${error.message ?: "unknown error"}"
+                            }
+                            announce(ctx, failureText, cantonese)
+                            return@launch
+                        }
 
-                val latestFrame = AtomicReference<ByteArray?>(null)
-                val collectorJob = launch {
-                    try {
-                        session.frames.collect { frame ->
-                            if (!frame.endOfStream && frame.bytes.isNotEmpty()) {
-                                latestFrame.set(frame.bytes)
+                        activeVideoSession = session
+                        obstacleState = ObstacleModeState.RUNNING
+
+                        val latestFrame = AtomicReference<Pair<Long, ByteArray>?>(null)
+                        val streamEnded = AtomicReference(false)
+                        val collectorJob = launch {
+                            try {
+                                session.frames.collect { frame ->
+                                    if (!frame.endOfStream && frame.bytes.isNotEmpty()) {
+                                        latestFrame.set(System.currentTimeMillis() to frame.bytes)
+                                    } else if (frame.endOfStream) {
+                                        streamEnded.set(true)
+                                        ctx.log("obstacle_start: video stream ended")
+                                    }
+                                }
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (e: Exception) {
+                                ctx.log("obstacle_start: frame collector error: ${e.message ?: e::class.simpleName}")
                             }
                         }
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (e: Exception) {
-                        ctx.log("obstacle_start: frame collector error: ${e.message ?: e::class.simpleName}")
-                    }
-                }
 
                 val modeStartMs = System.currentTimeMillis()
                 var speakJob: Job? = null
@@ -697,12 +741,17 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                     }
                     announce(ctx, startMsg, cantonese)
 
-                    while (isActive) {
-                        val frameBytes = latestFrame.getAndSet(null)
-                        if (frameBytes == null) {
+                    while (isActive && !streamEnded.get()) {
+                        val frameSample = latestFrame.getAndSet(null)
+                        if (frameSample == null) {
                             delay(40L)
                             continue
                         }
+                        val frameAgeMs = System.currentTimeMillis() - frameSample.first
+                        if (frameAgeMs > 800L) {
+                            continue
+                        }
+                        val frameBytes = frameSample.second
 
                         ctx.onCapturedImage?.invoke(
                             CapturedImage(jpegBytes = frameBytes, sourceModel = ctx.environment.model)
@@ -835,7 +884,9 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                         runCatching { session.stop() }
                     }
                     OnDeviceObstacleDetector.close()
+                    activeVideoSession = null
                     obstacleJob = null
+                    obstacleState = ObstacleModeState.IDLE
                     val elapsedMs = (System.currentTimeMillis() - modeStartMs).coerceAtLeast(1L)
                     val elapsedSecTenths = (elapsedMs / 100L) / 10.0
                     if (localCheckCount > 0 || cloudCheckCount > 0) {
@@ -850,7 +901,18 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                     }
                 }
             }
+                false
+            }
+            }
 
+            if (alreadyActive) {
+            val alreadyMsg = if (cantonese) {
+                "障礙物偵測已經開啟緊。"
+            } else {
+                "Obstacle mode is already running."
+            }
+            announce(ctx, alreadyMsg, cantonese)
+            }
             return Result.success(Unit)
         }
     }
@@ -861,8 +923,26 @@ class BlindHelperEntry : UniversalAppEntrySimple {
 
         override suspend fun run(ctx: UniversalAppContext): Result<Unit> {
             val cantonese = isCantonese(ctx.settings)
-            val job = obstacleJob
-            if (job == null || !job.isActive) {
+            val stopped = obstacleStateMutex.withLock {
+                val job = obstacleJob
+                if (obstacleState == ObstacleModeState.IDLE ||
+                    obstacleState == ObstacleModeState.FAILED ||
+                    obstacleState == ObstacleModeState.STOPPING ||
+                    job == null
+                ) {
+                    false
+                } else {
+                    obstacleState = ObstacleModeState.STOPPING
+                    job.cancel()
+                    job.join()
+                    activeVideoSession = null
+                    obstacleJob = null
+                    obstacleState = ObstacleModeState.IDLE
+                    true
+                }
+            }
+
+            if (!stopped) {
                 val msg = if (cantonese) {
                     "障礙物偵測未開啟。"
                 } else {
@@ -871,10 +951,6 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 announce(ctx, msg, cantonese)
                 return Result.success(Unit)
             }
-
-            job.cancel()
-            job.join()
-            obstacleJob = null
 
             val stoppedMsg = if (cantonese) {
                 "障礙物偵測已停止。"

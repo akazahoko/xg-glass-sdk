@@ -52,6 +52,14 @@ object OnDeviceObstacleDetector {
     @Volatile
     private var detector: ObjectDetector? = null
 
+    private data class HazardTrack(
+        val consecutiveFrames: Int,
+        val lastSeenAtMs: Long,
+        val lastAlertAtMs: Long,
+    )
+
+    private val hazardTracks = mutableMapOf<String, HazardTrack>()
+
     fun init(context: Context) {
         appContext = context.applicationContext
     }
@@ -95,7 +103,8 @@ object OnDeviceObstacleDetector {
                     }
             }
 
-            val topHazard = selectTopHazard(objects, imgWidth, imgHeight, cantonese)
+            val candidate = selectTopHazard(objects, imgWidth, imgHeight, cantonese)
+            val topHazard = stabilizeHazard(candidate)
             val latencyMs = System.currentTimeMillis() - startMs
             Result.success(
                 DetectionResult(
@@ -174,6 +183,40 @@ object OnDeviceObstacleDetector {
         return bestHazard
     }
 
+    private fun stabilizeHazard(hazard: HazardAlert?): HazardAlert? {
+        val now = System.currentTimeMillis()
+        return synchronized(hazardTracks) {
+            val staleKeys = hazardTracks.filterValues {
+                now - it.lastSeenAtMs > 1_000L
+            }.keys
+            staleKeys.forEach(hazardTracks::remove)
+
+            val candidate = hazard
+            if (candidate == null) {
+                null
+            } else {
+                val key = candidate.trackingId?.let { "track-$it" }
+                    ?: "${candidate.rawLabel.lowercase()}-${candidate.zone.name}"
+                val previous = hazardTracks[key]
+                val consecutive = if (previous != null && now - previous.lastSeenAtMs <= 750L) {
+                    previous.consecutiveFrames + 1
+                } else {
+                    1
+                }
+                val lastAlert = previous?.lastAlertAtMs ?: 0L
+                val shouldAlert = consecutive >= 2 && now - lastAlert >= 2_500L
+
+                hazardTracks[key] = HazardTrack(
+                    consecutiveFrames = consecutive,
+                    lastSeenAtMs = now,
+                    lastAlertAtMs = if (shouldAlert) now else lastAlert,
+                )
+
+                if (shouldAlert) candidate else null
+            }
+        }
+    }
+
     private fun formatWarning(
         zone: Zone,
         rawLabel: String,
@@ -188,6 +231,13 @@ object OnDeviceObstacleDetector {
             }
             val noun = when (rawLabel.lowercase()) {
                 "plant" -> "植物"
+                "person" -> "人"
+                "bicycle", "bike" -> "單車"
+                "motorcycle" -> "電單車"
+                "car", "vehicle" -> "車"
+                "chair" -> "椅"
+                "table" -> "檯"
+                "bag", "backpack", "luggage", "suitcase" -> "行李"
                 else -> "障礙物"
             }
             if (isVeryClose) "${dir}好近有$noun" else "${dir}有$noun"
@@ -199,6 +249,13 @@ object OnDeviceObstacleDetector {
             }
             val noun = when (rawLabel.lowercase()) {
                 "plant" -> "Plant"
+                "person" -> "Person"
+                "bicycle", "bike" -> "Bike"
+                "motorcycle" -> "Motorcycle"
+                "car", "vehicle" -> "Vehicle"
+                "chair" -> "Chair"
+                "table" -> "Table"
+                "bag", "backpack", "luggage", "suitcase" -> "Bag"
                 else -> "Obstacle"
             }
             if (isVeryClose) "Close $noun $dir" else "$noun $dir"
@@ -226,6 +283,9 @@ object OnDeviceObstacleDetector {
         synchronized(this) {
             runCatching { detector?.close() }
             detector = null
+        }
+        synchronized(hazardTracks) {
+            hazardTracks.clear()
         }
     }
 }
