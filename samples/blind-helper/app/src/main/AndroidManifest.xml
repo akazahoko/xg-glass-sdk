@@ -51,6 +51,10 @@
             android:value="com.example.xgglassapp.logic.BlindHelperEntry" />
 
         <activity
+            android:name=".SettingsPageActivity"
+            android:theme="@style/Theme.XgGlassApp"
+            android:exported="false" />
+        <activity
             android:name=".MainActivity"
             android:theme="@style/Theme.XgGlassApp"
             android:exported="true">

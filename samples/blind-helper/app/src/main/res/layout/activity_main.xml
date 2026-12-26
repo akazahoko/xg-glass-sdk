@@ -26,18 +26,6 @@
                 android:textColor="#14212B"
                 android:textSize="24sp"
                 android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/tvBuildStamp"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:background="#D8F3E4"
-                android:paddingHorizontal="12dp"
-                android:paddingVertical="8dp"
-                android:text="UPDATED UI"
-                android:textColor="#17643A"
-                android:textSize="12sp"
-                android:textStyle="bold" />
         </LinearLayout>
 
         <TextView
@@ -254,6 +242,14 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:text="Apply Settings"
+                android:visibility="gone" />
+
+            <Button
+                android:id="@+id/btnOpenSettings"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="Settings"
                 android:visibility="gone" />
 
             <LinearLayout

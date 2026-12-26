@@ -80,6 +80,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvSettingsTitle: TextView
     private lateinit var llSettings: LinearLayout
     private lateinit var btnApplySettings: Button
+    private lateinit var btnOpenSettings: Button
 
     // Rokid runtime credential UI
     private lateinit var llRokidConfig: LinearLayout
@@ -210,6 +211,7 @@ class MainActivity : AppCompatActivity() {
         tvSettingsTitle = findViewById(R.id.tvSettingsTitle)
         llSettings = findViewById(R.id.llSettings)
         btnApplySettings = findViewById(R.id.btnApplySettings)
+        btnOpenSettings = findViewById(R.id.btnOpenSettings)
 
         // Rokid runtime credential UI
         llRokidConfig = findViewById(R.id.llRokidConfig)
@@ -281,6 +283,11 @@ class MainActivity : AppCompatActivity() {
         renderSettings()
 
         btnApplySettings.setOnClickListener { applySettings() }
+
+        btnOpenSettings.setOnClickListener {
+            val intent = Intent(this, SettingsPageActivity::class.java)
+            startActivity(intent)
+        }
 
         // Settings title click toggles collapsible content
         tvSettingsTitle.setOnClickListener { toggleSettingsCollapse() }
