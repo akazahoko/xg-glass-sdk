@@ -11,6 +11,7 @@ import com.xgglass.core.AudioSource
 import com.xgglass.core.CaptureOptions
 import com.xgglass.core.CapturedImage
 import com.xgglass.core.CropUpscaleOptions
+import com.xgglass.core.DetectionModel
 import com.xgglass.core.DetectionOptions
 import com.xgglass.core.DisplayImage
 import com.xgglass.core.DisplayImageOptions
@@ -348,6 +349,33 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         }
     }
 
+    /**
+     * The object-detection strategy used by the on-device obstacle monitor.
+     *
+     * Reads the dedicated [KEY_DETECTION_MODEL] setting. Older installs that never set
+     * it fall back to the OCR-model value, so a user who previously stored `vision-ai`
+     * in `blind_helper_ocr_model` keeps the same behaviour.
+     */
+    private fun resolveDetectionModel(settings: Map<String, String>): DetectionModel {
+        val raw = settings[KEY_DETECTION_MODEL]?.trim()?.lowercase()
+            ?: settings[KEY_OCR_MODEL]?.trim()?.lowercase()
+        return when (raw) {
+            "vision-ai", "vision_ai", "ai", "llm", "online" -> DetectionModel.VISION_AI
+            "hybrid" -> DetectionModel.HYBRID
+            else -> DetectionModel.MLKIT
+        }
+    }
+
+    private fun buildObstacleOptions(settings: Map<String, String>): DetectionOptions {
+        val model = resolveDetectionModel(settings)
+        return DetectionOptions(
+            model = model,
+            aiBaseUrl = AIApiSettings.baseUrl(settings),
+            aiModel = AIApiSettings.model(settings),
+            aiApiKey = AIApiSettings.apiKey(settings),
+        )
+    }
+
     private fun readTextCommand(): UniversalCommand = object : UniversalCommand {
         override val id: String = "read_text"
         override val title: String = "Read Text"
@@ -648,6 +676,8 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             val language = modelLanguage(ctx.settings)
             val cantonese = LanguageHelper.isCantoneseModelLanguage(language)
             val config = buildAiConfig(ctx.settings)
+            val obstacleOptions = buildObstacleOptions(ctx.settings)
+            val selectedDetectionModel = obstacleOptions.model
             val runScope = ctx.scope ?: CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
             val alreadyActive = obstacleStateMutex.withLock {
@@ -763,64 +793,73 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                         val loopStart = System.currentTimeMillis()
 
                         // 1) Fast on-device SDK Object Detection + SpatialMath (~15-30 FPS, $0 cost, offline)
-                        val localResult = AndroidObjectDetector.detect(frameBytes, DetectionOptions())
-                        localResult.onSuccess { det ->
-                            localCheckCount += 1
-                            localLatencyTotalMs += det.latencyMs
-                            val topSpatial = det.items
-                                .mapNotNull { item ->
-                                    SpatialMath.toSpatialAlert(item)?.let { alert -> item to alert }
-                                }
-                                .filter { (_, alert) -> alert.isUrgent }
-                                .maxByOrNull { (item, alert) ->
-                                    val area = (item.box.right - item.box.left) * (item.box.bottom - item.box.top)
-                                    val weight = if (alert.zone == HorizontalZone.CENTER) 2.0f else 1.0f
-                                    weight * area
-                                }
-                            val stabilized = stabilizeSpatialAlert(
-                                topSpatial?.second,
-                                topSpatial?.first?.trackingId,
+                        if (selectedDetectionModel != DetectionModel.VISION_AI) {
+                            val localResult = ctx.client.detectorExtraction(
+                                frameBytes,
+                                obstacleOptions.copy(
+                                    model = DetectionModel.MLKIT,
+                                    languageHint = LanguageHelper.ocrLanguageHint(language),
+                                ),
                             )
-                            if (stabilized != null) {
-                                localUrgentCount += 1
-                                val message = formatSpatialWarning(stabilized, cantonese)
-                                val now = System.currentTimeMillis()
-                                val sameAlert = message.equals(lastLocalAlert, ignoreCase = true)
-                                val cooldownMs = if (sameAlert) 2_500L else 1_200L
-                                if (now - lastLocalAlertAtMs >= cooldownMs) {
-                                    lastLocalAlert = message
-                                    lastLocalAlertAtMs = now
-                                    if (ctx.client.capabilities.canTriggerHaptics) {
-                                        ctx.client.triggerHaptic(HapticPattern.URGENT_DOUBLE)
-                                    } else {
-                                        AndroidHaptics.trigger(HapticPattern.WARNING)
+                            localResult.onSuccess { det ->
+                                val detLatencyMs = det.latencyMs ?: (System.currentTimeMillis() - loopStart)
+                                localCheckCount += 1
+                                localLatencyTotalMs += detLatencyMs
+                                val topSpatial = det.items
+                                    .mapNotNull { item ->
+                                        SpatialMath.toSpatialAlert(item)?.let { alert -> item to alert }
                                     }
-                                    ctx.log(
-                                        "Local obstacle (${det.latencyMs} ms, zone=${stabilized.zone}, dist=${stabilized.distanceLevel}, pan=${"%.2f".format(stabilized.pan)}, ${stabilized.label}): $message"
-                                    )
-                                    if (ctx.client.capabilities.canDisplayText) {
-                                        ctx.client.display(
-                                            "LOCAL (${det.latencyMs} ms): $message",
-                                            DisplayOptions(),
-                                        )
+                                    .filter { (_, alert) -> alert.isUrgent }
+                                    .maxByOrNull { (item, alert) ->
+                                        val area = (item.box.right - item.box.left) * (item.box.bottom - item.box.top)
+                                        val weight = if (alert.zone == HorizontalZone.CENTER) 2.0f else 1.0f
+                                        weight * area
                                     }
-                                    if (speakJob?.isActive != true) {
-                                        speakJob = launch {
-                                            speakOnly(ctx, message)
-                                        }
-                                    }
-                                }
-                            } else if (config.apiKey.isBlank()) {
-                                val now = System.currentTimeMillis()
-                                if (now - lastDemoDisplayAtMs >= 1_500L) {
-                                    lastDemoDisplayAtMs = now
-                                    if (ctx.client.capabilities.canDisplayText) {
-                                        val statusText = if (cantonese) {
-                                            "本機安全 (${det.latencyMs} ms, ${det.items.size} 物件)"
+                                val stabilized = stabilizeSpatialAlert(
+                                    topSpatial?.second,
+                                    topSpatial?.first?.trackingId,
+                                )
+                                if (stabilized != null) {
+                                    localUrgentCount += 1
+                                    val message = formatSpatialWarning(stabilized, cantonese)
+                                    val now = System.currentTimeMillis()
+                                    val sameAlert = message.equals(lastLocalAlert, ignoreCase = true)
+                                    val cooldownMs = if (sameAlert) 2_500L else 1_200L
+                                    if (now - lastLocalAlertAtMs >= cooldownMs) {
+                                        lastLocalAlert = message
+                                        lastLocalAlertAtMs = now
+                                        if (ctx.client.capabilities.canTriggerHaptics) {
+                                            ctx.client.triggerHaptic(HapticPattern.URGENT_DOUBLE)
                                         } else {
-                                            "Local clear (${det.latencyMs} ms, ${det.items.size} obj)"
+                                            AndroidHaptics.trigger(HapticPattern.WARNING)
                                         }
-                                        ctx.client.display(statusText, DisplayOptions())
+                                        ctx.log(
+                                            "Local obstacle ($detLatencyMs ms, zone=${stabilized.zone}, dist=${stabilized.distanceLevel}, pan=${"%.2f".format(stabilized.pan)}, ${stabilized.label}): $message"
+                                        )
+                                        if (ctx.client.capabilities.canDisplayText) {
+                                            ctx.client.display(
+                                                "LOCAL ($detLatencyMs ms): $message",
+                                                DisplayOptions(),
+                                            )
+                                        }
+                                        if (speakJob?.isActive != true) {
+                                            speakJob = launch {
+                                                speakOnly(ctx, message)
+                                            }
+                                        }
+                                    }
+                                } else if (config.apiKey.isBlank() || selectedDetectionModel == DetectionModel.MLKIT) {
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastDemoDisplayAtMs >= 1_500L) {
+                                        lastDemoDisplayAtMs = now
+                                        if (ctx.client.capabilities.canDisplayText) {
+                                            val statusText = if (cantonese) {
+                                                "本機安全 ($detLatencyMs ms, ${det.items.size} 物件)"
+                                            } else {
+                                                "Local clear ($detLatencyMs ms, ${det.items.size} obj)"
+                                            }
+                                            ctx.client.display(statusText, DisplayOptions())
+                                        }
                                     }
                                 }
                             }
@@ -828,7 +867,8 @@ class BlindHelperEntry : UniversalAppEntrySimple {
 
                         // 2) Background Cloud VLM context check every ~3.5s for stairs, curbs, wet floors
                         val now = System.currentTimeMillis()
-                        if (config.apiKey.isNotBlank() &&
+                        if (selectedDetectionModel != DetectionModel.MLKIT &&
+                            config.apiKey.isNotBlank() &&
                             cloudJob?.isActive != true &&
                             now - lastCloudStartedAtMs >= 3_500L
                         ) {
@@ -1057,5 +1097,6 @@ class BlindHelperEntry : UniversalAppEntrySimple {
     companion object {
         const val KEY_LANGUAGE = "blind_helper_language"
         const val KEY_OCR_MODEL = "blind_helper_ocr_model"
+        const val KEY_DETECTION_MODEL = "blind_helper_detection_model"
     }
 }

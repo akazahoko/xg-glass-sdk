@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.os.Bundle
 import android.util.Log
 import android.view.View
@@ -14,6 +15,8 @@ import android.widget.LinearLayout
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
+import java.net.HttpURLConnection
+import java.net.URL
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -51,6 +54,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvStatus: TextView
     private lateinit var tvLog: TextView
     private lateinit var tvDisplay: TextView
+    private lateinit var tvDetBackend: TextView
+    private lateinit var tvDetBackendHint: TextView
+    private lateinit var tvOcrBackend: TextView
+    private lateinit var tvOcrBackendHint: TextView
+    private lateinit var tvAiModelBadge: TextView
+    private lateinit var tvAiModelHint: TextView
     private lateinit var ivPreview: ImageView
     private lateinit var ivDisplayImage: ImageView
     private lateinit var tvInputPlaceholder: TextView
@@ -112,6 +121,12 @@ class MainActivity : AppCompatActivity() {
         tvStatus = findViewById(R.id.tvStatus)
         tvLog = findViewById(R.id.tvLog)
         tvDisplay = findViewById(R.id.tvDisplay)
+        tvDetBackend = findViewById(R.id.tvDetBackend)
+        tvDetBackendHint = findViewById(R.id.tvDetBackendHint)
+        tvOcrBackend = findViewById(R.id.tvOcrBackend)
+        tvOcrBackendHint = findViewById(R.id.tvOcrBackendHint)
+        tvAiModelBadge = findViewById(R.id.tvAiModelBadge)
+        tvAiModelHint = findViewById(R.id.tvAiModelHint)
         ivPreview = findViewById(R.id.ivPreview)
         ivDisplayImage = findViewById(R.id.ivDisplayImage)
         tvInputPlaceholder = findViewById(R.id.tvInputPlaceholder)
@@ -148,6 +163,8 @@ class MainActivity : AppCompatActivity() {
         // Initialize settings manager - this is the single source of truth for all settings
         settingsManager = SettingsManager(this)
 
+        renderStatusBadges()
+
         btnConnect.setOnClickListener { requestPermissionsThenConnect() }
         btnDisconnect.setOnClickListener { disconnectSimulator() }
 
@@ -161,6 +178,8 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         // Rebuild the command list when returning from SettingsActivity (settings may have changed)
         if (::llCommands.isInitialized) renderCommands(connected = client != null)
+        // Re-render the status badges so they always match the persisted settings.
+        renderStatusBadges()
     }
 
     override fun onDestroy() {
@@ -320,6 +339,62 @@ class MainActivity : AppCompatActivity() {
             text = "Simulate Long-press"
             setOnClickListener { simulator.simulateLongPress() }
         })
+    }
+
+    /**
+     * Paints the three status badges in the SYSTEM STATUS section.
+     *
+     * Each badge is resolved from the raw token persisted by [settingsManager], so the main
+     * page always shows the same backend the obstacle monitor / OCR command actually use. The
+     * AI-model badge additionally probes the configured API endpoint in the background.
+     */
+    private fun renderStatusBadges() {
+        val settings = settingsManager
+        try {
+            // Object-detection backend, from the dedicated detection-model setting.
+            renderDetectionBackend(tvDetBackend, tvDetBackendHint, settings?.getDetectionModel() ?: "")
+
+            // OCR backend, from the OCR-model setting.
+            renderOcrBackend(tvOcrBackend, tvOcrBackendHint, settings?.getOcrModel() ?: "")
+
+            // AI-model availability: probe the endpoint on a background coroutine, then paint
+            // the badge on the main thread from the result.
+            scope.launch {
+                val apiKey = settings?.getApiKey() ?: ""
+                renderAiAvailability(
+                    tvAiModelBadge,
+                    tvAiModelHint,
+                    settings?.getApiUrl() ?: "",
+                    apiKey.isNotEmpty(),
+                    probeAiOnline(settings?.getApiUrl() ?: ""),
+                )
+            }
+        } catch (e: Exception) {
+            Log.e("MainActivity", "Error rendering status badges", e)
+        }
+    }
+
+    /**
+     * Lightweight background probe of the configured AI API base URL.
+     *
+     * Mirrors [ApiHealthWorker.checkApiConnectivity]: a GET against the endpoint with short
+     * timeouts. Returns false for an empty URL, DNS failures, timeouts or any non-2xx response.
+     */
+    private suspend fun probeAiOnline(url: String): Boolean {
+        if (url.isBlank()) return false
+        try {
+            val uri = URL(url)
+            val connection = uri.openConnection() as HttpURLConnection
+            try {
+                connection.connectTimeout = 3000
+                connection.readTimeout = 3000
+                return connection.responseCode in 200..299
+            } finally {
+                connection.disconnect()
+            }
+        } catch (e: Exception) {
+            return false
+        }
     }
 
     private fun runCommand(command: UniversalCommand) {

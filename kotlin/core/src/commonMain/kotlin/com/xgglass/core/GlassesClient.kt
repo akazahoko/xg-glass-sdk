@@ -118,4 +118,21 @@ interface GlassesClient {
      */
     suspend fun ocrExtract(data: ByteArray, options: OcrOptions): Result<OcrResult> =
         ocrExtract(data)
+
+    /**
+     * Extract objects from an image or video frame.
+     *
+     * @param data Image or video frame data (JPEG, PNG, etc.)
+     * @param options Detection options, including the [DetectionModel] strategy.
+     * @return Result containing the detected objects and the model that produced them.
+     */
+    suspend fun detectorExtraction(
+        data: ByteArray,
+        options: DetectionOptions = DetectionOptions(),
+    ): Result<DetectionResult> =
+        Result.failure(
+            GlassesError.Unsupported(
+                "${model.name} does not support detectorExtraction; check DeviceCapabilities.canDetectObjects"
+            )
+        )
 }

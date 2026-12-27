@@ -10,6 +10,7 @@ import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import com.example.xgglassapp.renderDetectionBackend
 
 class SettingsActivity : AppCompatActivity() {
 
@@ -27,6 +28,9 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var spModel: Spinner
     private lateinit var spLanguage: Spinner
     private lateinit var spOcrModel: Spinner
+    private lateinit var spDetectionModel: Spinner
+    private lateinit var tvBackend: TextView
+    private lateinit var tvBackendHint: TextView
     private lateinit var btnSaveSettings: Button
 
     private lateinit var settingsManager: SettingsManager
@@ -80,6 +84,9 @@ class SettingsActivity : AppCompatActivity() {
             spModel = findViewById(R.id.spModel)
             spLanguage = findViewById(R.id.spLanguage)
             spOcrModel = findViewById(R.id.spOcrModel)
+            spDetectionModel = findViewById(R.id.spDetectionModel)
+            tvBackend = findViewById(R.id.tvBackend)
+            tvBackendHint = findViewById(R.id.tvBackendHint)
             btnSaveSettings = findViewById(R.id.btnSaveSettings)
         } catch (e: Exception) {
             Log.e("SettingsActivity", "Error in safeInitViews", e)
@@ -142,6 +149,22 @@ class SettingsActivity : AppCompatActivity() {
                 "mlkit-en (ML Kit offline en)" to "mlkit-en",
                 "vision-ai (Vision AI online)" to "vision-ai",
             ))
+
+            // Load object-detection model settings
+            setupSpinner(spDetectionModel, settingsManager.getDetectionModel(), listOf(
+                "ai (Vision AI online)" to "ai",
+                "hybrid" to "hybrid",
+                "mlkit (Obstacle / Object Detection)" to "mlkit",
+            ))
+
+            // Render the backend indicator from the effective detection model.
+            // Read-only reflection of the shared [com.example.xgglassapp.Indicator] helpers
+            // used by the main page, so both pages always agree.
+            try {
+                renderDetectionBackend(tvBackend, tvBackendHint, settingsManager.getDetectionModel())
+            } catch (e: Exception) {
+                Log.e("SettingsActivity", "Error rendering backend indicator", e)
+            }
         } catch (e: Exception) {
             Log.e("SettingsActivity", "Error loading settings", e)
         }
@@ -180,6 +203,9 @@ class SettingsActivity : AppCompatActivity() {
 
             // Save OCR model settings (persist the raw token the logic reads)
             settingsManager.setOcrModel(ocrModelRaw(spOcrModel.selectedItem?.toString() ?: settingsManager.getOcrModel()))
+
+            // Save detection model settings (persist the raw token the logic reads)
+            settingsManager.setDetectionModel(detectionModelRaw(spDetectionModel.selectedItem?.toString() ?: settingsManager.getDetectionModel()))
 
             Toast.makeText(this, "Settings saved successfully", Toast.LENGTH_SHORT).show()
             Log.d("SettingsActivity", "Settings saved successfully")
@@ -225,6 +251,16 @@ class SettingsActivity : AppCompatActivity() {
         "mlkit-zh (ML Kit offline zh)" -> "mlkit-zh"
         "mlkit-en (ML Kit offline en)" -> "mlkit-en"
         "vision-ai (Vision AI online)" -> "vision-ai"
+        else -> selected
+    }
+
+    // The object-detection model the obstacle monitor uses. The raw values are the
+    // tokens [BlindHelperEntry.resolveDetectionModel] reads, so the persisted value
+    // and the resolved [com.xgglass.core.DetectionModel] stay in sync.
+    private fun detectionModelRaw(selected: String): String = when (selected) {
+        "ai (Vision AI online)" -> "ai"
+        "hybrid" -> "hybrid"
+        "mlkit (Obstacle / Object Detection)" -> "mlkit"
         else -> selected
     }
 

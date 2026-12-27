@@ -24,6 +24,7 @@ import android.content.SharedPreferences
  *  - ai_api_key           (was "api_key")
  *  - blind_helper_language   (was "language" / "response_language")
  *  - blind_helper_ocr_model  (was "ocr_model")
+ *  - blind_helper_detection_model  (was "ocr_model" for obstacle mode)
  *  - selected_device, ray_neo_ip, rokid_secret (unchanged)
  *
  * The model language and the TTS response language are the same value:
@@ -86,6 +87,18 @@ class SettingsManager(private val context: Context) {
     }
 
     // ---------------------------------------------------------------------
+    // Object-detection model (shared with the logic module)
+    // ---------------------------------------------------------------------
+    fun getDetectionModel(): String {
+        return sharedPreferences.getString("blind_helper_detection_model", DEFAULT_DETECTION_MODEL)
+            ?: DEFAULT_DETECTION_MODEL
+    }
+
+    fun setDetectionModel(detectionModel: String) {
+        sharedPreferences.edit().putString("blind_helper_detection_model", detectionModel).apply()
+    }
+
+    // ---------------------------------------------------------------------
     // Device / misc settings (app-local)
     // ---------------------------------------------------------------------
     fun getSelectedDevice(): String {
@@ -123,6 +136,7 @@ class SettingsManager(private val context: Context) {
         const val AI_KEY = "ai_api_key"
         const val LANGUAGE = "blind_helper_language"
         const val OCR_MODEL = "blind_helper_ocr_model"
+        const val DETECTION_MODEL = "blind_helper_detection_model"
 
         /** Default values - these match [com.example.xgglassapp.logic.BlindHelperEntry.userSettings]. */
         const val DEFAULT_AI_BASE_URL = "https://hkust.azure-api.net/hkust-genai/v1/"
@@ -130,6 +144,7 @@ class SettingsManager(private val context: Context) {
         const val DEFAULT_AI_KEY = ""
         const val DEFAULT_LANGUAGE = "en"
         const val DEFAULT_OCR_MODEL = "hybrid"
+        const val DEFAULT_DETECTION_MODEL = "hybrid"
     }
 
     // ---------------------------------------------------------------------
@@ -148,6 +163,7 @@ class SettingsManager(private val context: Context) {
         settings[AI_KEY] = getApiKey()
         settings[LANGUAGE] = getLanguage()
         settings[OCR_MODEL] = getOcrModel()
+        settings[DETECTION_MODEL] = getDetectionModel()
 
         settings["selected_device"] = getSelectedDevice()
         settings["ray_neo_ip"] = getRayNeoIp()
@@ -167,6 +183,7 @@ class SettingsManager(private val context: Context) {
                 AI_KEY -> editor.putString(AI_KEY, value)
                 LANGUAGE -> editor.putString(LANGUAGE, value)
                 OCR_MODEL -> editor.putString(OCR_MODEL, value)
+                DETECTION_MODEL -> editor.putString(DETECTION_MODEL, value)
                 "selected_device" -> editor.putString("selected_device", value)
                 "ray_neo_ip" -> editor.putString("ray_neo_ip", value)
                 "rokid_secret" -> editor.putString("rokid_secret", value)
