@@ -37,6 +37,7 @@ import com.xgglass.core.android.AndroidHaptics
 import com.xgglass.core.android.AndroidImageProcessor
 import com.xgglass.core.android.AndroidMultilingualTts
 import com.xgglass.core.android.AndroidObjectDetector
+import com.xgglass.core.android.AndroidSpatialAudioPlayer
 import com.xgglass.core.android.AndroidSpeechRecognizer
 import com.xgglass.core.android.VisionAiClient
 import java.util.concurrent.atomic.AtomicInteger
@@ -78,6 +79,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
     private var activeVideoSession: VideoStreamSession? = null
     private val activeSpeechCount = AtomicInteger(0)
     private val speechLock = Any()
+    private val speechMutex = Mutex()
     private var activeSpeakJob: Job? = null
     private var activeSpeakPriority: SpeechPriority = SpeechPriority.LOW
     private var activeSpeakStartedAtMs: Long = 0L
@@ -188,7 +190,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         jobToCancel?.cancel()
     }
 
-    private suspend fun dispatchSpeech(
+    private fun dispatchSpeech(
         scope: CoroutineScope,
         ctx: UniversalAppContext,
         text: String,
@@ -212,15 +214,18 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             activeSpeakPriority = priority
             activeSpeakStartedAtMs = System.currentTimeMillis()
         }
-        if (jobToCancel != null) {
-            jobToCancel.cancel()
-            runCatching { ctx.client.stopAudio() }
-        }
-        if (displayText != null && ctx.client.capabilities.canDisplayText) {
-            ctx.client.display(displayText, DisplayOptions())
-        }
-        val newJob = scope.launch {
-            speakOnly(ctx, text)
+        jobToCancel?.cancel()
+        val newJob = scope.launch(Dispatchers.Default) {
+            if (jobToCancel != null) {
+                runCatching { ctx.client.stopAudio() }
+                runCatching { jobToCancel.join() }
+            }
+            if (displayText != null && ctx.client.capabilities.canDisplayText) {
+                ctx.client.display(displayText, DisplayOptions())
+            }
+            speechMutex.withLock {
+                speakOnly(ctx, text)
+            }
         }
         synchronized(speechLock) {
             activeSpeakJob = newJob
@@ -309,7 +314,9 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         if (ctx.client.capabilities.canDisplayText) {
             ctx.client.display(text, DisplayOptions())
         }
-        speakOnly(ctx, text)
+        speechMutex.withLock {
+            speakOnly(ctx, text)
+        }
     }
 
     private fun stopAudioCommand(): UniversalCommand = object : UniversalCommand {
@@ -779,10 +786,10 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             val selectedDetectionModel = obstacleOptions.model
             val perfMode = when (ctx.settings[KEY_PERF_MODE]?.trim()?.lowercase()) {
                 "fast", "fast_depth" -> "fast_depth"
-                "high_accuracy", "high", "oiv7" -> "high_accuracy"
+                "high_accuracy", "high", "oiv7", "ov" -> "high_accuracy"
                 else -> "balanced"
             }
-            val depthIntervalMs = if (perfMode == "high_accuracy") 350L else 700L
+            val depthIntervalMs = 800L
             val enableDepth = selectedDetectionModel != DetectionModel.VISION_AI
             val runScope = ctx.scope ?: CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -794,7 +801,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                     true
                 } else {
                     obstacleState = ObstacleModeState.STARTING
-                    obstacleJob = runScope.launch {
+                    obstacleJob = runScope.launch(Dispatchers.Default) {
                         val latestFrame = AtomicReference<Pair<Long, ByteArray>?>(null)
                         val streamEnded = AtomicReference(false)
                         var session: VideoStreamSession? = null
@@ -901,6 +908,8 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 var lastCloudStartedAtMs = 0L
                 val lastLocalAlertRef = AtomicReference("")
                 val lastLocalAlertAtMsRef = AtomicReference(0L)
+                val lastSideBeepLeftAtMsRef = AtomicReference(0L)
+                val lastSideBeepRightAtMsRef = AtomicReference(0L)
                 val lastSafeAnnouncedAtMsRef = AtomicReference(0L)
                 val hadObstacleOrJustStartedRef = AtomicReference(true)
                 var lastCloudWarning = ""
@@ -942,7 +951,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                     val isOfflineOnly = config.apiKey.isBlank() ||
                         selectedDetectionModel == DetectionModel.MLKIT ||
                         selectedDetectionModel == DetectionModel.YOLO ||
-                        selectedDetectionModel == DetectionModel.YOLO_OIV7 ||
+                        selectedDetectionModel == DetectionModel.YOLO_OPEN_VOCAB ||
                         selectedDetectionModel == DetectionModel.FAST_LITE
                     val startMsg = when {
                         selectedDetectionModel == DetectionModel.VISION_AI ->
@@ -973,12 +982,12 @@ class BlindHelperEntry : UniversalAppEntrySimple {
 
                         val loopStart = System.currentTimeMillis()
 
-                        // 1) Fast on-device SDK Object Detection + SpatialMath (YOLOv8s-OIV7 / YOLOv8n / EfficientDet-Lite0 / ML Kit)
+                        // 1) Fast on-device SDK Object Detection + SpatialMath (70-class Open-Vocab / YOLOv8n / EfficientDet-Lite0 / ML Kit)
                         if (selectedDetectionModel != DetectionModel.VISION_AI) {
                             val localBackendModel = when {
                                 selectedDetectionModel == DetectionModel.MLKIT -> DetectionModel.MLKIT
                                 perfMode == "fast_depth" -> DetectionModel.FAST_LITE
-                                perfMode == "high_accuracy" -> DetectionModel.YOLO_OIV7
+                                perfMode == "high_accuracy" -> DetectionModel.YOLO_OPEN_VOCAB
                                 else -> DetectionModel.YOLO
                             }
                             val localResult = ctx.client.detectorExtraction(
@@ -994,17 +1003,17 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                             localResult.onSuccess { det ->
                                 val detLatencyMs = det.latencyMs ?: (System.currentTimeMillis() - loopStart)
                                 val engineTag = when (det.usedModel) {
-                                    DetectionModel.YOLO_OIV7 -> "OIV7"
+                                    DetectionModel.YOLO_OPEN_VOCAB -> "OV70"
                                     DetectionModel.YOLO -> "YOLO"
                                     DetectionModel.FAST_LITE -> "LITE"
                                     else -> "MLKit"
                                 }
                                 localCheckCount += 1
                                 localLatencyTotalMs += detLatencyMs
-                                val topSpatial = det.items
-                                    .mapNotNull { item ->
-                                        SpatialMath.toSpatialAlert(item)?.let { alert -> item to alert }
-                                    }
+                                val allSpatial = det.items.mapNotNull { item ->
+                                    SpatialMath.toSpatialAlert(item)?.let { alert -> item to alert }
+                                }
+                                val topSpatial = allSpatial
                                     .filter { (_, alert) -> alert.isUrgent }
                                     .maxByOrNull { (item, alert) ->
                                         val area = (item.box.right - item.box.left) * (item.box.bottom - item.box.top)
@@ -1043,13 +1052,37 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                                             )
                                         }
                                     }
-                                } else if (isOfflineOnly) {
-                                    val statusText = if (cantonese) {
-                                        "前方安全 ($engineTag $detLatencyMs ms, ${det.items.size} 物件)"
-                                    } else {
-                                        "Path clear ($engineTag $detLatencyMs ms, ${det.items.size} obj)"
+                                } else {
+                                    // Non-urgent side passerby: gentle stereo directional "bib-bib" beacon
+                                    val topSide = allSpatial
+                                        .filter { (_, alert) ->
+                                            !alert.isUrgent && (alert.zone == HorizontalZone.LEFT || alert.zone == HorizontalZone.RIGHT)
+                                        }
+                                        .maxByOrNull { (item, _) ->
+                                            (item.box.right - item.box.left) * (item.box.bottom - item.box.top)
+                                        }
+                                    if (topSide != null) {
+                                        val nowSide = System.currentTimeMillis()
+                                        val sideAlert = topSide.second
+                                        val ref = if (sideAlert.zone == HorizontalZone.LEFT) lastSideBeepLeftAtMsRef else lastSideBeepRightAtMsRef
+                                        if (nowSide - ref.get() >= 1_800L) {
+                                            ref.set(nowSide)
+                                            launch {
+                                                AndroidSpatialAudioPlayer.playDirectionalBeep(pan = sideAlert.pan, urgent = false)
+                                            }
+                                            ctx.log(
+                                                "Side beacon (${sideAlert.zone}, pan=${"%.2f".format(sideAlert.pan)}, ${sideAlert.label})"
+                                            )
+                                        }
                                     }
-                                    maybeAnnounceSafe(statusText, throttleDisplay = true)
+                                    if (isOfflineOnly) {
+                                        val statusText = if (cantonese) {
+                                            "前方安全 ($engineTag $detLatencyMs ms, ${det.items.size} 物件)"
+                                        } else {
+                                            "Path clear ($engineTag $detLatencyMs ms, ${det.items.size} obj)"
+                                        }
+                                        maybeAnnounceSafe(statusText, throttleDisplay = true)
+                                    }
                                 }
                             }
                         }
@@ -1110,7 +1143,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                         val now = System.currentTimeMillis()
                         if (selectedDetectionModel != DetectionModel.MLKIT &&
                             selectedDetectionModel != DetectionModel.YOLO &&
-                            selectedDetectionModel != DetectionModel.YOLO_OIV7 &&
+                            selectedDetectionModel != DetectionModel.YOLO_OPEN_VOCAB &&
                             selectedDetectionModel != DetectionModel.FAST_LITE &&
                             config.apiKey.isNotBlank() &&
                             cloudJob?.isActive != true &&
@@ -1323,15 +1356,18 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 "person" -> "人"
                 "bicycle", "bike" -> "單車"
                 "motorcycle" -> "電單車"
-                "car", "vehicle", "bus", "truck" -> "車"
+                "car", "vehicle", "bus", "truck", "taxi", "van" -> "車"
                 "chair" -> "椅"
+                "stool" -> "凳"
                 "couch" -> "梳化"
                 "bed" -> "床"
                 "bench" -> "長凳"
                 "table", "dining table" -> "檯"
+                "desk" -> "書檯"
                 "bag", "backpack", "handbag" -> "袋"
                 "luggage", "suitcase" -> "行李"
                 "tv", "laptop" -> "電腦"
+                "monitor", "computer monitor" -> "電腦螢幕"
                 "dog" -> "狗"
                 "cat" -> "貓"
                 "umbrella" -> "雨遮"
@@ -1341,23 +1377,44 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 "traffic light" -> "交通燈"
                 "wall_or_door" -> "牆或門"
                 "close_surface" -> "近距離障礙物"
-                "door" -> "門"
+                "door", "closed door" -> "門"
+                "glass door" -> "玻璃門"
+                "elevator" -> "升降機"
                 "stairs" -> "樓梯"
+                "escalator" -> "扶手電梯"
+                "curb" -> "路緣"
+                "railing" -> "欄杆"
+                "pillar" -> "柱"
+                "pole" -> "柱"
+                "bollard" -> "防撞柱"
+                "turnstile" -> "閘機"
+                "gate" -> "大閘"
+                "fence" -> "圍欄"
+                "barrier" -> "路障"
+                "traffic cone" -> "雪糕筒"
+                "wet floor sign" -> "小心地滑牌"
                 "shelf" -> "架"
                 "cabinet" -> "櫃"
+                "wardrobe" -> "衣櫃"
+                "counter" -> "櫃檯"
                 "trash can" -> "垃圾桶"
-                "cart" -> "手推車"
+                "cart", "shopping cart", "luggage cart" -> "手推車"
                 "wheelchair" -> "輪椅"
                 "stroller" -> "BB車"
+                "scooter" -> "滑板車"
                 "ladder" -> "梯"
                 "tree" -> "樹"
-                "pole" -> "柱"
+                "street lamp" -> "街燈柱"
+                "mailbox" -> "郵筒"
                 "traffic sign" -> "路牌"
                 "vending machine" -> "自動販賣機"
-                "box" -> "箱"
+                "box", "cardboard box", "crate" -> "紙箱"
+                "bucket" -> "水桶"
+                "puddle" -> "積水"
+                "mirror" -> "鏡"
+                "fan" -> "風扇"
                 "fountain" -> "噴水池"
                 "washing machine" -> "洗衣機"
-                "computer monitor" -> "電腦螢幕"
                 "printer" -> "打印機"
                 "piano" -> "鋼琴"
                 "treadmill" -> "跑步機"
@@ -1378,19 +1435,22 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 "person" -> "Person"
                 "bicycle", "bike" -> "Bike"
                 "motorcycle" -> "Motorcycle"
-                "car", "vehicle" -> "Car"
+                "car", "vehicle", "taxi", "van" -> "Car"
                 "bus" -> "Bus"
                 "truck" -> "Truck"
                 "chair" -> "Chair"
+                "stool" -> "Stool"
                 "couch" -> "Couch"
                 "bed" -> "Bed"
                 "bench" -> "Bench"
                 "table", "dining table" -> "Table"
+                "desk" -> "Desk"
                 "backpack" -> "Backpack"
                 "handbag" -> "Bag"
                 "bag", "luggage", "suitcase" -> "Suitcase"
                 "tv" -> "TV"
                 "laptop" -> "Laptop"
+                "monitor", "computer monitor" -> "Monitor"
                 "dog" -> "Dog"
                 "cat" -> "Cat"
                 "umbrella" -> "Umbrella"
@@ -1400,23 +1460,44 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 "traffic light" -> "Traffic light"
                 "wall_or_door" -> "Wall or door"
                 "close_surface" -> "Close obstacle"
-                "door" -> "Door"
+                "door", "closed door" -> "Door"
+                "glass door" -> "Glass door"
+                "elevator" -> "Elevator"
                 "stairs" -> "Stairs"
+                "escalator" -> "Escalator"
+                "curb" -> "Curb"
+                "railing" -> "Railing"
+                "pillar" -> "Pillar"
+                "pole" -> "Pole"
+                "bollard" -> "Bollard"
+                "turnstile" -> "Turnstile"
+                "gate" -> "Gate"
+                "fence" -> "Fence"
+                "barrier" -> "Barrier"
+                "traffic cone" -> "Traffic cone"
+                "wet floor sign" -> "Wet floor sign"
                 "shelf" -> "Shelf"
                 "cabinet" -> "Cabinet"
+                "wardrobe" -> "Wardrobe"
+                "counter" -> "Counter"
                 "trash can" -> "Trash can"
-                "cart" -> "Cart"
+                "cart", "shopping cart", "luggage cart" -> "Cart"
                 "wheelchair" -> "Wheelchair"
                 "stroller" -> "Stroller"
+                "scooter" -> "Scooter"
                 "ladder" -> "Ladder"
                 "tree" -> "Tree"
-                "pole" -> "Pole"
+                "street lamp" -> "Street lamp"
+                "mailbox" -> "Mailbox"
                 "traffic sign" -> "Traffic sign"
                 "vending machine" -> "Vending machine"
-                "box" -> "Box"
+                "box", "cardboard box", "crate" -> "Box"
+                "bucket" -> "Bucket"
+                "puddle" -> "Puddle"
+                "mirror" -> "Mirror"
+                "fan" -> "Fan"
                 "fountain" -> "Fountain"
                 "washing machine" -> "Washing machine"
-                "computer monitor" -> "Monitor"
                 "printer" -> "Printer"
                 "piano" -> "Piano"
                 "treadmill" -> "Treadmill"

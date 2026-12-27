@@ -68,7 +68,7 @@ object AndroidDepthEstimator {
         val ctx = appContext ?: throw IllegalStateException("AndroidDepthEstimator not initialized")
         val modelBuffer = loadModelBuffer(ctx, assetPath)
         val options = Interpreter.Options().apply {
-            setNumThreads(4)
+            setNumThreads(2)
             setUseXNNPACK(true)
         }
         return Interpreter(modelBuffer, options).also { interpreter = it }

@@ -73,6 +73,7 @@ class MainActivity : AppCompatActivity() {
     private var settingsManager: SettingsManager? = null
     @Volatile
     private var lastPreviewAtMs: Long = 0L
+    private val logRing = ArrayDeque<String>(80)
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -524,7 +525,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun appendLog(message: String) {
         Log.i("MainActivity", message)
-        tvLog.append("\n$message")
+        if (logRing.size >= 80) logRing.removeFirst()
+        logRing.addLast(message)
+        tvLog.text = logRing.joinToString("\n")
     }
 
 }

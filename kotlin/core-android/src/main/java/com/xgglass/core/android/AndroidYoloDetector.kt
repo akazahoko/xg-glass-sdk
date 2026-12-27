@@ -13,7 +13,6 @@ import android.os.Build
 import com.xgglass.core.DetectionModel
 import com.xgglass.core.DetectionOptions
 import com.xgglass.core.DetectionResult
-import com.xgglass.core.Oiv7ObstacleFilter
 import com.xgglass.core.YoloPostProcessor
 import java.io.ByteArrayInputStream
 import java.io.FileInputStream
@@ -28,17 +27,23 @@ import kotlinx.coroutines.withContext
 import org.tensorflow.lite.Interpreter
 
 /**
- * On-device YOLOv8n TFLite object detector (80 COCO classes: person, dining table, chair,
- * couch, backpack, bicycle, car, bus, etc.).
+ * On-device YOLOv8 / Open-Vocabulary YOLO TFLite object detector.
  *
- * Expects a model asset at [DEFAULT_MODEL_ASSET] (packaged uncompressed via
- * `androidResources { noCompress += "tflite" }`). Gracefully reports unavailability via
- * [isModelAvailable] when a host app does not bundle the model asset.
+ * Supports:
+ * - Default 80-class COCO model (`models/yolov8n_float16.tflite`)
+ * - Curated 70-class open-vocabulary blind-navigation model (`models/blind_nav_ov.tflite` +
+ *   `models/blind_nav_labels.txt`), including both standard 1-output (`[1, 4+C, N]`) and
+ *   multi-output NMS-free end-to-end (`[1, N, K]` where `N <= 500 && K >= 6`) tensors.
+ *
+ * Reuses the letterbox bitmap and tensor buffers across frames to keep GC pressure low, and
+ * uses 3 XNNPACK threads so async depth estimation can share CPU cores cleanly.
  */
 object AndroidYoloDetector {
     const val DEFAULT_MODEL_ASSET = "models/yolov8n_float16.tflite"
-    const val OIV7_MODEL_ASSET = "models/yolov8s_oiv7_float32.tflite"
-    const val OIV7_LABELS_ASSET = "models/oiv7_labels.txt"
+    const val OPEN_VOCAB_MODEL_ASSET = "models/blind_nav_ov.tflite"
+    const val OPEN_VOCAB_LABELS_ASSET = "models/blind_nav_labels.txt"
+
+    private const val DEFAULT_NUM_THREADS = 3
 
     @Volatile
     private var appContext: Context? = null
@@ -48,7 +53,7 @@ object AndroidYoloDetector {
     @Volatile
     private var loadedAssetPath: String? = null
     @Volatile
-    private var cachedOiv7Labels: List<String>? = null
+    private var cachedOpenVocabLabels: List<String>? = null
     private val inferenceMutex = Mutex()
     private val availabilityCache = mutableMapOf<String, Boolean>()
 
@@ -57,6 +62,9 @@ object AndroidYoloDetector {
     private var pixelBuffer: IntArray? = null
     private var outputArray: Array<Array<FloatArray>>? = null
     private var flatOutput: FloatArray? = null
+    private var multiOutBuffers: ArrayList<ByteBuffer>? = null
+    private var letterboxBitmap: Bitmap? = null
+    private var letterboxCanvas: Canvas? = null
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
 
     fun init(context: Context) {
@@ -65,8 +73,8 @@ object AndroidYoloDetector {
 
     fun isModelAvailable(assetPath: String = DEFAULT_MODEL_ASSET): Boolean = isAssetAvailable(assetPath)
 
-    fun isOiv7Available(): Boolean =
-        isAssetAvailable(OIV7_MODEL_ASSET) && isAssetAvailable(OIV7_LABELS_ASSET)
+    fun isOpenVocabAvailable(): Boolean =
+        isAssetAvailable(OPEN_VOCAB_MODEL_ASSET) && isAssetAvailable(OPEN_VOCAB_LABELS_ASSET)
 
     private fun isAssetAvailable(assetPath: String): Boolean {
         val ctx = appContext ?: return false
@@ -81,20 +89,31 @@ object AndroidYoloDetector {
     }
 
     private fun loadLabels(ctx: Context, assetPath: String): List<String> {
-        cachedOiv7Labels?.let { return it }
+        cachedOpenVocabLabels?.let { return it }
         return synchronized(this) {
-            cachedOiv7Labels?.let { return@synchronized it }
+            cachedOpenVocabLabels?.let { return@synchronized it }
             val loaded = ctx.assets.open(assetPath).bufferedReader(Charsets.UTF_8).useLines { lines ->
                 lines.map { it.trim() }.filter { it.isNotEmpty() }.toList()
             }
-            cachedOiv7Labels = loaded
+            cachedOpenVocabLabels = loaded
             loaded
         }
     }
 
+    private fun clearBuffers() {
+        inputBuffer = null
+        pixelBuffer = null
+        outputArray = null
+        flatOutput = null
+        multiOutBuffers = null
+        runCatching { letterboxBitmap?.recycle() }
+        letterboxBitmap = null
+        letterboxCanvas = null
+    }
+
     private fun getOrCreateInterpreter(
         assetPath: String = DEFAULT_MODEL_ASSET,
-        numThreads: Int = 4,
+        numThreads: Int = DEFAULT_NUM_THREADS,
     ): Interpreter {
         val existing = interpreter
         if (existing != null && loadedAssetPath == assetPath) return existing
@@ -102,10 +121,7 @@ object AndroidYoloDetector {
             runCatching { existing.close() }
             interpreter = null
             loadedAssetPath = null
-            inputBuffer = null
-            pixelBuffer = null
-            outputArray = null
-            flatOutput = null
+            clearBuffers()
         }
         val ctx = appContext ?: throw IllegalStateException("AndroidYoloDetector not initialized")
         val modelBuffer = loadModelBuffer(ctx, assetPath)
@@ -114,6 +130,7 @@ object AndroidYoloDetector {
             setUseXNNPACK(true)
         }
         return Interpreter(modelBuffer, options).also {
+            it.allocateTensors()
             interpreter = it
             loadedAssetPath = assetPath
         }
@@ -127,7 +144,6 @@ object AndroidYoloDetector {
                 }
             }
         } catch (_: Exception) {
-            // Fallback if the asset was compressed in the APK.
             val bytes = ctx.assets.open(assetPath).use { it.readBytes() }
             ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder()).apply {
                 put(bytes)
@@ -145,29 +161,27 @@ object AndroidYoloDetector {
         options = options,
         assetPath = assetPath,
         labels = YoloPostProcessor.COCO_LABELS,
-        numThreads = 4,
+        numThreads = DEFAULT_NUM_THREADS,
         usedModel = DetectionModel.YOLO,
-        applyOiv7Filter = false,
     )
 
-    suspend fun detectOiv7(
+    suspend fun detectOpenVocab(
         jpegBytes: ByteArray,
         options: DetectionOptions = DetectionOptions(),
     ): Result<DetectionResult> {
         val ctx = appContext ?: return Result.failure(IllegalStateException("AndroidYoloDetector not initialized"))
-        if (!isOiv7Available()) {
-            return Result.failure(IllegalStateException("OIV7 model or labels asset not found"))
+        if (!isOpenVocabAvailable()) {
+            return Result.failure(IllegalStateException("Open-vocab model or labels asset not found"))
         }
-        val labels = runCatching { loadLabels(ctx, OIV7_LABELS_ASSET) }
+        val labels = runCatching { loadLabels(ctx, OPEN_VOCAB_LABELS_ASSET) }
             .getOrElse { return Result.failure(it) }
         return detectWithAsset(
             jpegBytes = jpegBytes,
-            options = options.copy(confidenceThreshold = minOf(options.confidenceThreshold, 0.25f)),
-            assetPath = OIV7_MODEL_ASSET,
+            options = options.copy(confidenceThreshold = minOf(options.confidenceThreshold, 0.28f)),
+            assetPath = OPEN_VOCAB_MODEL_ASSET,
             labels = labels,
-            numThreads = 6,
-            usedModel = DetectionModel.YOLO_OIV7,
-            applyOiv7Filter = true,
+            numThreads = DEFAULT_NUM_THREADS,
+            usedModel = DetectionModel.YOLO_OPEN_VOCAB,
         )
     }
 
@@ -178,7 +192,6 @@ object AndroidYoloDetector {
         labels: List<String>,
         numThreads: Int,
         usedModel: DetectionModel,
-        applyOiv7Filter: Boolean,
     ): Result<DetectionResult> = withContext(Dispatchers.Default) {
         if (jpegBytes.isEmpty()) {
             return@withContext Result.failure(IllegalArgumentException("Empty frame bytes"))
@@ -189,7 +202,6 @@ object AndroidYoloDetector {
         val startMs = System.currentTimeMillis()
         var decoded: Bitmap? = null
         var upright: Bitmap? = null
-        var letterboxed: Bitmap? = null
         try {
             decoded = decodeSampledBitmap(jpegBytes, maxDim = 640)
                 ?: return@withContext Result.failure(IllegalStateException("Failed to decode frame JPEG"))
@@ -216,9 +228,15 @@ object AndroidYoloDetector {
                 val padX = (inputW - scaledW) * 0.5f
                 val padY = (inputH - scaledH) * 0.5f
 
-                val lb = Bitmap.createBitmap(inputW, inputH, Bitmap.Config.ARGB_8888)
-                letterboxed = lb
-                val canvas = Canvas(lb)
+                val lb = letterboxBitmap?.takeIf { it.width == inputW && it.height == inputH && !it.isRecycled }
+                    ?: run {
+                        runCatching { letterboxBitmap?.recycle() }
+                        Bitmap.createBitmap(inputW, inputH, Bitmap.Config.ARGB_8888).also {
+                            letterboxBitmap = it
+                            letterboxCanvas = Canvas(it)
+                        }
+                    }
+                val canvas = letterboxCanvas ?: Canvas(lb).also { letterboxCanvas = it }
                 canvas.drawColor(Color.rgb(114, 114, 114))
                 canvas.drawBitmap(upright, null, RectF(padX, padY, padX + scaledW, padY + scaledH), paint)
 
@@ -238,45 +256,133 @@ object AndroidYoloDetector {
                 }
                 inBuf.rewind()
 
-                val outShape = interp.getOutputTensor(0).shape() // [1, dim1, dim2]
-                val dim1 = outShape.getOrElse(1) { 4 + labels.size }
-                val dim2 = outShape.getOrElse(2) { 8400 }
-                val out = outputArray?.takeIf { it[0].size == dim1 && it[0][0].size == dim2 }
-                    ?: Array(1) { Array(dim1) { FloatArray(dim2) } }.also { outputArray = it }
+                val outCount = interp.outputTensorCount
+                val primaryShape = interp.getOutputTensor(0).shape()
+                val isEndToEnd = primaryShape.size == 3 && primaryShape[1] in 1..500 && primaryShape[2] >= 6
 
-                interp.run(inBuf, out)
+                if (outCount > 1 || isEndToEnd) {
+                    val existingBuffers = multiOutBuffers
+                    val buffers = if (existingBuffers != null && existingBuffers.size == outCount &&
+                        (0 until outCount).all { existingBuffers[it].capacity() == interp.getOutputTensor(it).numBytes().coerceAtLeast(4) }
+                    ) {
+                        existingBuffers
+                    } else {
+                        ArrayList<ByteBuffer>(outCount).apply {
+                            for (i in 0 until outCount) {
+                                val numBytes = interp.getOutputTensor(i).numBytes().coerceAtLeast(4)
+                                add(ByteBuffer.allocateDirect(numBytes).order(ByteOrder.nativeOrder()))
+                            }
+                        }.also { multiOutBuffers = it }
+                    }
 
-                val flatSize = dim1 * dim2
-                val flat = flatOutput?.takeIf { it.size == flatSize }
-                    ?: FloatArray(flatSize).also { flatOutput = it }
-                var offset = 0
-                for (r in 0 until dim1) {
-                    val row = out[0][r]
-                    System.arraycopy(row, 0, flat, offset, dim2)
-                    offset += dim2
-                }
+                    val outputMap = HashMap<Int, Any>(outCount)
+                    for (i in 0 until outCount) {
+                        buffers[i].rewind()
+                        outputMap[i] = buffers[i]
+                    }
+                    interp.runForMultipleInputsOutputs(arrayOf<Any>(inBuf), outputMap)
 
-                val decodedItems = YoloPostProcessor.decodeYolov8(
-                    output = flat,
-                    dim1 = dim1,
-                    dim2 = dim2,
-                    inputWidth = inputW,
-                    inputHeight = inputH,
-                    origWidth = origW,
-                    origHeight = origH,
-                    padX = padX,
-                    padY = padY,
-                    scale = scale,
-                    confidenceThreshold = options.confidenceThreshold,
-                    minAreaRatio = options.minAreaRatio,
-                    minHeightRatio = options.minHeightRatio,
-                    maxResults = if (applyOiv7Filter) options.maxResults * 2 else options.maxResults,
-                    labels = labels,
-                )
-                if (applyOiv7Filter) {
-                    Oiv7ObstacleFilter.filterAndNormalize(decodedItems).take(options.maxResults)
+                    // Locate detection tensor among outputs (including -seg tensors with +32 mask coeffs).
+                    val minAttrs = 4 + labels.size
+                    var detIdx = -1
+                    var detIsEndToEnd = false
+                    for (i in 0 until outCount) {
+                        val s = interp.getOutputTensor(i).shape()
+                        if (s.size == 3 && s[1] in 1..500 && s[2] >= 6) {
+                            detIdx = i
+                            detIsEndToEnd = true
+                            break
+                        }
+                        if (s.size == 3 && (s[1] in minAttrs..(minAttrs + 64) || s[2] in minAttrs..(minAttrs + 64))) {
+                            detIdx = i
+                            detIsEndToEnd = false
+                            break
+                        }
+                    }
+                    if (detIdx < 0) {
+                        emptyList()
+                    } else {
+                        val detShape = interp.getOutputTensor(detIdx).shape()
+                        val buf = buffers[detIdx]
+                        buf.rewind()
+                        val fb = buf.asFloatBuffer()
+                        val flatSize = fb.remaining()
+                        val flat = flatOutput?.takeIf { it.size == flatSize }
+                            ?: FloatArray(flatSize).also { flatOutput = it }
+                        fb.get(flat)
+                        if (detIsEndToEnd) {
+                            YoloPostProcessor.decodeEndToEnd(
+                                output = flat,
+                                numDets = detShape[1],
+                                stride = detShape[2],
+                                inputWidth = inputW,
+                                inputHeight = inputH,
+                                origWidth = origW,
+                                origHeight = origH,
+                                padX = padX,
+                                padY = padY,
+                                scale = scale,
+                                confidenceThreshold = options.confidenceThreshold,
+                                minAreaRatio = options.minAreaRatio,
+                                minHeightRatio = options.minHeightRatio,
+                                maxResults = options.maxResults,
+                                labels = labels,
+                            )
+                        } else {
+                            YoloPostProcessor.decodeYolov8(
+                                output = flat,
+                                dim1 = detShape[1],
+                                dim2 = detShape[2],
+                                inputWidth = inputW,
+                                inputHeight = inputH,
+                                origWidth = origW,
+                                origHeight = origH,
+                                padX = padX,
+                                padY = padY,
+                                scale = scale,
+                                confidenceThreshold = options.confidenceThreshold,
+                                minAreaRatio = options.minAreaRatio,
+                                minHeightRatio = options.minHeightRatio,
+                                maxResults = options.maxResults,
+                                labels = labels,
+                            )
+                        }
+                    }
                 } else {
-                    decodedItems
+                    val dim1 = primaryShape.getOrElse(1) { 4 + labels.size }
+                    val dim2 = primaryShape.getOrElse(2) { 8400 }
+                    val out = outputArray?.takeIf { it[0].size == dim1 && it[0][0].size == dim2 }
+                        ?: Array(1) { Array(dim1) { FloatArray(dim2) } }.also { outputArray = it }
+
+                    interp.run(inBuf, out)
+
+                    val flatSize = dim1 * dim2
+                    val flat = flatOutput?.takeIf { it.size == flatSize }
+                        ?: FloatArray(flatSize).also { flatOutput = it }
+                    var offset = 0
+                    for (r in 0 until dim1) {
+                        val row = out[0][r]
+                        System.arraycopy(row, 0, flat, offset, dim2)
+                        offset += dim2
+                    }
+
+                    YoloPostProcessor.decodeYolov8(
+                        output = flat,
+                        dim1 = dim1,
+                        dim2 = dim2,
+                        inputWidth = inputW,
+                        inputHeight = inputH,
+                        origWidth = origW,
+                        origHeight = origH,
+                        padX = padX,
+                        padY = padY,
+                        scale = scale,
+                        confidenceThreshold = options.confidenceThreshold,
+                        minAreaRatio = options.minAreaRatio,
+                        minHeightRatio = options.minHeightRatio,
+                        maxResults = options.maxResults,
+                        labels = labels,
+                    )
                 }
             }
 
@@ -293,7 +399,6 @@ object AndroidYoloDetector {
         } catch (e: Exception) {
             Result.failure(e)
         } finally {
-            letterboxed?.recycle()
             if (upright != null && upright !== decoded) upright.recycle()
             decoded?.recycle()
         }
@@ -332,11 +437,8 @@ object AndroidYoloDetector {
             runCatching { interpreter?.close() }
             interpreter = null
             loadedAssetPath = null
-            cachedOiv7Labels = null
-            inputBuffer = null
-            pixelBuffer = null
-            outputArray = null
-            flatOutput = null
+            cachedOpenVocabLabels = null
+            clearBuffers()
         }
     }
 }

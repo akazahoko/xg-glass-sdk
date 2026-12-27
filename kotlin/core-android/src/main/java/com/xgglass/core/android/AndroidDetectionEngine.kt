@@ -35,7 +35,7 @@ object AndroidDetectionEngine {
     ): Result<DetectionResult> {
         return when (options.model) {
             DetectionModel.YOLO -> runYoloOrFallback(jpegBytes, options)
-            DetectionModel.YOLO_OIV7 -> runYoloOiv7OrFallback(jpegBytes, options)
+            DetectionModel.YOLO_OPEN_VOCAB -> runYoloOpenVocabOrFallback(jpegBytes, options)
             DetectionModel.FAST_LITE -> runLiteOrFallback(jpegBytes, options)
             DetectionModel.MLKIT -> AndroidObjectDetector.detect(jpegBytes, options.copy(model = DetectionModel.MLKIT))
             DetectionModel.VISION_AI -> runVisionAi(jpegBytes, options, mlKitDraft = null)
@@ -43,10 +43,10 @@ object AndroidDetectionEngine {
         }
     }
 
-    private suspend fun runYoloOiv7OrFallback(data: ByteArray, options: DetectionOptions): Result<DetectionResult> {
-        if (AndroidYoloDetector.isOiv7Available()) {
-            val oiv7 = AndroidYoloDetector.detectOiv7(data, options)
-            if (oiv7.isSuccess) return oiv7
+    private suspend fun runYoloOpenVocabOrFallback(data: ByteArray, options: DetectionOptions): Result<DetectionResult> {
+        if (AndroidYoloDetector.isOpenVocabAvailable()) {
+            val ov = AndroidYoloDetector.detectOpenVocab(data, options)
+            if (ov.isSuccess) return ov
         }
         return runYoloOrFallback(data, options)
     }

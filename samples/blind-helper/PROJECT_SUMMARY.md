@@ -1,7 +1,7 @@
 # Blind Helper (`xg-glass-sdk`) — Project Summary Snapshot
 
 > **Snapshot date:** 2026-12-27  
-> **Git `HEAD`:** `15fcf6e` on `main` (clean working tree)  
+> **Git `HEAD`:** `3990db2` (latest feature commit `0e31a9f`) on `main`  
 > **Purpose:** Complete, self-contained reference to reload project context cleanly after `/compact` or share progress with teammates. *(Contains zero API keys or secrets.)*
 
 ---
@@ -59,31 +59,33 @@
 
 ---
 
-## 3. Current System Architecture (`HEAD = 15fcf6e`)
+## 3. Current System Architecture (`HEAD = 3990db2` / feature `0e31a9f`)
 
 ### `kotlin/core` (Pure Kotlin / KMP)
 - **`Audio.kt`:** `AudioSource.Tts(text, languageTag = null)`
 - **`Models.kt`:** `DeviceCapabilities.canTriggerHaptics = false`
 - **`GlassesClient.kt`:** `stopAudio()`, `triggerHaptic(HapticPattern)`, `ocrExtract(data, options)`, `detectorExtraction(data, options)`, `estimateDepth(data)` (all with safe default implementations so adapters stay source-compatible).
-- **`DetectionResult.kt`:** `DetectionModel` (`YOLO`, `FAST_LITE`, `MLKIT`, `VISION_AI`, `HYBRID`), `DetectionOptions` (includes `confidenceThreshold = 0.35f`), `DetectionResult`.
+- **`DetectionResult.kt`:** `DetectionModel` (`YOLO`, `YOLO_OPEN_VOCAB`, `FAST_LITE`, `MLKIT`, `VISION_AI`, `HYBRID`), `DetectionOptions` (includes `confidenceThreshold = 0.35f`), `DetectionResult`.
 - **`VisionModels.kt`:** `BoundingBoxNorm`, `DetectedItem`, `DetectorBackend`, `DepthEstimate` (extended with `blockingZone`, `isFlatCloseSurface`, `rawCenterScore`), `HapticPattern`.
-- **`YoloPostProcessor.kt`:** Pure-Kotlin 80-class COCO YOLOv8 decoder (channels-first/last, normalized/pixel coords, letterbox un-mapping, greedy NMS).
+- **`YoloPostProcessor.kt`:** Pure-Kotlin YOLOv8 / YOLOE decoder generalized via `labels: List<String> = COCO_LABELS` (supports standard `[1, 4+C, N]`, `-seg` tensors with trailing mask coeffs like `[1, 106, 8400]`, and NMS-free `decodeEndToEnd`).
+- **`SpatialAudioPcm.kt`:** Pure-Kotlin constant-power stereo 16-bit PCM double-beep (`"bib-bib"`) synthesizer for directional left/center/right spatial beacons.
 - **`SsdPostProcessor.kt`:** Pure-Kotlin 90-slot EfficientDet-Lite0 / SSD decoder (`[ymin, xmin, ymax, xmax]`, skips `???` placeholders).
 - **`DepthAnalyzer.kt`:** Pure-Kotlin inverse-depth analyzer for MiDaS-small; separates flat close walls/closed doors (`wall_or_door`: `cv < 0.18f`, `<= 0.95 m`, `minInv >= 650f`), localized close surfaces (`close_surface`: `<= 1.05 m`, standout `>= 0.75`), and open corridors (quiet). Scale: `950f / inv`.
-- **`SpatialMath.kt`:** Horizontal zones (`LEFT`/`CENTER`/`RIGHT`), proximity (`FAR`/`NEAR`/`CLOSE`), pan/azimuth, sensitivity scaling (`1f / sensitivity`), urgency logic.
+- **`SpatialMath.kt`:** Horizontal zones (`LEFT`/`CENTER`/`RIGHT`), proximity (`FAR`/`NEAR` at `area >= 0.10f` or `height >= 0.35f` / `CLOSE` at `area >= 0.25f` or `height >= 0.55f`), pan/azimuth, sensitivity scaling (`1f / sensitivity`), urgency logic.
 - **`IntentModels.kt`:** EN & Cantonese `IntentParser.parse()` (routes commands vs `ASK_QA`, extracts `ENLARGE` targets).
-- **`VisionAssistCoreTest.kt`:** Unit tests for `SpatialMath`, `IntentParser`, `YoloPostProcessor`, `DepthAnalyzer`, and `SsdPostProcessor`.
+- **`VisionAssistCoreTest.kt`:** Unit tests for `SpatialMath`, `IntentParser`, `YoloPostProcessor` (COCO, 601-class, `-seg`, end-to-end), `SpatialAudioPcm`, `DepthAnalyzer`, and `SsdPostProcessor`.
 
 ### `kotlin/core-android` (Android Runtime)
 - **Dependency:** `com.google.mlkit:object-detection:17.0.2`, `text-recognition:16.0.1`, `text-recognition-chinese:16.0.1`, `org.tensorflow:tensorflow-lite:2.16.1`.
 - **`VisionAiClient.kt`:** OpenAI-compatible Vision LLM HTTP client (`api-key` vs `Bearer`, JPEG compression, latency tracking).
 - **`AndroidOcrEngine.kt`:** `MLKIT_CHINESE` (mixed `zh+en`), `MLKIT_LATIN`, `VISION_AI`, `HYBRID` (routes dense `> 150 chars` or suspicious price typos to Vision AI with `detail = "high"`).
-- **`AndroidYoloDetector.kt`:** Memory-mapped XNNPACK 4-thread YOLOv8n TFLite (`640×640`, `inSampleSize` decoding, EXIF rotation, `Mutex`-guarded).
+- **`AndroidYoloDetector.kt`:** Memory-mapped XNNPACK 3-thread YOLOv8/YOLOE TFLite (`640×640`, reusable letterbox `Bitmap`, `inSampleSize` decoding, EXIF rotation, `Mutex`-guarded); switches cleanly between `yolov8n_float16.tflite` (COCO) and `blind_nav_ov.tflite` + `blind_nav_labels.txt` (curated 70-class open-vocab `YOLOE-26n`, `confidenceThreshold = 0.28f`, multi-output `-seg` + end-to-end support).
+- **`AndroidSpatialAudioPlayer.kt`:** Non-blocking stereo directional `"bib-bib"` radar beacon (`AudioTrack`, `USAGE_ASSISTANCE_SONIFICATION`, mixes alongside TTS).
 - **`AndroidLiteObjectDetector.kt`:** Memory-mapped XNNPACK 4-thread EfficientDet-Lite0 INT8 (`320×320`, `allocateTensors()`, `inSampleSize`, EXIF rotation, hardened `scores` vs `classes` via tensor names / value ranges / fractional checks).
-- **`AndroidDepthEstimator.kt`:** Memory-mapped XNNPACK 4-thread MiDaS-small TFLite (`256×256`, ImageNet norm, NHWC/NCHW + dynamic output shapes, `inSampleSize`, EXIF rotation).
+- **`AndroidDepthEstimator.kt`:** Memory-mapped XNNPACK 2-thread MiDaS-small TFLite (`256×256`, ImageNet norm, NHWC/NCHW + dynamic output shapes, `inSampleSize`, EXIF rotation).
 - **`AndroidObjectDetector.kt`:** ML Kit fallback (`SINGLE_IMAGE_MODE`, EXIF rotation + upright box normalization); `init()`/`close()` manage ML Kit, YOLO, Lite, and Depth together.
-- **`AndroidDetectionEngine.kt`:** Dispatches `YOLO`, `FAST_LITE`, `MLKIT`, `VISION_AI`, and `HYBRID` (YOLO-first with ML Kit fallback).
-- **`AndroidMultilingualTts.kt`:** HK Cantonese (`yue-hk-x-yud-local` / `yue-HK`) & `en-US` WAV synthesis via `AudioSource.RawBytes` (temp WAV deleted in `finally`).
+- **`AndroidDetectionEngine.kt`:** Dispatches `YOLO`, `YOLO_OPEN_VOCAB` (falls back to `YOLO` → `MLKIT`), `FAST_LITE`, `MLKIT`, `VISION_AI`, and `HYBRID` (YOLO-first with ML Kit fallback).
+- **`AndroidMultilingualTts.kt`:** HK Cantonese (`yue-hk-x-yud-local` / `yue-HK`) & `en-US` WAV synthesis + direct `speakDirectly` (with `zh-TW`/`zh` fallback when HK Cantonese voice data isn't installed); overrides `onStop()`, releases `activeDone` instantly on `stop()` so the TTS mutex never stalls, and stops speech cleanly on coroutine cancellation (`NonCancellable`).
 - **`AndroidSpeechRecognizer.kt`:** Single-utterance STT (`en-US` / `yue-Hant-HK`).
 - **`AndroidHaptics.kt`:** Vibration patterns (`SHORT_TAP`, `WARNING`, `URGENT_DOUBLE`).
 - **`AndroidImageProcessor.kt`:** Crop & upscale (`2.2×`) with optional contrast enhancement.
@@ -96,29 +98,35 @@
 - **Bundled TFLite models (all uncompressed via `noCompress += "tflite"`):**
   | Asset (`app/src/main/assets/models/`) | Size | Role |
   |---|---:|---|
+  | `blind_nav_ov.tflite` | `11,102,164` B (`10.59 MB`) | Curated 70-class open-vocab `YOLOE-26n` (`[1, 640, 640, 3]` → `[1, 106, 8400]` + mask protos, FP32 I/O) |
+  | `blind_nav_labels.txt` | `70` lines | Curated HK/campus blind-navigation classes (`door`, `glass door`, `closed door`, `stairs`, `escalator`, `curb`, `pillar`, `wet floor sign`, etc.) |
   | `yolov8n_float16.tflite` | `6,434,532` B (`6.13 MB`) | 80-class COCO detector (`[1, 640, 640, 3]` → `[1, 84, 8400]`) |
   | `efficientdet_lite0_int8.tflite` | `4,563,519` B (`4.35 MB`) | Official 4-output `TFLite_Detection_PostProcess` INT8 (`320×320`, 90-slot `labelmap.txt`) |
   | `midas_small_256_fp16.tflite` | `33,507,904` B (`31.95 MB`) | Monocular inverse depth (`[1, 256, 256, 3]` → `[1, 256, 256]`) |
 - **`BlindHelperEntry.kt`:**
   - Modes: `Speak Welcome`, `Describe Scene`, `Read Text` (Smart Hybrid OCR), `Enlarge View (2.2x)`, `Ask Question (Voice)`, `Start / Stop Obstacle Mode`, `Stop Speaking`.
   - Gestures: `onTap` (interrupts TTS if speaking; else 1× Describe, 2× Read Text); `onLongPress` (toggle Obstacle Mode).
-  - Obstacle Mode: supports `canStreamVideo` **with automatic `capturePhoto()` polling fallback** for smart glasses without video streaming; runs YOLO/Lite/MLKit in main loop, **MiDaS Depth asynchronously** (`depthJob`, `700 ms`, `minFramesOverride = 2`), **Cloud VLM asynchronously** (`3.5 s`); stabilization window `2500 ms` (`1` frame for `CLOSE` YOLO/Lite, `2` frames for `NEAR` & `DEPTH`); speaks **`"前方安全"` / `"Path clear"`** on first clear check (~3 s), after obstacle clears, and every ~12 s.
+  - Priority speech & barge-in: 3-tier non-blocking coordinator (`LOW` for `"Path clear"`, `NORMAL` for commands, `URGENT` for local/depth/cloud hazards; `speechMutex` serializes speech inside the launched job so the camera loop never blocks). On `SIMULATOR` (phone/emulator), `speakOnly` uses direct Android `TextToSpeech` (`QUEUE_FLUSH`, ~100 ms start).
+  - Directional `"bib-bib"` beacons: non-urgent side passersby (`LEFT` / `RIGHT` `NEAR`) trigger constant-power stereo `"bib-bib"` tones via `AndroidSpatialAudioPlayer` (`1.8 s` cooldown per side).
+  - Obstacle Mode: runs on `Dispatchers.Default` (off UI thread); supports `canStreamVideo` **with automatic `capturePhoto()` polling fallback**; runs `FAST_LITE` / `YOLO` / `YOLO_OPEN_VOCAB` (`OV70`) / `MLKIT` in main loop, **MiDaS Depth asynchronously** (`depthJob`, `800 ms`, 2 threads), **Cloud VLM asynchronously** (`3.5 s`); stabilization window `2500 ms` (`1` frame for `CLOSE`, `2` frames for `NEAR` & `DEPTH`); expanded EN/Cantonese nouns for all 70 curated classes; speaks **`"前方安全"` / `"Path clear"`** on first clear check (~3 s after startup prompt), after obstacle clears, and every ~12 s.
 - **`SettingsManager.kt` / `SettingsActivity.kt`:**
   - Single SharedPreferences source of truth (`blind_helper_settings`) using canonical `AIApiSettings` keys.
-  - Editable **`Custom` AI model** text box + 6 verified HKUST vision presets.
+  - Editable **`Custom` AI model** text box + 6 verified HKUST vision presets (default `gemini-2.5-flash-lite`).
   - **`DETECTION MODEL`:** `hybrid (YOLO + Cloud AI)`, `yolo`, `mlkit`, `ai`.
-  - **`PERFORMANCE MODE`** (generic labels, no phone brand names): `Balanced (YOLOv8n + Depth)`, `Fast (Lite INT8, no Depth)`, `Fast + Depth (Lite INT8 + Depth)`.
+  - **`PERFORMANCE MODE`** (all tiers include async Depth; generic labels, no phone brand names): `Fast (Lite INT8 + Depth)` (`fast_depth`), `Balanced (YOLOv8n + Depth)` (`balanced`), `High Accuracy (70-Class Open-Vocab + Depth)` (`high_accuracy`).
 - **`MainActivity.kt` / `Indicator.kt`:**
-  - **SYSTEM STATUS** badges: `Object Detection` (`Hybrid (YOLO + Depth + AI)` / `On-device YOLO + Depth` / etc.), `OCR`, and **`AI Model` (`Ready`)** via `Dispatchers.IO` `/models` probe with `api-key`/`Bearer` auth.
-  - UI preview throttled to ~15 FPS (`66 ms`) and decoded with `inSampleSize` targeting `720×720`.
+  - **SYSTEM STATUS** badges: `Object Detection`, `OCR`, and **`AI Model` (`Ready`)** via `Dispatchers.IO` `/models` probe with `api-key`/`Bearer` auth.
+  - UI preview throttled to ~15 FPS (`66 ms`) with `inSampleSize` decoding; `tvLog` capped to a **80-line ring buffer** to prevent UI layout lag.
 - **Note:** `samples/blind-helper/xgglass_app_logic/` now contains only `BlindHelperEntry.kt`, `LanguageHelper.kt`, and `TestPhotoStore.kt`.
 
 ---
 
-## 4. Recent Commits (`6aa754c` → `15fcf6e`)
+## 4. Recent Commits (`6aa754c` → `3990db2`)
 
 | Commit | Summary |
 |---|---|
+| `3990db2` | Create `PROJECT_SUMMARY.md` |
+| `0e31a9f` | Add urgent vocal cut-in (barge-in), fix offline vocal alerts, 3-tier perf modes & YOLOv8s-OIV7 601-class detector |
 | `15fcf6e` | Fix Lite INT8 4-output model, spoken Path Clear, Depth calibration & generic perf labels |
 | `39bb813` | Optimize real-time obstacle FPS (`ImageAnalysis`, async Depth, Lite INT8) & glasses photo fallback |
 | `c92b1f0` | Add offline YOLOv8n + MiDaS-small Depth to SDK, fix Custom model & AI Ready probe |
@@ -128,7 +136,7 @@
 | `fbcf2fb` | *(Teammate)* Add `detectorExtraction` to SDK, wire into `GlassesClient`, main-page status badges |
 | `6aa754c` | *(Teammate)* Consolidate settings into single `SettingsManager` + merged model language |
 
-*(Check GitHub Desktop if `15fcf6e` still needs `Push origin`.)*
+*(Check GitHub Desktop if `0e31a9f` / `3990db2` still need `Push origin`.)*
 
 ---
 
@@ -157,14 +165,14 @@
 ## 6. Remaining Roadmap
 
 ### Before 13 Jan 2027 (Progress Report & Mid-Term Poster)
-1. **Part A2 — Real-Device & Emulator Obstacle Benchmarks:** Measure and log `Balanced (YOLOv8n + Depth)`, `Fast (Lite INT8)`, `Fast + Depth`, and `ML Kit` FPS/latency/accuracy using `yt_7VyDBm8hzaQ.mp4` and real phone tests (`Hybrid obstacle summary` from `logcat`).
+1. **Part A2 — Real-Device & Emulator Obstacle Benchmarks:** Measure and log `Fast (Lite INT8 + Depth)`, `Balanced (YOLOv8n + Depth)`, `High Accuracy (70-Class Open-Vocab + Depth)`, and `ML Kit` FPS/latency/accuracy using `yt_7VyDBm8hzaQ.mp4` and real phone tests (`Hybrid obstacle summary` from `logcat`).
 2. **Custom HKUST Campus Dataset:** Record 20–30 s `.mp4` clips & photos (stairs, escalators, curbs, blocked walkways, closed doors, glass doors, signs, menus) and run `run_model_benchmark.py` across campus obstacle/sign photos.
 3. **Sync Docs:** Update `samples/blind-helper/PROGRESS.md` and `samples/blind-helper/TEAM_GUIDE.md` with the new YOLO + MiDaS Depth + Lite INT8 + `ImageAnalysis` stack; update SDK API docs (`VisionAiClient`, `AndroidYoloDetector`, `AndroidDepthEstimator`, `SpatialMath`, `IntentParser`).
 4. **Report & Poster Draft:** Pull tables/charts from `benchmark_summary.md` and `PROGRESS.md` for the **13 Jan** submission & **27 Jan** pitch.
 
 ### Phase B (Mid-Term / Post-Midterm)
 - **`AndroidObjectLocator`:** 2D bounding-box lookup of a named object from Vision AI for targeted `enlarge_view`.
-- **`AndroidSpatialAudioPlayer`:** Stereo L/C/R panning beacons using `SpatialMath.pan`.
+- **`AndroidSpatialAudioPlayer`:** ✅ Completed (constant-power stereo L/C/R `"bib-bib"` beacons using `SpatialMath.pan` & `SpatialAudioPcm`).
 - Configurable obstacle sensitivity / distance threshold slider in Settings.
 - Retake/retry prompt flow (`RetryPolicy`) on blurry/failed captures + explicit **safety disclaimer** (assistive aid, not a replacement for cane/guide dog).
 
@@ -187,4 +195,6 @@
 - **`MainActivity.probeAiOnline()`** originally ran on the main thread without auth header or `/models` path, causing false `"Unavailable"` — fixed on `Dispatchers.IO`.
 - **Gradle commands in Windows sandbox** fail with `Access is denied.` accessing `.xg-glass\jdk`; run Gradle builds with `BypassSandbox: true`.
 - **Kotlin does not allow `@Volatile` on local variables** inside suspend functions — use `AtomicReference`.
+- **Ultralytics `8.4.262` blocks `tflite`/`litert` export on Windows**, and `onnx2tf -tb tf_converter` hung with zero output. `onnx2tf` `flatbuffer_direct` exports in ~2 s, but its `float16` output uses FP16 activations that crash on CPU (`MAX_POOL_2D`); its **`float32` output (`43.49 MB`)** runs cleanly on XNNPACK CPU with FP32 I/O.
+- **`AndroidMultilingualTts` requires `onStop()` + `activeDone` completion** inside `stop()` — otherwise interrupting speech leaves the TTS mutex blocked until the 20 s timeout.
 - **Git push in terminal** hangs on GCM; commit locally and click **`Push origin`** in GitHub Desktop.

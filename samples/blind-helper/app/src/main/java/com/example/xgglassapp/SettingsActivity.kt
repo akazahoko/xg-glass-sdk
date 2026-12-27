@@ -203,7 +203,7 @@ class SettingsActivity : AppCompatActivity() {
             setupSpinner(spPerfMode, savedPerfMode, listOf(
                 "Fast (Lite INT8 + Depth)" to "fast_depth",
                 "Balanced (YOLOv8n + Depth)" to "balanced",
-                "High Accuracy (YOLOv8s 601-Class + Depth)" to "high_accuracy",
+                "High Accuracy (70-Class Open-Vocab + Depth)" to "high_accuracy",
             ))
 
             // Render the backend indicator from the effective detection model.

@@ -46,7 +46,7 @@ object YoloPostProcessor {
         labels: List<String> = COCO_LABELS,
     ): List<DetectedItem> {
         val numClasses = labels.size
-        val numAttrs = 4 + numClasses // 84 for COCO, 605 for OIV7
+        val minAttrs = 4 + numClasses // 84 for COCO, 74 for 70-class OV (+32 optional seg mask coeffs = 106)
         if (numClasses == 0 || dim1 <= 0 || dim2 <= 0 || scale <= 0f || origWidth <= 0 || origHeight <= 0) {
             return emptyList()
         }
@@ -54,14 +54,27 @@ object YoloPostProcessor {
 
         val channelsFirst: Boolean
         val numBoxes: Int
+        val numAttrs: Int
         when {
-            dim1 == numAttrs -> {
+            dim1 == minAttrs -> {
                 channelsFirst = true
                 numBoxes = dim2
+                numAttrs = dim1
             }
-            dim2 == numAttrs -> {
+            dim2 == minAttrs -> {
                 channelsFirst = false
                 numBoxes = dim1
+                numAttrs = dim2
+            }
+            dim1 in (minAttrs + 1)..(minAttrs + 64) && dim2 > dim1 -> {
+                channelsFirst = true
+                numBoxes = dim2
+                numAttrs = dim1
+            }
+            dim2 in (minAttrs + 1)..(minAttrs + 64) && dim1 > dim2 -> {
+                channelsFirst = false
+                numBoxes = dim1
+                numAttrs = dim2
             }
             else -> return emptyList()
         }
@@ -154,6 +167,111 @@ object YoloPostProcessor {
                     )
                 )
                 selectedClasses.add(cand.classId)
+                if (selected.size >= maxResults) break
+            }
+        }
+        return selected
+    }
+
+    /**
+     * Decodes NMS-free end-to-end YOLO26 / YOLOE detection tensors shaped `[numDets, stride]`
+     * where `stride >= 6` and each row begins with `[x1, y1, x2, y2, score, classId, ...]`.
+     * Automatically detects normalized (`0..1`) vs pixel-space (`0..inputSize`) coordinates.
+     */
+    fun decodeEndToEnd(
+        output: FloatArray,
+        numDets: Int,
+        stride: Int,
+        inputWidth: Int,
+        inputHeight: Int,
+        origWidth: Int,
+        origHeight: Int,
+        padX: Float,
+        padY: Float,
+        scale: Float,
+        confidenceThreshold: Float = 0.28f,
+        minAreaRatio: Float = 0.04f,
+        minHeightRatio: Float = 0.16f,
+        maxResults: Int = 10,
+        labels: List<String>,
+    ): List<DetectedItem> {
+        if (numDets <= 0 || stride < 6 || labels.isEmpty() || scale <= 0f || origWidth <= 0 || origHeight <= 0) {
+            return emptyList()
+        }
+        if (output.size < numDets * stride) return emptyList()
+
+        var maxCoord = 0f
+        val sampleCount = minOf(numDets, 32)
+        for (i in 0 until sampleCount) {
+            val base = i * stride
+            maxCoord = maxOf(
+                maxCoord,
+                kotlin.math.abs(output[base + 0]),
+                kotlin.math.abs(output[base + 1]),
+                kotlin.math.abs(output[base + 2]),
+                kotlin.math.abs(output[base + 3]),
+            )
+        }
+        val coordsNormalized = maxCoord <= 2.0f
+
+        val candidates = ArrayList<Candidate>()
+        for (i in 0 until numDets) {
+            val base = i * stride
+            val score = output[base + 4]
+            if (score < confidenceThreshold) continue
+            val classId = kotlin.math.round(output[base + 5]).toInt()
+            if (classId !in labels.indices) continue
+
+            var rawX1 = output[base + 0]
+            var rawY1 = output[base + 1]
+            var rawX2 = output[base + 2]
+            var rawY2 = output[base + 3]
+            if (coordsNormalized) {
+                rawX1 *= inputWidth
+                rawY1 *= inputHeight
+                rawX2 *= inputWidth
+                rawY2 *= inputHeight
+            }
+            val x1 = ((minOf(rawX1, rawX2) - padX) / scale / origWidth).coerceIn(0f, 1f)
+            val y1 = ((minOf(rawY1, rawY2) - padY) / scale / origHeight).coerceIn(0f, 1f)
+            val x2 = ((maxOf(rawX1, rawX2) - padX) / scale / origWidth).coerceIn(0f, 1f)
+            val y2 = ((maxOf(rawY1, rawY2) - padY) / scale / origHeight).coerceIn(0f, 1f)
+
+            val boxW = x2 - x1
+            val boxH = y2 - y1
+            if (boxW <= 0f || boxH <= 0f) continue
+            if (boxW * boxH < minAreaRatio && boxH < minHeightRatio) continue
+
+            candidates.add(
+                Candidate(
+                    classId = classId,
+                    label = labels[classId],
+                    confidence = score,
+                    box = BoundingBoxNorm(left = x1, top = y1, right = x2, bottom = y2),
+                )
+            )
+        }
+
+        if (candidates.isEmpty()) return emptyList()
+        candidates.sortByDescending { it.confidence }
+
+        val selected = ArrayList<DetectedItem>(minOf(maxResults, candidates.size))
+        for (cand in candidates) {
+            var suppressed = false
+            for (kept in selected) {
+                if (iou(cand.box, kept.box) >= 0.75f) {
+                    suppressed = true
+                    break
+                }
+            }
+            if (!suppressed) {
+                selected.add(
+                    DetectedItem(
+                        label = cand.label,
+                        confidence = cand.confidence,
+                        box = cand.box,
+                    )
+                )
                 if (selected.size >= maxResults) break
             }
         }

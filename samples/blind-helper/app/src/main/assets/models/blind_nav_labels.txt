@@ -1,0 +1,70 @@
+person
+door
+glass door
+closed door
+elevator
+stairs
+escalator
+curb
+railing
+pillar
+pole
+bollard
+turnstile
+gate
+fence
+barrier
+traffic cone
+wet floor sign
+table
+desk
+chair
+stool
+bench
+couch
+bed
+cabinet
+shelf
+wardrobe
+counter
+refrigerator
+vending machine
+washing machine
+tv
+monitor
+laptop
+fan
+ladder
+mirror
+sink
+toilet
+bicycle
+motorcycle
+scooter
+car
+taxi
+bus
+truck
+van
+wheelchair
+stroller
+shopping cart
+luggage cart
+dog
+cat
+trash can
+potted plant
+tree
+fire hydrant
+traffic light
+traffic sign
+street lamp
+mailbox
+umbrella
+suitcase
+backpack
+bag
+cardboard box
+crate
+bucket
+puddle

@@ -330,20 +330,97 @@ class VisionAssistCoreTest {
     }
 
     @Test
-    fun `oiv7 obstacle filter drops noise, normalizes synonyms, and deduplicates overlap`() {
-        val raw = listOf(
-            DetectedItem("Clothing", 0.95f, BoundingBoxNorm(0.1f, 0.1f, 0.9f, 0.9f)),
-            DetectedItem("Human face", 0.92f, BoundingBoxNorm(0.4f, 0.1f, 0.6f, 0.3f)),
-            DetectedItem("Man", 0.88f, BoundingBoxNorm(0.30f, 0.15f, 0.70f, 0.90f)),
-            DetectedItem("Person", 0.75f, BoundingBoxNorm(0.31f, 0.16f, 0.69f, 0.89f)),
-            DetectedItem("Waste container", 0.80f, BoundingBoxNorm(0.05f, 0.40f, 0.28f, 0.85f)),
-            DetectedItem("Door", 0.65f, BoundingBoxNorm(0.72f, 0.10f, 0.98f, 0.90f)),
+    fun `yolo end-to-end decoder parses boxes, un-maps letterbox, and filters thresholds`() {
+        val labels = listOf("person", "door", "stairs")
+        val stride = 6 // [x1, y1, x2, y2, score, classId]
+        val out = floatArrayOf(
+            // 0: door in 640x640 letterbox of 640x480 (padX=0, padY=80, scale=1) -> y: (140..440)-80 = 60..360 => 0.125..0.75
+            160f, 140f, 480f, 440f, 0.82f, 1f,
+            // 1: stairs on left
+            20f, 200f, 220f, 440f, 0.61f, 2f,
+            // 2: below confidence threshold
+            100f, 100f, 300f, 400f, 0.15f, 0f,
+            // 3: invalid classId
+            100f, 100f, 300f, 400f, 0.90f, 99f,
         )
-        val filtered = Oiv7ObstacleFilter.filterAndNormalize(raw)
-        assertEquals(3, filtered.size)
-        assertEquals("person", filtered[0].label)
-        assertEquals(0.88f, filtered[0].confidence, 0.001f)
-        assertEquals("trash can", filtered[1].label)
-        assertEquals("door", filtered[2].label)
+        val items = YoloPostProcessor.decodeEndToEnd(
+            output = out,
+            numDets = 4,
+            stride = stride,
+            inputWidth = 640,
+            inputHeight = 640,
+            origWidth = 640,
+            origHeight = 480,
+            padX = 0f,
+            padY = 80f,
+            scale = 1.0f,
+            confidenceThreshold = 0.28f,
+            labels = labels,
+        )
+        assertEquals(2, items.size)
+        assertEquals("door", items[0].label)
+        assertEquals(0.25f, items[0].box.left, 0.01f)
+        assertEquals(0.75f, items[0].box.right, 0.01f)
+        assertEquals(0.125f, items[0].box.top, 0.01f)
+        assertEquals(0.75f, items[0].box.bottom, 0.01f)
+        assertEquals("stairs", items[1].label)
+    }
+
+    @Test
+    fun `spatial audio pcm pans left, right, and center accurately`() {
+        fun channelEnergy(pcm: ShortArray, ch: Int): Double {
+            var sum = 0.0
+            var i = ch
+            while (i < pcm.size) {
+                val v = pcm[i].toDouble()
+                sum += v * v
+                i += 2
+            }
+            return sum
+        }
+
+        val left = SpatialAudioPcm.generateDirectionalDoubleBeep(pan = -1f, urgent = false)
+        assertTrue(left.isNotEmpty() && left.size % 2 == 0)
+        assertTrue(channelEnergy(left, 0) > channelEnergy(left, 1) * 100.0)
+
+        val right = SpatialAudioPcm.generateDirectionalDoubleBeep(pan = 1f, urgent = false)
+        assertTrue(channelEnergy(right, 1) > channelEnergy(right, 0) * 100.0)
+
+        val center = SpatialAudioPcm.generateDirectionalDoubleBeep(pan = 0f, urgent = true)
+        val lE = channelEnergy(center, 0)
+        val rE = channelEnergy(center, 1)
+        assertTrue(lE > 0.0 && rE > 0.0)
+        assertEquals(1.0, lE / rE, 0.02)
+    }
+
+    @Test
+    fun `yolo decoder supports seg tensors with trailing mask coefficients`() {
+        val labels = List(70) { idx -> if (idx == 1) "door" else "cls_$idx" }
+        val dim1 = 4 + labels.size + 32 // 106 (matches yoloe-26n-seg [1, 106, 8400])
+        val dim2 = 120 // > dim1 so channels-first is unambiguous
+        val out = FloatArray(dim1 * dim2)
+        // Box 0: door
+        out[0 * dim2 + 0] = 320f; out[1 * dim2 + 0] = 320f; out[2 * dim2 + 0] = 220f; out[3 * dim2 + 0] = 400f
+        out[(4 + 1) * dim2 + 0] = 0.77f
+        // Trailing mask coeff should not be mistaken for a class score
+        out[(4 + 70 + 5) * dim2 + 0] = 0.99f
+
+        val items = YoloPostProcessor.decodeYolov8(
+            output = out,
+            dim1 = dim1,
+            dim2 = dim2,
+            inputWidth = 640,
+            inputHeight = 640,
+            origWidth = 640,
+            origHeight = 640,
+            padX = 0f,
+            padY = 0f,
+            scale = 1.0f,
+            confidenceThreshold = 0.28f,
+            labels = labels,
+        )
+        assertEquals(1, items.size)
+        assertEquals("door", items[0].label)
+        assertEquals(0.77f, items[0].confidence, 0.001f)
     }
 }
