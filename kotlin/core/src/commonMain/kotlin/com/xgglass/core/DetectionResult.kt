@@ -12,6 +12,9 @@ enum class DetectionModel {
     /** Offline YOLOv8n TFLite object detector (80 COCO classes). */
     YOLO,
 
+    /** Offline EfficientDet-Lite0 INT8 TFLite object detector (fast 320px, budget phones). */
+    FAST_LITE,
+
     /** Offline Google ML Kit object detector. */
     MLKIT,
 

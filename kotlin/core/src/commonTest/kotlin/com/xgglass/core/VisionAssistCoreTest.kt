@@ -253,4 +253,28 @@ class VisionAssistCoreTest {
         assertNull(est.blockingZone)
         assertNull(DepthAnalyzer.toSpatialAlert(est))
     }
+
+    @Test
+    fun `ssd decoder parses ymin xmin ymax xmax and skips placeholders`() {
+        val locations = floatArrayOf(
+            // 0: dining table (class 66) center
+            0.25f, 0.20f, 0.75f, 0.80f,
+            // 1: placeholder '???' (class 11) -> skipped
+            0.10f, 0.10f, 0.80f, 0.80f,
+            // 2: low confidence chair (class 61) -> filtered out
+            0.20f, 0.20f, 0.70f, 0.70f,
+            // 3: person (class 0) right
+            0.15f, 0.55f, 0.85f, 0.90f,
+        )
+        val classes = floatArrayOf(66f, 11f, 61f, 0f)
+        val scores = floatArrayOf(0.75f, 0.95f, 0.20f, 0.88f)
+        val items = SsdPostProcessor.decodeSsd(locations, classes, scores, count = 4, confidenceThreshold = 0.35f)
+        assertEquals(2, items.size)
+        assertEquals("person", items[0].label)
+        assertEquals(0.55f, items[0].box.left, 0.001f)
+        assertEquals(0.15f, items[0].box.top, 0.001f)
+        assertEquals("dining table", items[1].label)
+        assertEquals(0.20f, items[1].box.left, 0.001f)
+        assertEquals(0.80f, items[1].box.right, 0.001f)
+    }
 }

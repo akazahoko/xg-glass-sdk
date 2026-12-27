@@ -112,7 +112,7 @@ object AndroidYoloDetector {
         var upright: Bitmap? = null
         var letterboxed: Bitmap? = null
         try {
-            decoded = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size)
+            decoded = decodeSampledBitmap(jpegBytes, maxDim = 640)
                 ?: return@withContext Result.failure(IllegalStateException("Failed to decode frame JPEG"))
 
             val rotationDeg = readExifRotationDegrees(jpegBytes)
@@ -212,6 +212,21 @@ object AndroidYoloDetector {
             if (upright != null && upright !== decoded) upright.recycle()
             decoded?.recycle()
         }
+    }
+
+    private fun decodeSampledBitmap(jpegBytes: ByteArray, maxDim: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size, bounds)
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= maxDim && bounds.outHeight / (sample * 2) >= maxDim) {
+            sample *= 2
+        }
+        return BitmapFactory.decodeByteArray(
+            jpegBytes,
+            0,
+            jpegBytes.size,
+            BitmapFactory.Options().apply { inSampleSize = sample },
+        )
     }
 
     private fun readExifRotationDegrees(jpegBytes: ByteArray): Int {

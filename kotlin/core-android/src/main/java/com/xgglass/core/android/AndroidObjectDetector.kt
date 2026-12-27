@@ -28,6 +28,7 @@ object AndroidObjectDetector {
 
     fun init(context: Context) {
         AndroidYoloDetector.init(context)
+        AndroidLiteObjectDetector.init(context)
         AndroidDepthEstimator.init(context)
     }
 
@@ -127,6 +128,7 @@ object AndroidObjectDetector {
             detector = null
         }
         AndroidYoloDetector.close()
+        AndroidLiteObjectDetector.close()
         AndroidDepthEstimator.close()
     }
 }

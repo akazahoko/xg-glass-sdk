@@ -3,6 +3,7 @@ package com.xgglass.device.sim
 import android.Manifest
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.MediaMetadataRetriever
@@ -10,10 +11,14 @@ import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.util.Size
 import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
 import com.xgglass.core.AudioEncoding
@@ -70,6 +75,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.concurrent.Executors
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
@@ -137,6 +143,8 @@ class SimulatorGlassesClient(
 
     private var cameraProvider: ProcessCameraProvider? = null
     private var imageCapture: ImageCapture? = null
+    private var imageAnalysis: ImageAnalysis? = null
+    private val cameraAnalysisExecutor = Executors.newSingleThreadExecutor()
 
     @Volatile private var activeMic: MicrophoneSession? = null
     @Volatile private var activeVideoSession: PushVideoStreamSession? = null
@@ -207,9 +215,11 @@ class SimulatorGlassesClient(
         videoRotationDegrees = null
         videoNativeFramesPerSecond = null
 
+        try { imageAnalysis?.clearAnalyzer() } catch (_: Exception) {}
         withContext(Dispatchers.Main) {
             cameraProvider?.unbindAll()
             imageCapture = null
+            imageAnalysis = null
         }
         _state.value = ConnectionState.Disconnected
     }
@@ -338,16 +348,68 @@ class SimulatorGlassesClient(
             )
             activeVideoFrameCache = frameCache
             activeVideoSession = session
-            activeVideoJob = videoScope.launch {
-                streamSimulatorFrames(
-                    session = session,
-                    frameCache = frameCache,
-                    options = options,
-                    framesPerSecond = fps,
-                    intervalMs = intervalMs,
-                )
+            val analysis = if (!useVideoSource) imageAnalysis else null
+            if (analysis != null) {
+                var sequence = 0L
+                var lastEmittedMs = 0L
+                analysis.setAnalyzer(cameraAnalysisExecutor) { imageProxy ->
+                    try {
+                        val now = System.currentTimeMillis()
+                        if (activeVideoSession !== session || now - lastEmittedMs < intervalMs) {
+                            return@setAnalyzer
+                        }
+                        val bmp = imageProxy.toBitmap()
+                        val rot = imageProxy.imageInfo.rotationDegrees
+                        val upright = if (rot != 0) {
+                            val m = Matrix().apply { postRotate(rot.toFloat()) }
+                            Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+                        } else {
+                            bmp
+                        }
+                        val baos = ByteArrayOutputStream()
+                        upright.compress(Bitmap.CompressFormat.JPEG, 75, baos)
+                        val bytes = baos.toByteArray()
+                        val w = upright.width
+                        val h = upright.height
+                        if (upright !== bmp) upright.recycle()
+                        bmp.recycle()
+
+                        lastEmittedMs = now
+                        val videoFrame = VideoFrame(
+                            bytes = bytes,
+                            format = VideoFormat(
+                                encoding = VideoFrameEncoding.JPEG,
+                                width = w,
+                                height = h,
+                                framesPerSecond = fps,
+                            ),
+                            sequence = sequence,
+                            timestampMs = now,
+                            rotationDegrees = 0,
+                        )
+                        if (session.emit(videoFrame)) {
+                            frameCache.update(videoFrame)
+                        }
+                        sequence += 1
+                    } catch (e: Exception) {
+                        emitWarn("Simulator analysis frame error: ${e.message ?: e::class.java.simpleName}")
+                    } finally {
+                        imageProxy.close()
+                    }
+                }
+                emitLog("Simulator: startVideoStream => ok (${fps}fps, ImageAnalysis RAM stream)")
+            } else {
+                activeVideoJob = videoScope.launch {
+                    streamSimulatorFrames(
+                        session = session,
+                        frameCache = frameCache,
+                        options = options,
+                        framesPerSecond = fps,
+                        intervalMs = intervalMs,
+                    )
+                }
+                emitLog("Simulator: startVideoStream => ok (${fps}fps, JPEG)")
             }
-            emitLog("Simulator: startVideoStream => ok (${fps}fps, JPEG)")
             Result.success(session)
         } catch (e: CancellationException) {
             clearActiveVideoStream(session = null, cancelJob = true)
@@ -829,6 +891,7 @@ class SimulatorGlassesClient(
 
     private fun clearActiveVideoStream(session: PushVideoStreamSession?, cancelJob: Boolean) {
         if (session != null && activeVideoSession !== session) return
+        try { imageAnalysis?.clearAnalyzer() } catch (_: Exception) {}
         if (cancelJob) {
             activeVideoJob?.cancel()
         }
@@ -857,14 +920,41 @@ class SimulatorGlassesClient(
                 .setJpegQuality(jpegQuality.coerceIn(1, 100))
                 .build()
 
-            // Prefer back camera; fall back to front camera (some emulator configs only expose one).
+            val resSelector = ResolutionSelector.Builder()
+                .setResolutionStrategy(
+                    ResolutionStrategy(
+                        Size(640, 480),
+                        ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
+                    )
+                )
+                .build()
+            val ia = ImageAnalysis.Builder()
+                .setResolutionSelector(resSelector)
+                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                .build()
+
+            // Prefer back camera with both ImageCapture + ImageAnalysis; fall back to front or ImageCapture-only.
+            var boundAnalysis: ImageAnalysis? = null
             try {
-                provider.bindToLifecycle(activity, CameraSelector.DEFAULT_BACK_CAMERA, ic)
+                provider.bindToLifecycle(activity, CameraSelector.DEFAULT_BACK_CAMERA, ic, ia)
+                boundAnalysis = ia
             } catch (_: Throwable) {
-                provider.bindToLifecycle(activity, CameraSelector.DEFAULT_FRONT_CAMERA, ic)
+                try {
+                    provider.unbindAll()
+                    provider.bindToLifecycle(activity, CameraSelector.DEFAULT_FRONT_CAMERA, ic, ia)
+                    boundAnalysis = ia
+                } catch (_: Throwable) {
+                    provider.unbindAll()
+                    try {
+                        provider.bindToLifecycle(activity, CameraSelector.DEFAULT_BACK_CAMERA, ic)
+                    } catch (_: Throwable) {
+                        provider.bindToLifecycle(activity, CameraSelector.DEFAULT_FRONT_CAMERA, ic)
+                    }
+                }
             }
 
             imageCapture = ic
+            imageAnalysis = boundAnalysis
         }
     }
 

@@ -98,6 +98,14 @@ class SettingsManager(private val context: Context) {
         sharedPreferences.edit().putString("blind_helper_detection_model", detectionModel).apply()
     }
 
+    fun getPerfMode(): String {
+        return sharedPreferences.getString(PERF_MODE, DEFAULT_PERF_MODE) ?: DEFAULT_PERF_MODE
+    }
+
+    fun setPerfMode(perfMode: String) {
+        sharedPreferences.edit().putString(PERF_MODE, perfMode).apply()
+    }
+
     // ---------------------------------------------------------------------
     // Device / misc settings (app-local)
     // ---------------------------------------------------------------------
@@ -137,6 +145,7 @@ class SettingsManager(private val context: Context) {
         const val LANGUAGE = "blind_helper_language"
         const val OCR_MODEL = "blind_helper_ocr_model"
         const val DETECTION_MODEL = "blind_helper_detection_model"
+        const val PERF_MODE = "blind_helper_perf_mode"
 
         /** Default values - these match [com.example.xgglassapp.logic.BlindHelperEntry.userSettings]. */
         const val DEFAULT_AI_BASE_URL = "https://hkust.azure-api.net/hkust-genai/v1/"
@@ -145,6 +154,7 @@ class SettingsManager(private val context: Context) {
         const val DEFAULT_LANGUAGE = "en"
         const val DEFAULT_OCR_MODEL = "hybrid"
         const val DEFAULT_DETECTION_MODEL = "hybrid"
+        const val DEFAULT_PERF_MODE = "balanced"
     }
 
     // ---------------------------------------------------------------------
@@ -164,6 +174,7 @@ class SettingsManager(private val context: Context) {
         settings[LANGUAGE] = getLanguage()
         settings[OCR_MODEL] = getOcrModel()
         settings[DETECTION_MODEL] = getDetectionModel()
+        settings[PERF_MODE] = getPerfMode()
 
         settings["selected_device"] = getSelectedDevice()
         settings["ray_neo_ip"] = getRayNeoIp()
@@ -184,6 +195,7 @@ class SettingsManager(private val context: Context) {
                 LANGUAGE -> editor.putString(LANGUAGE, value)
                 OCR_MODEL -> editor.putString(OCR_MODEL, value)
                 DETECTION_MODEL -> editor.putString(DETECTION_MODEL, value)
+                PERF_MODE -> editor.putString(PERF_MODE, value)
                 "selected_device" -> editor.putString("selected_device", value)
                 "ray_neo_ip" -> editor.putString("ray_neo_ip", value)
                 "rokid_secret" -> editor.putString("rokid_secret", value)

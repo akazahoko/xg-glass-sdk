@@ -35,10 +35,19 @@ object AndroidDetectionEngine {
     ): Result<DetectionResult> {
         return when (options.model) {
             DetectionModel.YOLO -> runYoloOrFallback(jpegBytes, options)
+            DetectionModel.FAST_LITE -> runLiteOrFallback(jpegBytes, options)
             DetectionModel.MLKIT -> AndroidObjectDetector.detect(jpegBytes, options.copy(model = DetectionModel.MLKIT))
             DetectionModel.VISION_AI -> runVisionAi(jpegBytes, options, mlKitDraft = null)
             DetectionModel.HYBRID -> runHybrid(jpegBytes, options)
         }
+    }
+
+    private suspend fun runLiteOrFallback(data: ByteArray, options: DetectionOptions): Result<DetectionResult> {
+        if (AndroidLiteObjectDetector.isModelAvailable()) {
+            val lite = AndroidLiteObjectDetector.detect(data, options)
+            if (lite.isSuccess) return lite
+        }
+        return runYoloOrFallback(data, options)
     }
 
     private suspend fun runYoloOrFallback(data: ByteArray, options: DetectionOptions): Result<DetectionResult> {

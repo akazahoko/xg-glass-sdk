@@ -32,6 +32,7 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var spLanguage: Spinner
     private lateinit var spOcrModel: Spinner
     private lateinit var spDetectionModel: Spinner
+    private lateinit var spPerfMode: Spinner
     private lateinit var tvBackend: TextView
     private lateinit var tvBackendHint: TextView
     private lateinit var btnSaveSettings: Button
@@ -89,6 +90,7 @@ class SettingsActivity : AppCompatActivity() {
             spLanguage = findViewById(R.id.spLanguage)
             spOcrModel = findViewById(R.id.spOcrModel)
             spDetectionModel = findViewById(R.id.spDetectionModel)
+            spPerfMode = findViewById(R.id.spPerfMode)
             tvBackend = findViewById(R.id.tvBackend)
             tvBackendHint = findViewById(R.id.tvBackendHint)
             btnSaveSettings = findViewById(R.id.btnSaveSettings)
@@ -192,6 +194,13 @@ class SettingsActivity : AppCompatActivity() {
                 override fun onNothingSelected(parent: AdapterView<*>?) = Unit
             }
 
+            // Load performance profile settings (Galaxy S26 / flagship vs budget A14)
+            setupSpinner(spPerfMode, settingsManager.getPerfMode(), listOf(
+                "balanced (YOLOv8n + Depth — S26 / flagship)" to "balanced",
+                "fast (Lite INT8, no Depth — A14 / fastest)" to "fast",
+                "fast_depth (Lite INT8 + Depth — mid-range)" to "fast_depth",
+            ))
+
             // Render the backend indicator from the effective detection model.
             // Read-only reflection of the shared [com.example.xgglassapp.Indicator] helpers
             // used by the main page, so both pages always agree.
@@ -249,9 +258,10 @@ class SettingsActivity : AppCompatActivity() {
             // Save OCR model settings (persist the raw token the logic reads)
             settingsManager.setOcrModel(ocrModelRaw(spOcrModel.selectedItem?.toString() ?: settingsManager.getOcrModel()))
 
-            // Save detection model settings (persist the raw token the logic reads)
+            // Save detection model & performance profile settings
             val savedDetection = detectionModelRaw(spDetectionModel.selectedItem?.toString() ?: settingsManager.getDetectionModel())
             settingsManager.setDetectionModel(savedDetection)
+            settingsManager.setPerfMode(perfModeRaw(spPerfMode.selectedItem?.toString() ?: settingsManager.getPerfMode()))
             runCatching {
                 renderDetectionBackend(tvBackend, tvBackendHint, savedDetection)
             }
@@ -312,6 +322,12 @@ class SettingsActivity : AppCompatActivity() {
         "mlkit (On-device ML Kit offline)", "mlkit (Obstacle / Object Detection)", "mlkit" -> "mlkit"
         "ai (Vision AI online)", "ai" -> "ai"
         else -> selected
+    }
+
+    private fun perfModeRaw(selected: String): String = when {
+        selected.startsWith("fast_depth") -> "fast_depth"
+        selected.startsWith("fast") -> "fast"
+        else -> "balanced"
     }
 
     override fun onResume() {

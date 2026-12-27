@@ -71,6 +71,8 @@ class MainActivity : AppCompatActivity() {
     private var stateJob: Job? = null
     private var eventsJob: Job? = null
     private var settingsManager: SettingsManager? = null
+    @Volatile
+    private var lastPreviewAtMs: Long = 0L
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -480,11 +482,26 @@ class MainActivity : AppCompatActivity() {
             }
         },
         onCapturedImage = { image ->
-            scope.launch {
-                val bitmap = withContext(Dispatchers.IO) {
-                    BitmapFactory.decodeByteArray(image.jpegBytes, 0, image.jpegBytes.size)
+            val now = System.currentTimeMillis()
+            if (now - lastPreviewAtMs >= 66L) {
+                lastPreviewAtMs = now
+                scope.launch {
+                    val bitmap = withContext(Dispatchers.IO) {
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeByteArray(image.jpegBytes, 0, image.jpegBytes.size, bounds)
+                        var sample = 1
+                        while (bounds.outWidth / (sample * 2) >= 720 && bounds.outHeight / (sample * 2) >= 720) {
+                            sample *= 2
+                        }
+                        BitmapFactory.decodeByteArray(
+                            image.jpegBytes,
+                            0,
+                            image.jpegBytes.size,
+                            BitmapFactory.Options().apply { inSampleSize = sample },
+                        )
+                    }
+                    if (bitmap != null) showPreview(bitmap)
                 }
-                if (bitmap != null) showPreview(bitmap)
             }
         },
         settings = settingsManager?.getAllSettings() ?: emptyMap(),
