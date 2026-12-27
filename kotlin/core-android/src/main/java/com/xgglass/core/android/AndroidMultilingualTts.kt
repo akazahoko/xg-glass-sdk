@@ -9,6 +9,7 @@ import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -24,6 +25,8 @@ object AndroidMultilingualTts {
     private var appContext: Context? = null
     @Volatile
     private var tts: TextToSpeech? = null
+    @Volatile
+    private var activeDone: CompletableDeferred<Result<Unit>>? = null
     private val mutex = Mutex()
 
     fun init(context: Context) {
@@ -31,8 +34,11 @@ object AndroidMultilingualTts {
     }
 
     suspend fun stop() {
+        activeDone?.let {
+            if (!it.isCompleted) it.complete(Result.success(Unit))
+        }
         withContext(Dispatchers.Main) {
-            tts?.stop()
+            runCatching { tts?.stop() }
         }
     }
 
@@ -67,7 +73,11 @@ object AndroidMultilingualTts {
             (language.equals("zh", true) && country.equals("HK", true))
     }
 
-    private fun selectVoice(engine: TextToSpeech, languageTag: String?): Pair<Boolean, String> {
+    private fun selectVoice(
+        engine: TextToSpeech,
+        languageTag: String?,
+        allowZhFallback: Boolean = false,
+    ): Pair<Boolean, String> {
         val cantonese = languageTag?.lowercase()?.let {
             it.startsWith("yue") || it.startsWith("zh-hk") || it.startsWith("zh-hant")
         } == true
@@ -99,6 +109,13 @@ object AndroidMultilingualTts {
                 return true to locale.toLanguageTag()
             }
         }
+        if (allowZhFallback) {
+            for (locale in listOf(Locale.TRADITIONAL_CHINESE, Locale.CHINESE)) {
+                if (engine.setLanguage(locale) >= TextToSpeech.LANG_AVAILABLE) {
+                    return true to "fallback-zh"
+                }
+            }
+        }
         return false to "missing"
     }
 
@@ -125,9 +142,13 @@ object AndroidMultilingualTts {
             try {
                 val utteranceId = "tts-${UUID.randomUUID()}"
                 val done = CompletableDeferred<Result<Unit>>()
+                activeDone = done
                 engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(id: String?) {}
                     override fun onDone(id: String?) {
+                        if (id == utteranceId && !done.isCompleted) done.complete(Result.success(Unit))
+                    }
+                    override fun onStop(id: String?, interrupted: Boolean) {
                         if (id == utteranceId && !done.isCompleted) done.complete(Result.success(Unit))
                     }
                     @Deprecated("Deprecated in API 21")
@@ -146,8 +167,12 @@ object AndroidMultilingualTts {
                     val status = engine.synthesizeToFile(text, null, outFile, utteranceId)
                     if (status != TextToSpeech.SUCCESS) throw IllegalStateException("TTS synthesis returned $status")
                 }
-                val result = withTimeoutOrNull(15_000L) { done.await() }
-                    ?: Result.failure(IllegalStateException("TTS synthesis timed out"))
+                val result = try {
+                    withTimeoutOrNull(15_000L) { done.await() }
+                        ?: Result.failure(IllegalStateException("TTS synthesis timed out"))
+                } finally {
+                    if (activeDone === done) activeDone = null
+                }
                 result.getOrThrow()
                 val bytes = withContext(Dispatchers.IO) {
                     if (outFile.exists()) outFile.readBytes() else ByteArray(0)
@@ -171,19 +196,27 @@ object AndroidMultilingualTts {
 
     suspend fun speakDirectly(text: String, languageTag: String? = null): Result<String> =
         mutex.withLock {
+            var startedEngine: TextToSpeech? = null
+            var activeUtteranceDone: CompletableDeferred<Result<Unit>>? = null
             try {
                 val engine = ensureEngine()
+                startedEngine = engine
                 val (available, description) = withContext(Dispatchers.Main) {
-                    selectVoice(engine, languageTag)
+                    selectVoice(engine, languageTag, allowZhFallback = true)
                 }
                 if (!available) {
                     return@withLock Result.failure(IllegalStateException("Requested TTS language is unavailable"))
                 }
                 val utteranceId = "direct-${UUID.randomUUID()}"
                 val done = CompletableDeferred<Result<Unit>>()
+                activeUtteranceDone = done
+                activeDone = done
                 engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(id: String?) {}
                     override fun onDone(id: String?) {
+                        if (id == utteranceId && !done.isCompleted) done.complete(Result.success(Unit))
+                    }
+                    override fun onStop(id: String?, interrupted: Boolean) {
                         if (id == utteranceId && !done.isCompleted) done.complete(Result.success(Unit))
                     }
                     @Deprecated("Deprecated in API 21")
@@ -205,9 +238,18 @@ object AndroidMultilingualTts {
                     onFailure = { Result.failure(it) },
                 )
             } catch (ce: CancellationException) {
+                startedEngine?.let { eng ->
+                    withContext(NonCancellable + Dispatchers.Main) {
+                        runCatching { eng.stop() }
+                    }
+                }
                 throw ce
             } catch (e: Exception) {
                 Result.failure(e)
+            } finally {
+                if (activeUtteranceDone != null && activeDone === activeUtteranceDone) {
+                    activeDone = null
+                }
             }
         }
 }

@@ -30,13 +30,13 @@ fun detectionBackend(raw: String): BadgeSpec = when (raw.trim().lowercase()) {
     )
     "hybrid" -> BadgeSpec(
         label = "Hybrid (YOLO + Depth + AI)",
-        hint = "On-device YOLOv8n + MiDaS Depth + Cloud Vision AI.",
+        hint = "On-device YOLO + MiDaS Depth + Cloud Vision AI.",
         color = "#FFF8E1",
         textColor = "#E65100",
     )
     "yolo", "yolov8", "yolov8n", "tflite" -> BadgeSpec(
         label = "On-device YOLO + Depth",
-        hint = "Offline YOLOv8n (80 classes) + MiDaS Depth (walls/doors).",
+        hint = "Offline on-device YOLO + MiDaS Depth (walls/doors). Tier set in Performance Mode.",
         color = "#E8F5E9",
         textColor = "#1B5E20",
     )

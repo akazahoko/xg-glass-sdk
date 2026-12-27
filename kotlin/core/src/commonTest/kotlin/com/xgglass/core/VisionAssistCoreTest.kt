@@ -280,4 +280,70 @@ class VisionAssistCoreTest {
         assertEquals(0.20f, items[1].box.left, 0.001f)
         assertEquals(0.80f, items[1].box.right, 0.001f)
     }
+
+    @Test
+    fun `spatial math marks medium distance center object as urgent near`() {
+        // area = 0.275 * 0.40 = 0.11 (> 0.10), height = 0.40 (> 0.35)
+        val medium = DetectedItem(
+            label = "chair",
+            confidence = 0.8f,
+            box = BoundingBoxNorm(0.3625f, 0.30f, 0.6375f, 0.70f),
+        )
+        val alert = assertNotNull(SpatialMath.toSpatialAlert(medium))
+        assertEquals(HorizontalZone.CENTER, alert.zone)
+        assertEquals(DistanceLevel.NEAR, alert.distanceLevel)
+        assertTrue(alert.isUrgent)
+    }
+
+    @Test
+    fun `yolo decoder parses 601-class oiv7 labels`() {
+        val labels = MutableList(601) { "class_$it" }
+        labels[152] = "Door"
+        labels[502] = "Stairs"
+        val dim1 = 4 + labels.size // 605
+        val dim2 = 2
+        val out = FloatArray(dim1 * dim2)
+
+        // Box 0: Door
+        out[0 * dim2 + 0] = 320f; out[1 * dim2 + 0] = 320f; out[2 * dim2 + 0] = 220f; out[3 * dim2 + 0] = 400f
+        out[(4 + 152) * dim2 + 0] = 0.86f
+        // Box 1: Stairs
+        out[0 * dim2 + 1] = 150f; out[1 * dim2 + 1] = 400f; out[2 * dim2 + 1] = 180f; out[3 * dim2 + 1] = 260f
+        out[(4 + 502) * dim2 + 1] = 0.71f
+
+        val items = YoloPostProcessor.decodeYolov8(
+            output = out,
+            dim1 = dim1,
+            dim2 = dim2,
+            inputWidth = 640,
+            inputHeight = 640,
+            origWidth = 640,
+            origHeight = 640,
+            padX = 0f,
+            padY = 0f,
+            scale = 1.0f,
+            labels = labels,
+        )
+        assertEquals(2, items.size)
+        assertEquals("Door", items[0].label)
+        assertEquals("Stairs", items[1].label)
+    }
+
+    @Test
+    fun `oiv7 obstacle filter drops noise, normalizes synonyms, and deduplicates overlap`() {
+        val raw = listOf(
+            DetectedItem("Clothing", 0.95f, BoundingBoxNorm(0.1f, 0.1f, 0.9f, 0.9f)),
+            DetectedItem("Human face", 0.92f, BoundingBoxNorm(0.4f, 0.1f, 0.6f, 0.3f)),
+            DetectedItem("Man", 0.88f, BoundingBoxNorm(0.30f, 0.15f, 0.70f, 0.90f)),
+            DetectedItem("Person", 0.75f, BoundingBoxNorm(0.31f, 0.16f, 0.69f, 0.89f)),
+            DetectedItem("Waste container", 0.80f, BoundingBoxNorm(0.05f, 0.40f, 0.28f, 0.85f)),
+            DetectedItem("Door", 0.65f, BoundingBoxNorm(0.72f, 0.10f, 0.98f, 0.90f)),
+        )
+        val filtered = Oiv7ObstacleFilter.filterAndNormalize(raw)
+        assertEquals(3, filtered.size)
+        assertEquals("person", filtered[0].label)
+        assertEquals(0.88f, filtered[0].confidence, 0.001f)
+        assertEquals("trash can", filtered[1].label)
+        assertEquals("door", filtered[2].label)
+    }
 }

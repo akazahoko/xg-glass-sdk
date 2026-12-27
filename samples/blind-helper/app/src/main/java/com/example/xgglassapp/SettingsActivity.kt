@@ -194,11 +194,16 @@ class SettingsActivity : AppCompatActivity() {
                 override fun onNothingSelected(parent: AdapterView<*>?) = Unit
             }
 
-            // Load performance profile settings (balances accuracy vs speed)
-            setupSpinner(spPerfMode, settingsManager.getPerfMode(), listOf(
+            // Load performance profile settings (all tiers include async Depth)
+            val savedPerfMode = when (settingsManager.getPerfMode().trim().lowercase()) {
+                "fast", "fast_depth" -> "fast_depth"
+                "high_accuracy" -> "high_accuracy"
+                else -> "balanced"
+            }
+            setupSpinner(spPerfMode, savedPerfMode, listOf(
+                "Fast (Lite INT8 + Depth)" to "fast_depth",
                 "Balanced (YOLOv8n + Depth)" to "balanced",
-                "Fast (Lite INT8, no Depth)" to "fast",
-                "Fast + Depth (Lite INT8 + Depth)" to "fast_depth",
+                "High Accuracy (YOLOv8s 601-Class + Depth)" to "high_accuracy",
             ))
 
             // Render the backend indicator from the effective detection model.
@@ -325,8 +330,8 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun perfModeRaw(selected: String): String = when {
-        selected.contains("Fast + Depth", ignoreCase = true) || selected.equals("fast_depth", ignoreCase = true) -> "fast_depth"
-        selected.startsWith("Fast", ignoreCase = true) -> "fast"
+        selected.contains("High Accuracy", ignoreCase = true) || selected.equals("high_accuracy", ignoreCase = true) -> "high_accuracy"
+        selected.startsWith("Fast", ignoreCase = true) || selected.equals("fast_depth", ignoreCase = true) || selected.equals("fast", ignoreCase = true) -> "fast_depth"
         else -> "balanced"
     }
 

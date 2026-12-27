@@ -13,6 +13,7 @@ import android.os.Build
 import com.xgglass.core.DetectionModel
 import com.xgglass.core.DetectionOptions
 import com.xgglass.core.DetectionResult
+import com.xgglass.core.Oiv7ObstacleFilter
 import com.xgglass.core.YoloPostProcessor
 import java.io.ByteArrayInputStream
 import java.io.FileInputStream
@@ -36,12 +37,18 @@ import org.tensorflow.lite.Interpreter
  */
 object AndroidYoloDetector {
     const val DEFAULT_MODEL_ASSET = "models/yolov8n_float16.tflite"
+    const val OIV7_MODEL_ASSET = "models/yolov8s_oiv7_float32.tflite"
+    const val OIV7_LABELS_ASSET = "models/oiv7_labels.txt"
 
     @Volatile
     private var appContext: Context? = null
 
     @Volatile
     private var interpreter: Interpreter? = null
+    @Volatile
+    private var loadedAssetPath: String? = null
+    @Volatile
+    private var cachedOiv7Labels: List<String>? = null
     private val inferenceMutex = Mutex()
     private val availabilityCache = mutableMapOf<String, Boolean>()
 
@@ -56,7 +63,12 @@ object AndroidYoloDetector {
         appContext = context.applicationContext
     }
 
-    fun isModelAvailable(assetPath: String = DEFAULT_MODEL_ASSET): Boolean {
+    fun isModelAvailable(assetPath: String = DEFAULT_MODEL_ASSET): Boolean = isAssetAvailable(assetPath)
+
+    fun isOiv7Available(): Boolean =
+        isAssetAvailable(OIV7_MODEL_ASSET) && isAssetAvailable(OIV7_LABELS_ASSET)
+
+    private fun isAssetAvailable(assetPath: String): Boolean {
         val ctx = appContext ?: return false
         synchronized(availabilityCache) {
             availabilityCache[assetPath]?.let { return it }
@@ -68,15 +80,43 @@ object AndroidYoloDetector {
         }
     }
 
-    private fun getOrCreateInterpreter(assetPath: String = DEFAULT_MODEL_ASSET): Interpreter {
-        interpreter?.let { return it }
+    private fun loadLabels(ctx: Context, assetPath: String): List<String> {
+        cachedOiv7Labels?.let { return it }
+        return synchronized(this) {
+            cachedOiv7Labels?.let { return@synchronized it }
+            val loaded = ctx.assets.open(assetPath).bufferedReader(Charsets.UTF_8).useLines { lines ->
+                lines.map { it.trim() }.filter { it.isNotEmpty() }.toList()
+            }
+            cachedOiv7Labels = loaded
+            loaded
+        }
+    }
+
+    private fun getOrCreateInterpreter(
+        assetPath: String = DEFAULT_MODEL_ASSET,
+        numThreads: Int = 4,
+    ): Interpreter {
+        val existing = interpreter
+        if (existing != null && loadedAssetPath == assetPath) return existing
+        if (existing != null) {
+            runCatching { existing.close() }
+            interpreter = null
+            loadedAssetPath = null
+            inputBuffer = null
+            pixelBuffer = null
+            outputArray = null
+            flatOutput = null
+        }
         val ctx = appContext ?: throw IllegalStateException("AndroidYoloDetector not initialized")
         val modelBuffer = loadModelBuffer(ctx, assetPath)
         val options = Interpreter.Options().apply {
-            setNumThreads(4)
+            setNumThreads(numThreads)
             setUseXNNPACK(true)
         }
-        return Interpreter(modelBuffer, options).also { interpreter = it }
+        return Interpreter(modelBuffer, options).also {
+            interpreter = it
+            loadedAssetPath = assetPath
+        }
     }
 
     private fun loadModelBuffer(ctx: Context, assetPath: String): ByteBuffer {
@@ -100,6 +140,45 @@ object AndroidYoloDetector {
         jpegBytes: ByteArray,
         options: DetectionOptions = DetectionOptions(),
         assetPath: String = DEFAULT_MODEL_ASSET,
+    ): Result<DetectionResult> = detectWithAsset(
+        jpegBytes = jpegBytes,
+        options = options,
+        assetPath = assetPath,
+        labels = YoloPostProcessor.COCO_LABELS,
+        numThreads = 4,
+        usedModel = DetectionModel.YOLO,
+        applyOiv7Filter = false,
+    )
+
+    suspend fun detectOiv7(
+        jpegBytes: ByteArray,
+        options: DetectionOptions = DetectionOptions(),
+    ): Result<DetectionResult> {
+        val ctx = appContext ?: return Result.failure(IllegalStateException("AndroidYoloDetector not initialized"))
+        if (!isOiv7Available()) {
+            return Result.failure(IllegalStateException("OIV7 model or labels asset not found"))
+        }
+        val labels = runCatching { loadLabels(ctx, OIV7_LABELS_ASSET) }
+            .getOrElse { return Result.failure(it) }
+        return detectWithAsset(
+            jpegBytes = jpegBytes,
+            options = options.copy(confidenceThreshold = minOf(options.confidenceThreshold, 0.25f)),
+            assetPath = OIV7_MODEL_ASSET,
+            labels = labels,
+            numThreads = 6,
+            usedModel = DetectionModel.YOLO_OIV7,
+            applyOiv7Filter = true,
+        )
+    }
+
+    private suspend fun detectWithAsset(
+        jpegBytes: ByteArray,
+        options: DetectionOptions,
+        assetPath: String,
+        labels: List<String>,
+        numThreads: Int,
+        usedModel: DetectionModel,
+        applyOiv7Filter: Boolean,
     ): Result<DetectionResult> = withContext(Dispatchers.Default) {
         if (jpegBytes.isEmpty()) {
             return@withContext Result.failure(IllegalArgumentException("Empty frame bytes"))
@@ -124,7 +203,7 @@ object AndroidYoloDetector {
             }
 
             val items = inferenceMutex.withLock {
-                val interp = getOrCreateInterpreter(assetPath)
+                val interp = getOrCreateInterpreter(assetPath, numThreads = numThreads)
                 val inShape = interp.getInputTensor(0).shape() // [1, inputH, inputW, 3]
                 val inputH = inShape.getOrElse(1) { 640 }
                 val inputW = inShape.getOrElse(2) { 640 }
@@ -160,7 +239,7 @@ object AndroidYoloDetector {
                 inBuf.rewind()
 
                 val outShape = interp.getOutputTensor(0).shape() // [1, dim1, dim2]
-                val dim1 = outShape.getOrElse(1) { 84 }
+                val dim1 = outShape.getOrElse(1) { 4 + labels.size }
                 val dim2 = outShape.getOrElse(2) { 8400 }
                 val out = outputArray?.takeIf { it[0].size == dim1 && it[0][0].size == dim2 }
                     ?: Array(1) { Array(dim1) { FloatArray(dim2) } }.also { outputArray = it }
@@ -177,7 +256,7 @@ object AndroidYoloDetector {
                     offset += dim2
                 }
 
-                YoloPostProcessor.decodeYolov8(
+                val decodedItems = YoloPostProcessor.decodeYolov8(
                     output = flat,
                     dim1 = dim1,
                     dim2 = dim2,
@@ -191,15 +270,21 @@ object AndroidYoloDetector {
                     confidenceThreshold = options.confidenceThreshold,
                     minAreaRatio = options.minAreaRatio,
                     minHeightRatio = options.minHeightRatio,
-                    maxResults = options.maxResults,
+                    maxResults = if (applyOiv7Filter) options.maxResults * 2 else options.maxResults,
+                    labels = labels,
                 )
+                if (applyOiv7Filter) {
+                    Oiv7ObstacleFilter.filterAndNormalize(decodedItems).take(options.maxResults)
+                } else {
+                    decodedItems
+                }
             }
 
             val latencyMs = System.currentTimeMillis() - startMs
             Result.success(
                 DetectionResult(
                     items = items,
-                    usedModel = DetectionModel.YOLO,
+                    usedModel = usedModel,
                     latencyMs = latencyMs,
                 )
             )
@@ -246,6 +331,8 @@ object AndroidYoloDetector {
         synchronized(this) {
             runCatching { interpreter?.close() }
             interpreter = null
+            loadedAssetPath = null
+            cachedOiv7Labels = null
             inputBuffer = null
             pixelBuffer = null
             outputArray = null

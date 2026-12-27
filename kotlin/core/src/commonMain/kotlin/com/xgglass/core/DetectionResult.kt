@@ -12,6 +12,9 @@ enum class DetectionModel {
     /** Offline YOLOv8n TFLite object detector (80 COCO classes). */
     YOLO,
 
+    /** Offline YOLOv8 Open Images V7 detector (601 classes: doors, stairs, desks, shelves, etc.). */
+    YOLO_OIV7,
+
     /** Offline EfficientDet-Lite0 INT8 TFLite object detector (fast 320px, budget phones). */
     FAST_LITE,
 

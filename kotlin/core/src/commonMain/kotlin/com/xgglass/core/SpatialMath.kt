@@ -31,7 +31,7 @@ object SpatialMath {
         val height = (item.box.bottom - item.box.top).coerceAtLeast(0f)
         val distanceLevel = if (area >= 0.25f * factor || height >= 0.55f * factor) {
             DistanceLevel.CLOSE
-        } else if (area >= 0.14f * factor || height >= 0.40f * factor) {
+        } else if (area >= 0.10f * factor || height >= 0.35f * factor) {
             DistanceLevel.NEAR
         } else DistanceLevel.FAR
         val overlapsCenter = item.box.left < 0.65f && item.box.right > 0.35f

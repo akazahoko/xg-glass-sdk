@@ -43,9 +43,11 @@ object YoloPostProcessor {
         minAreaRatio: Float = 0.04f,
         minHeightRatio: Float = 0.16f,
         maxResults: Int = 10,
+        labels: List<String> = COCO_LABELS,
     ): List<DetectedItem> {
-        val numAttrs = 4 + COCO_LABELS.size // 84
-        if (dim1 <= 0 || dim2 <= 0 || scale <= 0f || origWidth <= 0 || origHeight <= 0) {
+        val numClasses = labels.size
+        val numAttrs = 4 + numClasses // 84 for COCO, 605 for OIV7
+        if (numClasses == 0 || dim1 <= 0 || dim2 <= 0 || scale <= 0f || origWidth <= 0 || origHeight <= 0) {
             return emptyList()
         }
         if (output.size < dim1 * dim2) return emptyList()
@@ -85,7 +87,7 @@ object YoloPostProcessor {
         for (i in 0 until numBoxes) {
             var bestClass = -1
             var bestScore = confidenceThreshold
-            for (c in 0 until COCO_LABELS.size) {
+            for (c in 0 until numClasses) {
                 val score = valueAt(4 + c, i)
                 if (score > bestScore) {
                     bestScore = score
@@ -121,7 +123,7 @@ object YoloPostProcessor {
             candidates.add(
                 Candidate(
                     classId = bestClass,
-                    label = COCO_LABELS[bestClass],
+                    label = labels[bestClass],
                     confidence = bestScore,
                     box = BoundingBoxNorm(left = x1, top = y1, right = x2, bottom = y2),
                 )
@@ -158,7 +160,7 @@ object YoloPostProcessor {
         return selected
     }
 
-    private fun iou(a: BoundingBoxNorm, b: BoundingBoxNorm): Float {
+    internal fun iou(a: BoundingBoxNorm, b: BoundingBoxNorm): Float {
         val interLeft = maxOf(a.left, b.left)
         val interTop = maxOf(a.top, b.top)
         val interRight = minOf(a.right, b.right)
