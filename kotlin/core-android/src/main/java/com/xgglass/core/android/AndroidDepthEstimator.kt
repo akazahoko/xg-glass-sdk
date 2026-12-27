@@ -3,7 +3,10 @@ package com.xgglass.core.android
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.RectF
 import android.media.ExifInterface
 import android.os.Build
 import com.xgglass.core.DepthAnalyzer
@@ -46,6 +49,9 @@ object AndroidDepthEstimator {
     private var outputBuffer: ByteBuffer? = null
     private var pixelBuffer: IntArray? = null
     private var depthArray: FloatArray? = null
+    private var scaledBitmap: Bitmap? = null
+    private var scaledCanvas: Canvas? = null
+    private val scaledPaint = Paint(Paint.FILTER_BITMAP_FLAG)
 
     fun init(context: Context) {
         appContext = context.applicationContext
@@ -104,7 +110,6 @@ object AndroidDepthEstimator {
         val startMs = System.currentTimeMillis()
         var decoded: Bitmap? = null
         var upright: Bitmap? = null
-        var scaled: Bitmap? = null
         try {
             decoded = decodeSampledBitmap(jpegBytes, maxDim = 256)
                 ?: return@withContext Result.failure(IllegalStateException("Failed to decode frame JPEG"))
@@ -125,8 +130,16 @@ object AndroidDepthEstimator {
                 val inputH = if (isNchw) inShape[2] else inShape.getOrElse(1) { 256 }
                 val inputW = if (isNchw) inShape[3] else inShape.getOrElse(2) { 256 }
 
-                val resized = Bitmap.createScaledBitmap(upright, inputW, inputH, true)
-                scaled = resized
+                val resized = scaledBitmap?.takeIf { it.width == inputW && it.height == inputH && !it.isRecycled }
+                    ?: run {
+                        runCatching { scaledBitmap?.recycle() }
+                        Bitmap.createBitmap(inputW, inputH, Bitmap.Config.ARGB_8888).also {
+                            scaledBitmap = it
+                            scaledCanvas = Canvas(it)
+                        }
+                    }
+                val canvas = scaledCanvas ?: Canvas(resized).also { scaledCanvas = it }
+                canvas.drawBitmap(upright, null, RectF(0f, 0f, inputW.toFloat(), inputH.toFloat()), scaledPaint)
 
                 val neededPixels = inputW * inputH
                 val pixels = pixelBuffer?.takeIf { it.size == neededPixels }
@@ -192,7 +205,6 @@ object AndroidDepthEstimator {
         } catch (e: Exception) {
             Result.failure(e)
         } finally {
-            scaled?.recycle()
             if (upright != null && upright !== decoded) upright.recycle()
             decoded?.recycle()
         }
@@ -213,8 +225,32 @@ object AndroidDepthEstimator {
         )
     }
 
+    private fun hasExifApp1(jpegBytes: ByteArray): Boolean {
+        if (jpegBytes.size < 4 || (jpegBytes[0].toInt() and 0xFF) != 0xFF || (jpegBytes[1].toInt() and 0xFF) != 0xD8) {
+            return false
+        }
+        val limit = minOf(jpegBytes.size - 1, 128)
+        var i = 2
+        while (i < limit) {
+            if ((jpegBytes[i].toInt() and 0xFF) != 0xFF) break
+            val marker = jpegBytes[i + 1].toInt() and 0xFF
+            if (marker == 0xFF) {
+                i += 1
+                continue
+            }
+            if (marker == 0xE1) return true
+            if (marker == 0xDA || marker == 0xD9) return false
+            if (i + 3 >= jpegBytes.size) return false
+            val segLen = ((jpegBytes[i + 2].toInt() and 0xFF) shl 8) or (jpegBytes[i + 3].toInt() and 0xFF)
+            if (segLen < 2) return false
+            i += 2 + segLen
+        }
+        return false
+    }
+
     private fun readExifRotationDegrees(jpegBytes: ByteArray): Int {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return 0
+        if (!hasExifApp1(jpegBytes)) return 0
         return runCatching {
             val exif = ExifInterface(ByteArrayInputStream(jpegBytes))
             when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
@@ -234,6 +270,9 @@ object AndroidDepthEstimator {
             outputBuffer = null
             pixelBuffer = null
             depthArray = null
+            runCatching { scaledBitmap?.recycle() }
+            scaledBitmap = null
+            scaledCanvas = null
         }
     }
 }

@@ -328,13 +328,14 @@ class SimulatorGlassesClient(
                 ensureCameraUseCase(jpegQuality = 90)
             }
 
+            val effectiveNativeFps = if (useVideoSource) videoNativeFramesPerSecond else 30
             val fps = SimulatorVideoStreamPolicy.framesPerSecond(
                 options.frameRateTier,
-                nativeFramesPerSecond = videoNativeFramesPerSecond,
+                nativeFramesPerSecond = effectiveNativeFps,
             )
             val intervalMs = SimulatorVideoStreamPolicy.frameIntervalMs(
                 options.frameRateTier,
-                nativeFramesPerSecond = videoNativeFramesPerSecond,
+                nativeFramesPerSecond = effectiveNativeFps,
             )
             lateinit var session: PushVideoStreamSession
             val frameCache = SimulatorVideoFrameCaptureCache()
@@ -353,6 +354,7 @@ class SimulatorGlassesClient(
             if (analysis != null) {
                 var sequence = 0L
                 var lastEmittedMs = 0L
+                val reusableBaos = ByteArrayOutputStream(32 * 1024)
                 analysis.setAnalyzer(cameraAnalysisExecutor) { imageProxy ->
                     try {
                         val now = System.currentTimeMillis()
@@ -370,9 +372,9 @@ class SimulatorGlassesClient(
                         } else {
                             bmp
                         }
-                        val baos = ByteArrayOutputStream()
-                        upright.compress(Bitmap.CompressFormat.JPEG, 75, baos)
-                        val bytes = baos.toByteArray()
+                        reusableBaos.reset()
+                        upright.compress(Bitmap.CompressFormat.JPEG, 60, reusableBaos)
+                        val bytes = reusableBaos.toByteArray()
                         val w = upright.width
                         val h = upright.height
                         if (upright !== bmp) upright.recycle()
@@ -510,7 +512,11 @@ class SimulatorGlassesClient(
 
         if (source.languageTag != null) {
             AndroidMultilingualTts.init(activity.applicationContext)
-            return AndroidMultilingualTts.speakDirectly(content, source.languageTag)
+            return AndroidMultilingualTts.speakDirectly(
+                content,
+                source.languageTag,
+                speechRate = options.speechRate ?: 1.0f,
+            )
                 .map {
                     emitLog("Simulator: playAudio(TTS, lang=${source.languageTag}) => done")
                 }

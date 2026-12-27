@@ -12,8 +12,10 @@ import com.xgglass.core.CaptureOptions
 import com.xgglass.core.CapturedImage
 import com.xgglass.core.CropUpscaleOptions
 import com.xgglass.core.DepthAnalyzer
+import com.xgglass.core.DepthEstimate
 import com.xgglass.core.DetectionModel
 import com.xgglass.core.DetectionOptions
+import com.xgglass.core.DirectionSector
 import com.xgglass.core.DisplayImage
 import com.xgglass.core.DisplayImageOptions
 import com.xgglass.core.DisplayOptions
@@ -31,6 +33,7 @@ import com.xgglass.core.PlayAudioOptions
 import com.xgglass.core.SpatialAlert
 import com.xgglass.core.SpatialMath
 import com.xgglass.core.SttOptions
+import com.xgglass.core.VideoFrameRateTier
 import com.xgglass.core.VideoStreamOptions
 import com.xgglass.core.VideoStreamSession
 import com.xgglass.core.android.AndroidHaptics
@@ -48,6 +51,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.isActive
@@ -196,6 +200,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         text: String,
         priority: SpeechPriority,
         displayText: String? = null,
+        speechRate: Float = 1.0f,
     ): Boolean {
         val jobToCancel: Job?
         synchronized(speechLock) {
@@ -224,7 +229,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 ctx.client.display(displayText, DisplayOptions())
             }
             speechMutex.withLock {
-                speakOnly(ctx, text)
+                speakOnly(ctx, text, speechRate = speechRate)
             }
         }
         synchronized(speechLock) {
@@ -241,7 +246,11 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         return true
     }
 
-    private suspend fun speakOnly(ctx: UniversalAppContext, text: String) {
+    private suspend fun speakOnly(
+        ctx: UniversalAppContext,
+        text: String,
+        speechRate: Float = 1.0f,
+    ) {
         val ttsTag = LanguageHelper.ttsLanguageTag(modelLanguage(ctx.settings))
         ctx.log("AI output: $text")
         activeSpeechCount.incrementAndGet()
@@ -250,7 +259,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             if (ctx.environment.model == GlassesModel.SIMULATOR && ctx.client.capabilities.canPlayTts) {
                 val directPlay = ctx.client.playAudio(
                     AudioSource.Tts(text, languageTag = ttsTag),
-                    PlayAudioOptions(interrupt = true),
+                    PlayAudioOptions(interrupt = true, speechRate = speechRate),
                 )
                 if (directPlay.isSuccess) return
                 ctx.log("Direct TTS warning: ${directPlay.exceptionOrNull()?.message ?: "unknown"}")
@@ -277,7 +286,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                     }
                 }
 
-                val direct = AndroidMultilingualTts.speakDirectly(text, ttsTag)
+                val direct = AndroidMultilingualTts.speakDirectly(text, ttsTag, speechRate = speechRate)
                 if (direct.isSuccess) {
                     ctx.log("TTS direct (${direct.getOrNull()})")
                     return
@@ -289,7 +298,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             if (ctx.client.capabilities.canPlayTts) {
                 ctx.client.playAudio(
                     AudioSource.Tts(text, languageTag = ttsTag),
-                    PlayAudioOptions(interrupt = true),
+                    PlayAudioOptions(interrupt = true, speechRate = speechRate),
                 ).onFailure { err ->
                     ctx.log("TTS warning: ${err.message ?: err::class.simpleName}")
                 }
@@ -789,8 +798,14 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 "high_accuracy", "high", "oiv7", "ov" -> "high_accuracy"
                 else -> "balanced"
             }
-            val depthIntervalMs = 800L
+            val depthIntervalMs = if (perfMode == "fast_depth") 900L else 800L
             val enableDepth = selectedDetectionModel != DetectionModel.VISION_AI
+            val isOfflineOnly = config.apiKey.isBlank() ||
+                selectedDetectionModel == DetectionModel.MLKIT ||
+                selectedDetectionModel == DetectionModel.YOLO ||
+                selectedDetectionModel == DetectionModel.YOLO_OPEN_VOCAB ||
+                selectedDetectionModel == DetectionModel.FAST_LITE ||
+                selectedDetectionModel == DetectionModel.BALANCED_LITE2
             val runScope = ctx.scope ?: CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
             val alreadyActive = obstacleStateMutex.withLock {
@@ -802,7 +817,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 } else {
                     obstacleState = ObstacleModeState.STARTING
                     obstacleJob = runScope.launch(Dispatchers.Default) {
-                        val latestFrame = AtomicReference<Pair<Long, ByteArray>?>(null)
+                        val frameChannel = Channel<Pair<Long, ByteArray>>(Channel.CONFLATED)
                         val streamEnded = AtomicReference(false)
                         var session: VideoStreamSession? = null
                         var collectorJob: Job? = null
@@ -813,7 +828,11 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                                 VideoStreamOptions(
                                     preferredWidth = 640,
                                     preferredHeight = 480,
-                                    frameRateTier = com.xgglass.core.VideoFrameRateTier.MEDIUM,
+                                    frameRateTier = if (isOfflineOnly) {
+                                        VideoFrameRateTier.NATIVE
+                                    } else {
+                                        VideoFrameRateTier.HIGH
+                                    },
                                 )
                             )
                             session = streamRes.getOrNull()
@@ -831,7 +850,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                                 try {
                                     activeSession.frames.collect { frame ->
                                         if (!frame.endOfStream && frame.bytes.isNotEmpty()) {
-                                            latestFrame.set(System.currentTimeMillis() to frame.bytes)
+                                            frameChannel.trySend(System.currentTimeMillis() to frame.bytes)
                                         } else if (frame.endOfStream) {
                                             streamEnded.set(true)
                                             ctx.log("obstacle_start: video stream ended")
@@ -843,43 +862,49 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                                     ctx.log("obstacle_start: frame collector error: ${e.message ?: e::class.simpleName}")
                                 } finally {
                                     streamEnded.set(true)
+                                    frameChannel.close()
                                 }
                             }
                         } else if (canPhoto) {
                             ctx.log("Obstacle mode using photo-capture fallback (device has no video stream)")
                             photoFallbackJob = launch {
                                 var consecutiveErrors = 0
-                                while (isActive && !streamEnded.get()) {
-                                    val photoRes = ctx.client.capturePhoto(
-                                        CaptureOptions(
-                                            photoQuality = PhotoQuality.LOW,
-                                            targetWidth = 640,
-                                            targetHeight = 480,
-                                            timeoutMs = 8_000L,
+                                try {
+                                    while (isActive && !streamEnded.get()) {
+                                        val photoRes = ctx.client.capturePhoto(
+                                            CaptureOptions(
+                                                photoQuality = PhotoQuality.LOW,
+                                                targetWidth = 640,
+                                                targetHeight = 480,
+                                                timeoutMs = 8_000L,
+                                            )
                                         )
-                                    )
-                                    photoRes.fold(
-                                        onSuccess = { img ->
-                                            consecutiveErrors = 0
-                                            if (img.jpegBytes.isNotEmpty()) {
-                                                latestFrame.set(System.currentTimeMillis() to img.jpegBytes)
-                                            }
-                                        },
-                                        onFailure = { err ->
-                                            if (err is CancellationException) throw err
-                                            consecutiveErrors += 1
-                                            ctx.log("obstacle photo fallback error: ${err.message ?: err::class.simpleName}")
-                                            if (consecutiveErrors >= 5) {
-                                                streamEnded.set(true)
-                                            } else {
-                                                delay(300L)
-                                            }
-                                        },
-                                    )
-                                    delay(150L)
+                                        photoRes.fold(
+                                            onSuccess = { img ->
+                                                consecutiveErrors = 0
+                                                if (img.jpegBytes.isNotEmpty()) {
+                                                    frameChannel.trySend(System.currentTimeMillis() to img.jpegBytes)
+                                                }
+                                            },
+                                            onFailure = { err ->
+                                                if (err is CancellationException) throw err
+                                                consecutiveErrors += 1
+                                                ctx.log("obstacle photo fallback error: ${err.message ?: err::class.simpleName}")
+                                                if (consecutiveErrors >= 5) {
+                                                    streamEnded.set(true)
+                                                } else {
+                                                    delay(300L)
+                                                }
+                                            },
+                                        )
+                                        delay(30L)
+                                    }
+                                } finally {
+                                    frameChannel.close()
                                 }
                             }
                         } else {
+                            frameChannel.close()
                             obstacleState = ObstacleModeState.FAILED
                             obstacleJob = null
                             val failureText = if (cantonese) {
@@ -906,7 +931,9 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 var cloudCheckCount = 0
                 var cloudLatencyTotalMs = 0L
                 var lastCloudStartedAtMs = 0L
-                val lastLocalAlertRef = AtomicReference("")
+                val latestDepthRef = AtomicReference<Pair<Long, DepthEstimate>?>(null)
+                val lastLocalKeyRef = AtomicReference("")
+                val lastLocalDistRef = AtomicReference<Float?>(null)
                 val lastLocalAlertAtMsRef = AtomicReference(0L)
                 val lastSideBeepLeftAtMsRef = AtomicReference(0L)
                 val lastSideBeepRightAtMsRef = AtomicReference(0L)
@@ -925,7 +952,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                         ctx.client.display(displayText, DisplayOptions())
                     }
                     val firstClear = hadObstacleOrJustStartedRef.get() && (nowSafe - loopStartMs) >= 3_000L
-                    val periodicClear = (nowSafe - lastSafeAnnouncedAtMsRef.get()) >= 12_000L
+                    val periodicClear = (nowSafe - lastSafeAnnouncedAtMsRef.get()) >= 20_000L
                     if (firstClear || periodicClear) {
                         val safeSpoken = if (cantonese) "前方安全" else "Path clear"
                         val dispatched = dispatchSpeech(this, ctx, safeSpoken, SpeechPriority.LOW)
@@ -937,40 +964,30 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 }
 
                 val systemPrompt = if (cantonese) {
-                    "你係智能眼鏡入面嘅實時行路障礙物助手。只報告你清晰見到、直接擋住前面行路路徑嘅實體障礙物或者環境危險（例如樓梯、路緣、濕滑地面、斑馬線、玻璃門、企或坐喺路中間嘅人、行李袋、單車/車輛）。絕對唔好靠估或者虛構睇唔到嘅車同單車。方向以用戶視角為準：左邊=畫面左邊即用戶左手邊，右邊=畫面右邊即用戶右手邊；請用鐘面方向（10點、11點、12點正前方、1點、2點）。如果前面條路暢通，或者唔肯定，只回覆「SAFE」。如果有清晰障礙物，只用十個字以內講出鐘面方向同物件，用廣東話繁體字。"
+                    "你係智能眼鏡實時障礙物助手。只報清晰擋路嘅實體障礙或危險（樓梯、路緣、濕滑地面、斑馬線、玻璃門、人、袋、車）。唔好估。方向以用戶視角為準：左邊、左前、正前、右前、右邊。如果暢通或唔肯定，只答「SAFE」。否則用六個字內極簡回覆：方向、約略米數（如可估）同物件，用廣東話繁體字。"
                 } else {
-                    "You are a real-time walking obstacle detector inside smart glasses for a blind user. Report only clearly visible physical obstacles or environmental hazards blocking the walking path ahead (stairs, curbs, wet floors, crosswalks, glass doors, person standing/sitting in the way, bags, or clearly visible bikes/vehicles). NEVER guess or invent cars or bikes if not clearly visible. Left means the left side of the image (user's left hand); right means the right side of the image (user's right hand). Use clock-face directions (10 o'clock, 11 o'clock, 12 o'clock straight ahead, 1 o'clock, 2 o'clock). If the path is clear or you are unsure, reply with ONLY SAFE. Otherwise reply in under 10 words with object and clock direction."
+                    "You are a real-time walking obstacle detector inside smart glasses. Report only clearly visible obstacles or hazards blocking the path (stairs, curbs, wet floors, crosswalks, glass doors, person, bag, bike, vehicle). NEVER guess. Use viewer perspective plain directions: left, front left, front, front right, right. If clear or unsure, reply ONLY SAFE. Otherwise reply in 6 words or fewer: object, direction, and rough meters if visible."
                 }
                 val userPrompt = if (cantonese) {
-                    "檢查呢格畫面有冇清晰擋路嘅障礙物、樓梯、路緣或者人。唔肯定就答 SAFE。"
+                    "檢查畫面有冇清晰擋路障礙物、樓梯、路緣或者人。唔肯定就答 SAFE。"
                 } else {
-                    "Check this frame for any clearly visible obstacle, stairs, curb, or person blocking the walking path. If unsure or clear, reply SAFE."
+                    "Check this frame for any clearly visible obstacle, stairs, curb, or person blocking the path. If unsure or clear, reply SAFE."
                 }
 
                 try {
-                    val isOfflineOnly = config.apiKey.isBlank() ||
-                        selectedDetectionModel == DetectionModel.MLKIT ||
-                        selectedDetectionModel == DetectionModel.YOLO ||
-                        selectedDetectionModel == DetectionModel.YOLO_OPEN_VOCAB ||
-                        selectedDetectionModel == DetectionModel.FAST_LITE ||
-                        selectedDetectionModel == DetectionModel.BALANCED_LITE2
                     val startMsg = when {
                         selectedDetectionModel == DetectionModel.VISION_AI ->
-                            if (cantonese) "雲端障礙物偵測已開啟" else "Cloud obstacle mode on"
+                            if (cantonese) "雲端障礙偵測開始" else "Cloud obstacle on"
                         isOfflineOnly ->
-                            if (cantonese) "離線障礙物偵測已開啟" else "Offline obstacle mode on"
+                            if (cantonese) "障礙偵測開始" else "Obstacle mode on"
                         else ->
-                            if (cantonese) "混合障礙物偵測已開啟" else "Hybrid obstacle mode on"
+                            if (cantonese) "混合障礙偵測開始" else "Hybrid obstacle on"
                     }
                     announce(ctx, startMsg)
                     loopStartMs = System.currentTimeMillis()
 
                     while (isActive && !streamEnded.get()) {
-                        val frameSample = latestFrame.getAndSet(null)
-                        if (frameSample == null) {
-                            delay(40L)
-                            continue
-                        }
+                        val frameSample = frameChannel.receiveCatching().getOrNull() ?: break
                         val frameAgeMs = System.currentTimeMillis() - frameSample.first
                         if (frameAgeMs > 1_200L) {
                             continue
@@ -1012,8 +1029,11 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                                 }
                                 localCheckCount += 1
                                 localLatencyTotalMs += detLatencyMs
+                                val freshDepth = latestDepthRef.get()
+                                    ?.takeIf { (System.currentTimeMillis() - it.first) <= 2_000L }
+                                    ?.second
                                 val allSpatial = det.items.mapNotNull { item ->
-                                    SpatialMath.toSpatialAlert(item)?.let { alert -> item to alert }
+                                    SpatialMath.toSpatialAlert(item, depthEstimate = freshDepth)?.let { alert -> item to alert }
                                 }
                                 val topSpatial = allSpatial
                                     .filter { (_, alert) -> alert.isUrgent }
@@ -1030,22 +1050,29 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                                     localUrgentCount += 1
                                     val message = formatSpatialWarning(stabilized, cantonese)
                                     val now = System.currentTimeMillis()
-                                    val sameAlert = message.equals(lastLocalAlertRef.get(), ignoreCase = true)
-                                    val cooldownMs = if (sameAlert) 2_500L else 1_200L
+                                    val alertKey = "${stabilized.label.lowercase()}-${stabilized.direction.name}"
+                                    val currDist = stabilized.distanceM
+                                    val prevDist = lastLocalDistRef.get()
+                                    val jumpedCloser = prevDist != null && currDist != null && (prevDist - currDist) >= 0.5f
+                                    val sameAlert = alertKey == lastLocalKeyRef.get() && !jumpedCloser
+                                    val cooldownMs = if (sameAlert) 2_500L else 1_100L
                                     if (now - lastLocalAlertAtMsRef.get() >= cooldownMs) {
                                         val cxPct = topSpatial?.first?.let {
                                             (((it.box.left + it.box.right) * 0.5f) * 100f).toInt()
                                         } ?: -1
-                                        val clockTag = "${stabilized.clockHour}點"
+                                        val dirTag = formatDirectionTag(stabilized.direction, cantonese)
+                                        val distLog = currDist?.let { "%.1fm".format(it) } ?: "?"
                                         val dispatched = dispatchSpeech(
                                             scope = this,
                                             ctx = ctx,
                                             text = message,
                                             priority = SpeechPriority.URGENT,
-                                            displayText = "$engineTag ($detLatencyMs ms, $clockTag, x=$cxPct%): $message",
+                                            displayText = "$engineTag ($detLatencyMs ms, $dirTag, $distLog, x=$cxPct%): $message",
+                                            speechRate = 1.15f,
                                         )
                                         if (dispatched) {
-                                            lastLocalAlertRef.set(message)
+                                            lastLocalKeyRef.set(alertKey)
+                                            lastLocalDistRef.set(currDist)
                                             lastLocalAlertAtMsRef.set(now)
                                             hadObstacleOrJustStartedRef.set(true)
                                             if (ctx.client.capabilities.canTriggerHaptics) {
@@ -1054,7 +1081,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                                                 AndroidHaptics.trigger(HapticPattern.WARNING)
                                             }
                                             ctx.log(
-                                                "$engineTag obstacle ($detLatencyMs ms, clock=${stabilized.clockHour}, x=$cxPct%, dist=${stabilized.distanceLevel}, pan=${"%.2f".format(stabilized.pan)}, ${stabilized.label}): $message"
+                                                "$engineTag obstacle ($detLatencyMs ms, dir=${stabilized.direction}, x=$cxPct%, dist=$distLog, level=${stabilized.distanceLevel}, pan=${"%.2f".format(stabilized.pan)}, ${stabilized.label}): $message"
                                             )
                                         }
                                     }
@@ -1077,7 +1104,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                                                 AndroidSpatialAudioPlayer.playDirectionalBeep(pan = sideAlert.pan, urgent = false)
                                             }
                                             ctx.log(
-                                                "Side beacon (${sideAlert.zone}, pan=${"%.2f".format(sideAlert.pan)}, ${sideAlert.label})"
+                                                "Side beacon (${sideAlert.direction}, pan=${"%.2f".format(sideAlert.pan)}, ${sideAlert.label})"
                                             )
                                         }
                                     }
@@ -1108,6 +1135,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                                 depthResult.onSuccess { depth ->
                                     depthCheckCount += 1
                                     depthLatencyTotalMs += depth.latencyMs
+                                    latestDepthRef.set(System.currentTimeMillis() to depth)
                                     val depthAlert = DepthAnalyzer.toSpatialAlert(depth)
                                     val stabilizedDepth = stabilizeSpatialAlert(depthAlert, trackingId = null, minFramesOverride = 2)
                                     val nowDepth = System.currentTimeMillis()
@@ -1115,18 +1143,26 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                                     if (stabilizedDepth != null && stabilizedDepth.isUrgent && !recentObjectAlert) {
                                         localUrgentCount += 1
                                         val message = formatSpatialWarning(stabilizedDepth, cantonese)
-                                        val sameAlert = message.equals(lastLocalAlertRef.get(), ignoreCase = true)
-                                        val cooldownMs = if (sameAlert) 2_500L else 1_200L
+                                        val alertKey = "${stabilizedDepth.label.lowercase()}-${stabilizedDepth.direction.name}"
+                                        val currDist = stabilizedDepth.distanceM
+                                        val prevDist = lastLocalDistRef.get()
+                                        val jumpedCloser = prevDist != null && currDist != null && (prevDist - currDist) >= 0.5f
+                                        val sameAlert = alertKey == lastLocalKeyRef.get() && !jumpedCloser
+                                        val cooldownMs = if (sameAlert) 2_500L else 1_100L
                                         if (nowDepth - lastLocalAlertAtMsRef.get() >= cooldownMs) {
+                                            val dirTag = formatDirectionTag(stabilizedDepth.direction, cantonese)
+                                            val distLog = currDist?.let { "%.1fm".format(it) } ?: "?"
                                             val dispatched = dispatchSpeech(
                                                 scope = this,
                                                 ctx = ctx,
                                                 text = message,
                                                 priority = SpeechPriority.URGENT,
-                                                displayText = "DEPTH (${depth.latencyMs} ms): $message",
+                                                displayText = "DEPTH (${depth.latencyMs} ms, $dirTag, $distLog): $message",
+                                                speechRate = 1.15f,
                                             )
                                             if (dispatched) {
-                                                lastLocalAlertRef.set(message)
+                                                lastLocalKeyRef.set(alertKey)
+                                                lastLocalDistRef.set(currDist)
                                                 lastLocalAlertAtMsRef.set(nowDepth)
                                                 hadObstacleOrJustStartedRef.set(true)
                                                 if (ctx.client.capabilities.canTriggerHaptics) {
@@ -1134,9 +1170,8 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                                                 } else {
                                                     AndroidHaptics.trigger(HapticPattern.WARNING)
                                                 }
-                                                val distStr = depth.centerDistanceM?.let { "%.1fm".format(it) } ?: "?"
                                                 ctx.log(
-                                                    "DEPTH (${depth.latencyMs} ms, clock=${stabilizedDepth.clockHour}, dist=$distStr, flat=${depth.isFlatCloseSurface}): $message"
+                                                    "DEPTH (${depth.latencyMs} ms, dir=${stabilizedDepth.direction}, dist=$distLog, flat=${depth.isFlatCloseSurface}): $message"
                                                 )
                                             }
                                         }
@@ -1197,6 +1232,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                                                     text = answer,
                                                     priority = SpeechPriority.URGENT,
                                                     displayText = answer,
+                                                    speechRate = 1.15f,
                                                 )
                                                 if (dispatched) {
                                                     lastCloudWarning = answer
@@ -1214,17 +1250,13 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                                 )
                             }
                         }
-
-                        val elapsed = System.currentTimeMillis() - loopStart
-                        if (elapsed < 30L) {
-                            delay(30L - elapsed)
-                        }
                     }
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (e: Exception) {
                     ctx.log("Obstacle mode error: ${e.message ?: e::class.simpleName}")
                 } finally {
+                    frameChannel.close()
                     depthJob?.cancel()
                     cloudJob?.cancel()
                     cancelActiveSpeech()
@@ -1330,7 +1362,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 null
             } else {
                 val key = trackingId?.let { "track-$it" }
-                    ?: "${alert.label.lowercase()}-${alert.zone.name}"
+                    ?: "${alert.label.lowercase()}-${alert.direction.name}"
                 val prev = spatialTracks[key]
                 val consecutive = if (prev != null && now - prev.lastSeenAtMs <= 2_500L) {
                     prev.consecutiveFrames + 1
@@ -1350,20 +1382,55 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         }
     }
 
+    private fun formatDirectionTag(direction: DirectionSector, cantonese: Boolean): String = if (cantonese) {
+        when (direction) {
+            DirectionSector.LEFT -> "左"
+            DirectionSector.FRONT_LEFT -> "左前"
+            DirectionSector.FRONT -> "正前"
+            DirectionSector.FRONT_RIGHT -> "右前"
+            DirectionSector.RIGHT -> "右"
+        }
+    } else {
+        when (direction) {
+            DirectionSector.LEFT -> "L"
+            DirectionSector.FRONT_LEFT -> "FL"
+            DirectionSector.FRONT -> "F"
+            DirectionSector.FRONT_RIGHT -> "FR"
+            DirectionSector.RIGHT -> "R"
+        }
+    }
+
+    private fun formatApproxDistance(distanceM: Float?, cantonese: Boolean): String? {
+        if (distanceM == null || !distanceM.isFinite() || distanceM > 3.5f) return null
+        return if (cantonese) {
+            when {
+                distanceM <= 0.85f -> "1米內"
+                distanceM <= 1.25f -> "1米"
+                distanceM <= 1.75f -> "1.5米"
+                distanceM <= 2.4f -> "2米"
+                else -> "3米"
+            }
+        } else {
+            when {
+                distanceM <= 0.85f -> "under 1 meter"
+                distanceM <= 1.25f -> "1 meter"
+                distanceM <= 1.75f -> "1.5 meters"
+                distanceM <= 2.4f -> "2 meters"
+                else -> "3 meters"
+            }
+        }
+    }
+
     private fun formatSpatialWarning(alert: SpatialAlert, cantonese: Boolean): String {
         val isVeryClose = alert.distanceLevel == DistanceLevel.CLOSE
+        val distStr = formatApproxDistance(alert.distanceM, cantonese)
         return if (cantonese) {
-            val dir = when (alert.clockHour) {
-                10 -> "10點方向"
-                11 -> "11點方向"
-                12 -> "12點正前方"
-                1 -> "1點方向"
-                2 -> "2點方向"
-                else -> when (alert.zone) {
-                    HorizontalZone.LEFT -> "10點方向"
-                    HorizontalZone.CENTER -> "12點正前方"
-                    HorizontalZone.RIGHT -> "2點方向"
-                }
+            val dir = when (alert.direction) {
+                DirectionSector.LEFT -> "左邊"
+                DirectionSector.FRONT_LEFT -> "左前"
+                DirectionSector.FRONT -> "正前"
+                DirectionSector.FRONT_RIGHT -> "右前"
+                DirectionSector.RIGHT -> "右邊"
             }
             val noun = when (alert.label.lowercase()) {
                 "plant", "potted plant" -> "盆栽"
@@ -1437,19 +1504,18 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 "toilet" -> "馬桶"
                 else -> "障礙物"
             }
-            if (isVeryClose) "${dir}好近有$noun" else "${dir}有$noun"
+            when {
+                distStr != null -> "${dir}${distStr}有$noun"
+                isVeryClose -> "${dir}好近有$noun"
+                else -> "${dir}有$noun"
+            }
         } else {
-            val dir = when (alert.clockHour) {
-                10 -> "at 10 o'clock"
-                11 -> "at 11 o'clock"
-                12 -> "at 12 o'clock"
-                1 -> "at 1 o'clock"
-                2 -> "at 2 o'clock"
-                else -> when (alert.zone) {
-                    HorizontalZone.LEFT -> "at 10 o'clock"
-                    HorizontalZone.CENTER -> "at 12 o'clock"
-                    HorizontalZone.RIGHT -> "at 2 o'clock"
-                }
+            val dir = when (alert.direction) {
+                DirectionSector.LEFT -> "left"
+                DirectionSector.FRONT_LEFT -> "front left"
+                DirectionSector.FRONT -> "front"
+                DirectionSector.FRONT_RIGHT -> "front right"
+                DirectionSector.RIGHT -> "right"
             }
             val noun = when (alert.label.lowercase()) {
                 "plant", "potted plant" -> "Plant"
@@ -1527,7 +1593,11 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 "toilet" -> "Toilet"
                 else -> alert.label.replaceFirstChar { it.uppercase() }.ifBlank { "Obstacle" }
             }
-            if (isVeryClose) "Close $noun $dir" else "$noun $dir"
+            when {
+                distStr != null -> "$noun $dir, $distStr"
+                isVeryClose -> "Close $noun $dir"
+                else -> "$noun $dir"
+            }
         }
     }
 

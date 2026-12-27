@@ -1,7 +1,7 @@
 # Blind Helper (`xg-glass-sdk`) — Project Summary Snapshot
 
 > **Snapshot date:** 2026-12-27  
-> **Git `HEAD`:** `3990db2` (latest feature commit `0e31a9f`) on `main`  
+> **Git `HEAD`:** Plain 5-way directions, distance fusion, high-FPS non-AI & streamlined vocal update (follows `0758d95`) on `main`  
 > **Purpose:** Complete, self-contained reference to reload project context cleanly after `/compact` or share progress with teammates. *(Contains zero API keys or secrets.)*
 
 ---
@@ -59,40 +59,40 @@
 
 ---
 
-## 3. Current System Architecture (`HEAD = 3990db2` / feature `0e31a9f`)
+## 3. Current System Architecture (Plain 5-way directions & high-FPS update)
 
 ### `kotlin/core` (Pure Kotlin / KMP)
 - **`Audio.kt`:** `AudioSource.Tts(text, languageTag = null)`
 - **`Models.kt`:** `DeviceCapabilities.canTriggerHaptics = false`
 - **`GlassesClient.kt`:** `stopAudio()`, `triggerHaptic(HapticPattern)`, `ocrExtract(data, options)`, `detectorExtraction(data, options)`, `estimateDepth(data)` (all with safe default implementations so adapters stay source-compatible).
 - **`DetectionResult.kt`:** `DetectionModel` (`YOLO`, `YOLO_OPEN_VOCAB`, `FAST_LITE`, `BALANCED_LITE2`, `MLKIT`, `VISION_AI`, `HYBRID`), `DetectionOptions` (includes `confidenceThreshold = 0.35f`), `DetectionResult`.
-- **`VisionModels.kt`:** `BoundingBoxNorm`, `DetectedItem`, `DetectorBackend`, `DepthEstimate` (extended with `blockingZone`, `blockingClockHour`, `isFlatCloseSurface`, `rawCenterScore`), `HapticPattern`.
+- **`VisionModels.kt`:** `BoundingBoxNorm`, `DetectedItem`, `DetectorBackend`, `DirectionSector` (`LEFT`, `FRONT_LEFT`, `FRONT`, `FRONT_RIGHT`, `RIGHT`), `DepthEstimate` (extended with `blockingZone`, `blockingClockHour`, `blockingDirection`, `sectorDistancesM`, `isFlatCloseSurface`, `rawCenterScore`), `HapticPattern`.
 - **`YoloPostProcessor.kt`:** Pure-Kotlin YOLOv8 / YOLOE decoder generalized via `labels: List<String> = COCO_LABELS` (supports standard `[1, 4+C, N]`, `-seg` tensors with trailing mask coeffs like `[1, 106, 2100]`, and NMS-free `decodeEndToEnd`).
 - **`SpatialAudioPcm.kt`:** Pure-Kotlin constant-power stereo 16-bit PCM double-beep (`"bib-bib"`) synthesizer for directional left/center/right spatial beacons.
 - **`SsdPostProcessor.kt`:** Pure-Kotlin 90-slot EfficientDet-Lite0 / Lite2 SSD decoder (`[ymin, xmin, ymax, xmax]`, skips `???` placeholders).
-- **`DepthAnalyzer.kt`:** Pure-Kotlin 5-sector (`10 / 11 / 12 / 1 / 2 o'clock`) inverse-depth analyzer for MiDaS-small; reports the genuinely closest sector instead of forcing `CENTER`, separates flat close walls/closed doors (`cv < 0.16f`, `<= 0.85 m`, `minInv >= 820f`), localized close surfaces (`<= 0.92 m`, standout `>= 0.85`), and open corridors (quiet).
-- **`SpatialMath.kt`:** 5 clock-face directions (`10`: `< 0.18`, `11`: `< 0.38`, `12`: `0.38..0.62`, `1`: `<= 0.82`, `2`: `> 0.82`), tighter proximity (`NEAR`: `area >= 0.16f` or `height >= 0.45f`; `CLOSE`: `area >= 0.28f` or `height >= 0.62f`), filters high non-walking items (`bottom < 0.42f && area < 0.25f`), pan/azimuth, sensitivity scaling.
+- **`DepthAnalyzer.kt`:** Pure-Kotlin 5-sector (`LEFT / FRONT_LEFT / FRONT / FRONT_RIGHT / RIGHT`) inverse-depth analyzer for MiDaS-small; reports per-sector distance estimates (`sectorDistancesM` + `estimateSectorDistanceM()`), picks the genuinely closest sector instead of forcing `CENTER`, separates flat close walls/closed doors (`cv < 0.16f`, `<= 0.85 m`, `minInv >= 820f`), localized close surfaces (`<= 0.92 m`, standout `>= 0.85`), and open corridors (quiet).
+- **`SpatialMath.kt`:** 5 plain directional sectors (`LEFT`: `< 0.18`, `FRONT_LEFT`: `< 0.38`, `FRONT`: `0.38..0.62`, `FRONT_RIGHT`: `<= 0.82`, `RIGHT`: `> 0.82`; legacy `clockHour` kept for compatibility), fused approximate distance estimation (`estimateDistanceMeters` combining 60% MiDaS sector depth + 40% class-height pinhole fallback), tighter proximity (`NEAR`: `area >= 0.16f` or `height >= 0.45f`; `CLOSE`: `area >= 0.28f` or `height >= 0.62f`), filters high non-walking items (`bottom < 0.42f && area < 0.25f`), pan/azimuth, sensitivity scaling.
 - **`IntentModels.kt`:** EN & Cantonese `IntentParser.parse()` (routes commands vs `ASK_QA`, extracts `ENLARGE` targets).
-- **`VisionAssistCoreTest.kt`:** Unit tests for `SpatialMath` (including 5 clock-face directions & high-item filter), `IntentParser`, `YoloPostProcessor` (COCO, 601-class, `-seg`, end-to-end), `SpatialAudioPcm`, `DepthAnalyzer` (including off-center side band), and `SsdPostProcessor`.
+- **`VisionAssistCoreTest.kt`:** Unit tests for `SpatialMath` (including 5 plain directions, fused distance estimation & high-item filter), `IntentParser`, `YoloPostProcessor` (COCO, 601-class, `-seg`, end-to-end), `SpatialAudioPcm`, `DepthAnalyzer` (including off-center side band & `sectorDistancesM`), and `SsdPostProcessor`.
 
 ### `kotlin/core-android` (Android Runtime)
 - **Dependency:** `com.google.mlkit:object-detection:17.0.2`, `text-recognition:16.0.1`, `text-recognition-chinese:16.0.1`, `org.tensorflow:tensorflow-lite:2.16.1`.
 - **`VisionAiClient.kt`:** OpenAI-compatible Vision LLM HTTP client (`api-key` vs `Bearer`, JPEG compression, latency tracking).
 - **`AndroidOcrEngine.kt`:** `MLKIT_CHINESE` (mixed `zh+en`), `MLKIT_LATIN`, `VISION_AI`, `HYBRID` (routes dense `> 150 chars` or suspicious price typos to Vision AI with `detail = "high"`).
-- **`AndroidYoloDetector.kt`:** Memory-mapped XNNPACK 3-thread YOLOv8/YOLOE TFLite (reusable letterbox `Bitmap`, `inSampleSize` decoding at `320px` for OV / `640px` for YOLOv8n, EXIF rotation, `Mutex`-guarded); switches cleanly between `yolov8n_float16.tflite` (COCO) and `blind_nav_ov.tflite` + `blind_nav_labels.txt` (curated 70-class open-vocab `YOLOE-26n @ 320px`, `confidenceThreshold = 0.28f`, multi-output `-seg` + end-to-end support).
+- **`AndroidYoloDetector.kt`:** Memory-mapped XNNPACK (2–4 threads, `availableProcessors().coerceIn(2, 4)`) YOLOv8/YOLOE TFLite (reusable letterbox `Bitmap`, fast EXIF APP1 skip, `inSampleSize` decoding at `320px` for OV / `640px` for YOLOv8n, `Mutex`-guarded); switches cleanly between `yolov8n_float16.tflite` (COCO) and `blind_nav_ov.tflite` + `blind_nav_labels.txt` (curated 70-class open-vocab `YOLOE-26n @ 320px`, `confidenceThreshold = 0.28f`, multi-output `-seg` + end-to-end support).
 - **`AndroidSpatialAudioPlayer.kt`:** Non-blocking stereo directional `"bib-bib"` radar beacon (`AudioTrack`, `USAGE_ASSISTANCE_SONIFICATION`, mixes alongside TTS).
-- **`AndroidLiteObjectDetector.kt`:** Memory-mapped XNNPACK 3-thread EfficientDet INT8 switching cleanly between `efficientdet_lite0_int8.tflite` (`320×320`) and `efficientdet_lite2_int8.tflite` (`448×448`, `detectLite2()`), `allocateTensors()`, `inSampleSize`, EXIF rotation, hardened `scores` vs `classes` via tensor names / value ranges / fractional checks.
-- **`AndroidDepthEstimator.kt`:** Memory-mapped XNNPACK 2-thread MiDaS-small TFLite (`256×256`, ImageNet norm, NHWC/NCHW + dynamic output shapes, `inSampleSize`, EXIF rotation).
+- **`AndroidLiteObjectDetector.kt`:** Memory-mapped XNNPACK (2–4 threads) EfficientDet INT8 switching cleanly between `efficientdet_lite0_int8.tflite` (`320×320`) and `efficientdet_lite2_int8.tflite` (`448×448`, `detectLite2()`), reusable scaled `Bitmap`/`Canvas` & output `ByteBuffer`s, fast EXIF APP1 skip, `allocateTensors()`, `inSampleSize`, hardened `scores` vs `classes` via tensor names / value ranges / fractional checks.
+- **`AndroidDepthEstimator.kt`:** Memory-mapped XNNPACK 2-thread MiDaS-small TFLite (`256×256`, ImageNet norm, NHWC/NCHW + dynamic output shapes, reusable scaled `Bitmap`/`Canvas`, fast EXIF APP1 skip, `inSampleSize`).
 - **`AndroidObjectDetector.kt`:** ML Kit fallback (`SINGLE_IMAGE_MODE`, EXIF rotation + upright box normalization); `init()`/`close()` manage ML Kit, YOLO, Lite, and Depth together.
-- **`AndroidDetectionEngine.kt`:** Dispatches `YOLO`, `YOLO_OPEN_VOCAB` (falls back to `YOLO` → `MLKIT`), `BALANCED_LITE2` (falls back to `FAST_LITE` → `YOLO`), `FAST_LITE`, `MLKIT`, `VISION_AI`, and `HYBRID` (YOLO-first with ML Kit fallback).
-- **`AndroidMultilingualTts.kt`:** HK Cantonese (`yue-hk-x-yud-local` / `yue-HK`) & `en-US` WAV synthesis + direct `speakDirectly` (with `zh-TW`/`zh` fallback when HK Cantonese voice data isn't installed); overrides `onStop()`, releases `activeDone` instantly on `stop()` so the TTS mutex never stalls, and stops speech cleanly on coroutine cancellation (`NonCancellable`).
+- **`AndroidDetectionEngine.kt`:** Dispatches `YOLO`, `YOLO_OPEN_VOCAB` (falls back to `YOLO` → `MLKIT`), `BALANCED_LITE2` (falls back to `FAST_LITE` → `YOLO`), `FAST_LITE`, `MLKIT`, `VISION_AI` (streamlined 5-way plain directions prompt, `<= 6 words`), and `HYBRID` (YOLO-first with ML Kit fallback).
+- **`AndroidMultilingualTts.kt`:** HK Cantonese (`yue-hk-x-yud-local` / `yue-HK`) & `en-US` WAV synthesis + direct `speakDirectly(..., speechRate)` (cached voice selection + speech-rate tracking to avoid redundant binder IPC, `zh-TW`/`zh` fallback when HK Cantonese voice data isn't installed); overrides `onStop()`, releases `activeDone` instantly on `stop()` so the TTS mutex never stalls, and stops speech cleanly on coroutine cancellation (`NonCancellable`).
 - **`AndroidSpeechRecognizer.kt`:** Single-utterance STT (`en-US` / `yue-Hant-HK`).
 - **`AndroidHaptics.kt`:** Vibration patterns (`SHORT_TAP`, `WARNING`, `URGENT_DOUBLE`).
 - **`AndroidImageProcessor.kt`:** Crop & upscale (`2.2×`) with optional contrast enhancement.
 
 ### `devices/*` (All 4 Android Adapters Wired)
 - `SimulatorGlassesClient`, `RokidGlassesClient`, `RayNeoRuntimeGlassesClient`, and `InmoRuntimeGlassesClient` all override `ocrExtract()`, `detectorExtraction()`, and `estimateDepth()`.
-- **`SimulatorGlassesClient.kt`** additionally upgrades live camera streaming to **CameraX `ImageAnalysis`** (`640×480` RAM frames, `STRATEGY_KEEP_ONLY_LATEST`, zero disk I/O), logs bound camera (`BACK` vs `FRONT-mirrored`) and horizontally mirrors front-camera frames to prevent left/right flips, with `ImageCapture` fallback for local `.mp4` or single-usecase cameras; implements `canTriggerHaptics`, `stopAudio()`, `triggerHaptic()`, `AudioSource.Tts.languageTag`, and initializes `AndroidObjectDetector` (all 4 detectors/depth) on `doConnect()`.
+- **`SimulatorGlassesClient.kt`** additionally upgrades live camera streaming to **CameraX `ImageAnalysis`** (`640×480` RAM frames, `STRATEGY_KEEP_ONLY_LATEST`, zero disk I/O, reusable `ByteArrayOutputStream` at JPEG quality `60`, up to `30 FPS` live `NATIVE` tier), logs bound camera (`BACK` vs `FRONT-mirrored`) and horizontally mirrors front-camera frames to prevent left/right flips, wires `PlayAudioOptions.speechRate` to `AndroidMultilingualTts.speakDirectly`, with `ImageCapture` fallback for local `.mp4` or single-usecase cameras; implements `canTriggerHaptics`, `stopAudio()`, `triggerHaptic()`, `AudioSource.Tts.languageTag`, and initializes `AndroidObjectDetector` (all 4 detectors/depth) on `doConnect()`.
 
 ### `samples/blind-helper` (Reference App)
 - **Bundled TFLite models (all uncompressed via `noCompress += "tflite"`):**
@@ -109,7 +109,7 @@
   - Gestures: `onTap` (interrupts TTS if speaking; else 1× Describe, 2× Read Text); `onLongPress` (toggle Obstacle Mode).
   - Priority speech & barge-in: 3-tier non-blocking coordinator (`LOW` for `"Path clear"`, `NORMAL` for commands, `URGENT` for local/depth/cloud hazards; `speechMutex` serializes speech inside the launched job so the camera loop never blocks). On `SIMULATOR` (phone/emulator), `speakOnly` uses direct Android `TextToSpeech` (`QUEUE_FLUSH`, ~100 ms start).
   - Directional `"bib-bib"` beacons: non-urgent side passersby (`LEFT` / `RIGHT` `NEAR`) trigger constant-power stereo `"bib-bib"` tones via `AndroidSpatialAudioPlayer` (`1.8 s` cooldown per side).
-  - Obstacle Mode: runs on `Dispatchers.Default` (off UI thread); supports `canStreamVideo` **with automatic `capturePhoto()` polling fallback**; runs `FAST_LITE` (`LITE0`) / `BALANCED_LITE2` (`LITE2`) / `YOLO_OPEN_VOCAB` (`OV70`) / `MLKIT` in main loop, **MiDaS Depth asynchronously** (`depthJob`, `800 ms`, 2 threads), **Cloud VLM asynchronously** (`3.5 s`); **5 clock-face directions (`10 / 11 / 12 / 1 / 2 o'clock`)** in both offline & Cloud VLM prompts (explicit viewer left/right POV) with `x=%` debug logging; stabilization window `2500 ms` (`1` frame for `CLOSE`, `2` frames for `NEAR` & `DEPTH`); expanded EN/Cantonese nouns for all 70 curated classes; speaks **`"前方安全"` / `"Path clear"`** on first clear check (~3 s after startup prompt), after obstacle clears, and every ~12 s.
+  - Obstacle Mode: runs on `Dispatchers.Default` (off UI thread); uses `Channel.CONFLATED` zero-polling wakeups (no artificial 30 ms sleep cap), `VideoFrameRateTier.NATIVE` (30 FPS live camera) for offline non-AI / `HIGH` (15 FPS) for hybrid/cloud, and `30 ms` photo-capture fallback polling; runs `FAST_LITE` (`LITE0`) / `BALANCED_LITE2` (`LITE2`) / `YOLO_OPEN_VOCAB` (`OV70`) / `MLKIT` in main loop, **MiDaS Depth asynchronously** (`depthJob`, `900 ms` fast / `800 ms` balanced & high, 2 threads, feeding `latestDepthRef` into object distance fusion), **Cloud VLM asynchronously** (`3.5 s`); **5 plain directions (`左邊 / 左前 / 正前 / 右前 / 右邊`, `left / front left / front / front right / right`) + rounded approximate distances** (`1米內/1米/1.5米/2米/3米` or `under 1 meter / 1–3 meters`) in streamlined ultra-short phrasing (`<Noun> <dir>, <dist>`), spoken at **`1.15×`** speed for urgent alerts with distance-jitter deduplication (re-alerts immediately if hazard moves `>= 0.5 m` closer); shorter startup cues (`"障礙偵測開始"` / `"Obstacle mode on"`); stabilization window `2500 ms` (`1` frame for `CLOSE`, `2` frames for `NEAR` & `DEPTH`); expanded EN/Cantonese nouns for all 70 curated classes; speaks **`"前方安全"` / `"Path clear"`** on first clear check (~3 s after startup prompt), after obstacle clears, and every ~20 s.
 - **`SettingsManager.kt` / `SettingsActivity.kt`:**
   - Single SharedPreferences source of truth (`blind_helper_settings`) using canonical `AIApiSettings` keys.
   - Editable **`Custom` AI model** text box + 6 verified HKUST vision presets (default `gemini-2.5-flash-lite`).
@@ -122,10 +122,13 @@
 
 ---
 
-## 4. Recent Commits (`6aa754c` → `3990db2`)
+## 4. Recent Commits (`6aa754c` → latest)
 
 | Commit | Summary |
 |---|---|
+| *(this commit)* | Replace clock-face directions with 5 plain directions (`left/front left/front/front right/right`), add MiDaS + pinhole distance fusion, boost non-AI FPS (`NATIVE` 30 FPS, `Channel.CONFLATED`, buffer reuse, EXIF skip, 2–4 threads), and streamline vocal output (`1.15×` urgent rate, cached TTS voice, distance-jitter dedupe) |
+| `0758d95` | Add clock-face directions, Lite2 INT8 Balanced tier, 320px 70-class OV model, and tighter depth/distance |
+| `d4285cf` | Replace OIV7 with 70-class YOLOE-26n, add stereo side beacons, and fix loop/UI lag |
 | `3990db2` | Create `PROJECT_SUMMARY.md` |
 | `0e31a9f` | Add urgent vocal cut-in (barge-in), fix offline vocal alerts, 3-tier perf modes & YOLOv8s-OIV7 601-class detector |
 | `15fcf6e` | Fix Lite INT8 4-output model, spoken Path Clear, Depth calibration & generic perf labels |
@@ -137,7 +140,7 @@
 | `fbcf2fb` | *(Teammate)* Add `detectorExtraction` to SDK, wire into `GlassesClient`, main-page status badges |
 | `6aa754c` | *(Teammate)* Consolidate settings into single `SettingsManager` + merged model language |
 
-*(Check GitHub Desktop if `0e31a9f` / `3990db2` still need `Push origin`.)*
+*(Click **`Push origin`** in GitHub Desktop to upload local commits.)*
 
 ---
 

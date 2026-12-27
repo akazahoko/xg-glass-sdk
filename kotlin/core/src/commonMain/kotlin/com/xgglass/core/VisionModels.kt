@@ -39,6 +39,8 @@ data class PointedObjectResult(
     val confidence: Float,
 )
 
+enum class DirectionSector { LEFT, FRONT_LEFT, FRONT, FRONT_RIGHT, RIGHT }
+
 data class DepthEstimate(
     val grid: List<Float>? = null,
     val centerDistanceM: Float? = null,
@@ -48,6 +50,8 @@ data class DepthEstimate(
     val isFlatCloseSurface: Boolean = false,
     val rawCenterScore: Float? = null,
     val blockingClockHour: Int? = null,
+    val blockingDirection: DirectionSector? = null,
+    val sectorDistancesM: List<Float>? = null,
 )
 
 /** Haptic feedback patterns for Android vibration */

@@ -454,4 +454,55 @@ class VisionAssistCoreTest {
         assertEquals("door", items[0].label)
         assertEquals(0.77f, items[0].confidence, 0.001f)
     }
+
+    @Test
+    fun `spatial math maps 5 plain directions and fuses distance estimates`() {
+        assertEquals(DirectionSector.LEFT, SpatialMath.toDirection(0.10f))
+        assertEquals(DirectionSector.FRONT_LEFT, SpatialMath.toDirection(0.28f))
+        assertEquals(DirectionSector.FRONT, SpatialMath.toDirection(0.50f))
+        assertEquals(DirectionSector.FRONT_RIGHT, SpatialMath.toDirection(0.72f))
+        assertEquals(DirectionSector.RIGHT, SpatialMath.toDirection(0.90f))
+
+        // Pinhole fallback: person with height 0.60 -> (1.65 * 0.90) / 0.60 = 2.475m
+        val person = DetectedItem("person", 0.9f, BoundingBoxNorm(0.35f, 0.20f, 0.65f, 0.80f))
+        val pinholeDist = assertNotNull(SpatialMath.estimateDistanceMeters(person, depthEstimate = null))
+        assertEquals(2.475f, pinholeDist, 0.02f)
+
+        // Depth sector fusion: 5 sectors where FRONT (index 2) is 1.5m -> 0.6*1.5 + 0.4*2.475 = 1.89m
+        val depth = DepthEstimate(
+            centerDistanceM = 1.5f,
+            minDistanceM = 1.2f,
+            latencyMs = 40L,
+            blockingZone = HorizontalZone.RIGHT,
+            blockingClockHour = 1,
+            blockingDirection = DirectionSector.FRONT_RIGHT,
+            sectorDistancesM = listOf(3.5f, 2.5f, 1.5f, 1.2f, 4.0f),
+        )
+        assertEquals(1.2f, DepthAnalyzer.estimateSectorDistanceM(depth, DirectionSector.FRONT_RIGHT)!!, 0.01f)
+        val fusedAlert = assertNotNull(SpatialMath.toSpatialAlert(person, depthEstimate = depth))
+        assertEquals(DirectionSector.FRONT, fusedAlert.direction)
+        assertEquals(1.89f, assertNotNull(fusedAlert.distanceM), 0.02f)
+
+        // Heavily clipped box with no depth falls back to 0.6m
+        val clipped = DetectedItem("door", 0.9f, BoundingBoxNorm(0.2f, 0.0f, 0.8f, 1.0f))
+        assertEquals(0.6f, assertNotNull(SpatialMath.estimateDistanceMeters(clipped, depthEstimate = null)), 0.01f)
+
+        // Depth analyzer populates blockingDirection & 5 sectorDistancesM
+        val w = 100
+        val h = 40
+        val map = FloatArray(w * h) { idx ->
+            val x = idx % w
+            when {
+                x in 64..76 -> 1150f // FRONT_RIGHT
+                x in 40..60 -> 800f  // FRONT
+                else -> 250f
+            }
+        }
+        val est = DepthAnalyzer.analyzeInverseDepth(map, w, h, latencyMs = 30L)
+        assertEquals(DirectionSector.FRONT_RIGHT, est.blockingDirection)
+        assertEquals(5, est.sectorDistancesM?.size)
+        val dAlert = assertNotNull(DepthAnalyzer.toSpatialAlert(est))
+        assertEquals(DirectionSector.FRONT_RIGHT, dAlert.direction)
+        assertEquals(assertNotNull(est.sectorDistancesM)[3], assertNotNull(dAlert.distanceM), 0.01f)
+    }
 }

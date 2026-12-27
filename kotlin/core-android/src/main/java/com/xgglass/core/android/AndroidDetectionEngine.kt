@@ -103,9 +103,9 @@ object AndroidDetectionEngine {
 
         val cantonese = isCantonese(options.languageHint)
         val systemPrompt = if (cantonese) {
-            "你係智能眼鏡入面嘅實時行路障礙物助手。只報告你清晰見到、直接擋住前面行路路徑嘅實體障礙物或者環境危險（例如樓梯、路緣、濕滑地面、斑馬線、玻璃門、企或坐喺路中間嘅人、行李袋、單車/車輛）。絕對唔好靠估或者虛構睇唔到嘅車同單車。如果前面條路暢通，或者唔肯定，只回覆「SAFE」。如果有清晰障礙物，只用十個字以內講出物件同方向（前面、左邊、右邊），用廣東話繁體字。"
+            "你係智能眼鏡實時障礙物助手。只報清晰擋路嘅實體障礙或危險（樓梯、路緣、濕滑地面、斑馬線、玻璃門、人、袋、車）。唔好估。方向以用戶視角為準：左邊、左前、正前、右前、右邊。如果暢通或唔肯定，只答「SAFE」。否則用六個字內極簡回覆：方向、約略米數（如可估）同物件，用廣東話繁體字。"
         } else {
-            "You are a real-time walking obstacle detector inside smart glasses for a blind user. Report only clearly visible physical obstacles or environmental hazards blocking the walking path ahead (stairs, curbs, wet floors, crosswalks, glass doors, person standing/sitting in the way, bags, or clearly visible bikes/vehicles). NEVER guess or invent cars or bikes if not clearly visible. If the path is clear or you are unsure, reply with ONLY SAFE. If there IS a clear obstacle, reply with ONLY a very short warning under 10 words stating the object and direction (ahead, left, right)."
+            "You are a real-time walking obstacle detector inside smart glasses. Report only clearly visible obstacles or hazards blocking the path (stairs, curbs, wet floors, crosswalks, glass doors, person, bag, bike, vehicle). NEVER guess. Use viewer perspective plain directions: left, front left, front, front right, right. If clear or unsure, reply ONLY SAFE. Otherwise reply in 6 words or fewer: object, direction, and rough meters if visible."
         }
         val userPrompt = if (mlKitDraft != null) {
             if (cantonese) {

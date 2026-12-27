@@ -28,6 +28,10 @@ object AndroidMultilingualTts {
     @Volatile
     private var activeDone: CompletableDeferred<Result<Unit>>? = null
     private val mutex = Mutex()
+    private var lastSelectedEngine: TextToSpeech? = null
+    private var lastSelectedTag: String? = null
+    private var lastAllowZhFallback: Boolean = false
+    private var lastSpeechRate: Float = 1.0f
 
     fun init(context: Context) {
         appContext = context.applicationContext
@@ -127,8 +131,26 @@ object AndroidMultilingualTts {
             ?: return@withLock Result.failure(IllegalStateException("AndroidMultilingualTts.init(context) was not called"))
         try {
             val engine = ensureEngine()
-            val (available, voiceDescription) = withContext(Dispatchers.Main) {
-                selectVoice(engine, languageTag)
+            val (available, voiceDescription) = if (
+                engine === lastSelectedEngine &&
+                lastSelectedTag == languageTag &&
+                !lastAllowZhFallback
+            ) {
+                true to (lastSelectedTag ?: "en-US")
+            } else {
+                withContext(Dispatchers.Main) {
+                    selectVoice(engine, languageTag)
+                }.also { (ok, desc) ->
+                    if (ok) {
+                        lastSelectedEngine = engine
+                        lastSelectedTag = languageTag
+                        lastAllowZhFallback = false
+                    } else {
+                        lastSelectedEngine = null
+                        lastSelectedTag = null
+                    }
+                    if (ok && desc.isNotBlank()) Unit
+                }
             }
             val cantonese = languageTag?.lowercase()?.let {
                 it.startsWith("yue") || it.startsWith("zh-hk")
@@ -194,19 +216,43 @@ object AndroidMultilingualTts {
         }
     }
 
-    suspend fun speakDirectly(text: String, languageTag: String? = null): Result<String> =
+    suspend fun speakDirectly(
+        text: String,
+        languageTag: String? = null,
+        speechRate: Float = 1.0f,
+    ): Result<String> =
         mutex.withLock {
             var startedEngine: TextToSpeech? = null
             var activeUtteranceDone: CompletableDeferred<Result<Unit>>? = null
             try {
                 val engine = ensureEngine()
                 startedEngine = engine
-                val (available, description) = withContext(Dispatchers.Main) {
-                    selectVoice(engine, languageTag, allowZhFallback = true)
+                val engineChanged = engine !== lastSelectedEngine
+                val (available, description) = if (
+                    !engineChanged &&
+                    lastSelectedTag == languageTag &&
+                    lastAllowZhFallback
+                ) {
+                    true to (lastSelectedTag ?: "en-US")
+                } else {
+                    withContext(Dispatchers.Main) {
+                        selectVoice(engine, languageTag, allowZhFallback = true)
+                    }.also { (ok, _) ->
+                        if (ok) {
+                            lastSelectedEngine = engine
+                            lastSelectedTag = languageTag
+                            lastAllowZhFallback = true
+                        } else {
+                            lastSelectedEngine = null
+                            lastSelectedTag = null
+                        }
+                    }
                 }
                 if (!available) {
                     return@withLock Result.failure(IllegalStateException("Requested TTS language is unavailable"))
                 }
+                val clampedRate = speechRate.coerceIn(0.5f, 2.0f)
+                val shouldSetRate = engineChanged || kotlin.math.abs(clampedRate - lastSpeechRate) > 0.001f
                 val utteranceId = "direct-${UUID.randomUUID()}"
                 val done = CompletableDeferred<Result<Unit>>()
                 activeUtteranceDone = done
@@ -228,6 +274,10 @@ object AndroidMultilingualTts {
                     }
                 })
                 withContext(Dispatchers.Main) {
+                    if (shouldSetRate) {
+                        engine.setSpeechRate(clampedRate)
+                        lastSpeechRate = clampedRate
+                    }
                     val status = engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
                     if (status != TextToSpeech.SUCCESS) throw IllegalStateException("TTS speak returned $status")
                 }

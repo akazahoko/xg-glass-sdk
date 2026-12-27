@@ -43,7 +43,7 @@ object AndroidYoloDetector {
     const val OPEN_VOCAB_MODEL_ASSET = "models/blind_nav_ov.tflite"
     const val OPEN_VOCAB_LABELS_ASSET = "models/blind_nav_labels.txt"
 
-    private const val DEFAULT_NUM_THREADS = 3
+    private val defaultNumThreads: Int get() = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
 
     @Volatile
     private var appContext: Context? = null
@@ -113,7 +113,7 @@ object AndroidYoloDetector {
 
     private fun getOrCreateInterpreter(
         assetPath: String = DEFAULT_MODEL_ASSET,
-        numThreads: Int = DEFAULT_NUM_THREADS,
+        numThreads: Int = defaultNumThreads,
     ): Interpreter {
         val existing = interpreter
         if (existing != null && loadedAssetPath == assetPath) return existing
@@ -161,7 +161,7 @@ object AndroidYoloDetector {
         options = options,
         assetPath = assetPath,
         labels = YoloPostProcessor.COCO_LABELS,
-        numThreads = DEFAULT_NUM_THREADS,
+        numThreads = defaultNumThreads,
         usedModel = DetectionModel.YOLO,
     )
 
@@ -180,7 +180,7 @@ object AndroidYoloDetector {
             options = options.copy(confidenceThreshold = minOf(options.confidenceThreshold, 0.28f)),
             assetPath = OPEN_VOCAB_MODEL_ASSET,
             labels = labels,
-            numThreads = DEFAULT_NUM_THREADS,
+            numThreads = defaultNumThreads,
             usedModel = DetectionModel.YOLO_OPEN_VOCAB,
         )
     }
@@ -420,8 +420,32 @@ object AndroidYoloDetector {
         )
     }
 
+    private fun hasExifApp1(jpegBytes: ByteArray): Boolean {
+        if (jpegBytes.size < 4 || (jpegBytes[0].toInt() and 0xFF) != 0xFF || (jpegBytes[1].toInt() and 0xFF) != 0xD8) {
+            return false
+        }
+        val limit = minOf(jpegBytes.size - 1, 128)
+        var i = 2
+        while (i < limit) {
+            if ((jpegBytes[i].toInt() and 0xFF) != 0xFF) break
+            val marker = jpegBytes[i + 1].toInt() and 0xFF
+            if (marker == 0xFF) {
+                i += 1
+                continue
+            }
+            if (marker == 0xE1) return true
+            if (marker == 0xDA || marker == 0xD9) return false
+            if (i + 3 >= jpegBytes.size) return false
+            val segLen = ((jpegBytes[i + 2].toInt() and 0xFF) shl 8) or (jpegBytes[i + 3].toInt() and 0xFF)
+            if (segLen < 2) return false
+            i += 2 + segLen
+        }
+        return false
+    }
+
     private fun readExifRotationDegrees(jpegBytes: ByteArray): Int {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return 0
+        if (!hasExifApp1(jpegBytes)) return 0
         return runCatching {
             val exif = ExifInterface(ByteArrayInputStream(jpegBytes))
             when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
