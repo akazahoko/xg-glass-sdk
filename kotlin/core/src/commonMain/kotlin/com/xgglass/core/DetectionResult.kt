@@ -9,6 +9,9 @@ package com.xgglass.core
  *   or the frame is unsuitable (requires [DetectionOptions.aiApiKey]).
  */
 enum class DetectionModel {
+    /** Offline YOLOv8n TFLite object detector (80 COCO classes). */
+    YOLO,
+
     /** Offline Google ML Kit object detector. */
     MLKIT,
 
@@ -16,8 +19,8 @@ enum class DetectionModel {
     VISION_AI,
 
     /**
-     * Hybrid: tries fast offline ML Kit first; upgrades to Vision AI when no objects
-     * are detected (requires [DetectionOptions.aiApiKey]).
+     * Hybrid: tries fast offline detector (YOLO when available, else ML Kit) first;
+     * upgrades to Vision AI when no objects are detected (requires [DetectionOptions.aiApiKey]).
      */
     HYBRID,
 }
@@ -44,6 +47,7 @@ data class DetectionOptions(
     val minHeightRatio: Float = 0.28f,
     val maxResults: Int = 10,
     val languageHint: String = "en",
+    val confidenceThreshold: Float = 0.35f,
 )
 
 /**

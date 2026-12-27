@@ -135,4 +135,11 @@ interface GlassesClient {
                 "${model.name} does not support detectorExtraction; check DeviceCapabilities.canDetectObjects"
             )
         )
+
+    /**
+     * Estimate scene proximity / depth from an encoded image (JPEG/PNG) using on-device
+     * monocular depth estimation (e.g. MiDaS-small) when supported.
+     */
+    suspend fun estimateDepth(data: ByteArray): Result<DepthEstimate> =
+        Result.failure(GlassesError.Unsupported("estimateDepth is not supported on this device"))
 }

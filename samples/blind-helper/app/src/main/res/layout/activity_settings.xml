@@ -154,6 +154,15 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp" />
 
+        <EditText
+            android:id="@+id/etCustomModel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:hint="Custom model ID (e.g. gemini-3.8-flash)"
+            android:inputType="textNoSuggestions"
+            android:visibility="gone" />
+
         <Spinner
             android:id="@+id/spLanguage"
             android:layout_width="match_parent"

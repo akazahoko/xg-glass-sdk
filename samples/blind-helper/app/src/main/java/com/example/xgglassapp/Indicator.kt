@@ -29,22 +29,28 @@ fun detectionBackend(raw: String): BadgeSpec = when (raw.trim().lowercase()) {
         textColor = "#0D47A1",
     )
     "hybrid" -> BadgeSpec(
-        label = "Hybrid",
-        hint = "On-device ML Kit first, upgrading to cloud vision when needed.",
+        label = "Hybrid (YOLO + Depth + AI)",
+        hint = "On-device YOLOv8n + MiDaS Depth + Cloud Vision AI.",
         color = "#FFF8E1",
         textColor = "#E65100",
     )
+    "yolo", "yolov8", "yolov8n", "tflite" -> BadgeSpec(
+        label = "On-device YOLO + Depth",
+        hint = "Offline YOLOv8n (80 classes) + MiDaS Depth (walls/doors).",
+        color = "#E8F5E9",
+        textColor = "#1B5E20",
+    )
     "mlkit" -> BadgeSpec(
         label = "On-device ML Kit",
-        hint = "All object detection runs on-device. No cloud vision calls.",
+        hint = "5-class ML Kit detection runs offline on-device.",
         color = "#E8F5E9",
         textColor = "#1B5E20",
     )
     else -> BadgeSpec(
-        label = "On-device ML Kit",
-        hint = "Unknown setting value; falling back to on-device ML Kit.",
-        color = "#E8F5E9",
-        textColor = "#1B5E20",
+        label = "Hybrid (YOLO + AI)",
+        hint = "Defaulting to on-device YOLOv8n + Cloud Vision AI context.",
+        color = "#FFF8E1",
+        textColor = "#E65100",
     )
 }
 
@@ -97,6 +103,7 @@ fun aiAvailability(
     url: String,
     hasApiKey: Boolean,
     online: Boolean,
+    model: String = "",
 ): BadgeSpec = when {
     url.isBlank() -> BadgeSpec(
         label = "Offline",
@@ -112,7 +119,7 @@ fun aiAvailability(
     )
     online -> BadgeSpec(
         label = "Ready",
-        hint = "AI model reachable (${url}).",
+        hint = "${model.ifBlank { "AI model" }} ready (${url}).",
         color = "#E8F5E9",
         textColor = "#1B5E20",
     )
@@ -163,6 +170,7 @@ fun renderAiAvailability(
     url: String,
     hasApiKey: Boolean,
     online: Boolean,
+    model: String = "",
 ) {
-    renderBadge(tv, tvHint, aiAvailability(url, hasApiKey, online))
+    renderBadge(tv, tvHint, aiAvailability(url, hasApiKey, online, model))
 }

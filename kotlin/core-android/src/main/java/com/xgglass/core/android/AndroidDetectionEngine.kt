@@ -34,22 +34,31 @@ object AndroidDetectionEngine {
         options: DetectionOptions = DetectionOptions(),
     ): Result<DetectionResult> {
         return when (options.model) {
+            DetectionModel.YOLO -> runYoloOrFallback(jpegBytes, options)
             DetectionModel.MLKIT -> AndroidObjectDetector.detect(jpegBytes, options.copy(model = DetectionModel.MLKIT))
             DetectionModel.VISION_AI -> runVisionAi(jpegBytes, options, mlKitDraft = null)
             DetectionModel.HYBRID -> runHybrid(jpegBytes, options)
         }
     }
 
+    private suspend fun runYoloOrFallback(data: ByteArray, options: DetectionOptions): Result<DetectionResult> {
+        if (AndroidYoloDetector.isModelAvailable()) {
+            val yolo = AndroidYoloDetector.detect(data, options)
+            if (yolo.isSuccess) return yolo
+        }
+        return AndroidObjectDetector.detect(data, options.copy(model = DetectionModel.MLKIT))
+    }
+
     private suspend fun runHybrid(data: ByteArray, options: DetectionOptions): Result<DetectionResult> {
-        // Offline ML Kit first: fast, free, no network.
-        val mlKitResult = AndroidObjectDetector.detect(data, options.copy(model = DetectionModel.MLKIT))
-        val mlKit = mlKitResult.getOrNull()
-        if (mlKit?.items.isNullOrEmpty()) {
+        // Offline local detector first (YOLOv8n when bundled, else ML Kit): fast, free, no network.
+        val localResult = runYoloOrFallback(data, options)
+        val local = localResult.getOrNull()
+        if (local?.items.isNullOrEmpty()) {
             // No on-device objects: ask the cloud Vision model for context/hazard analysis.
             val aiResult = runVisionAi(data, options, mlKitDraft = null)
-            return if (aiResult.isSuccess) aiResult else mlKitResult
+            return if (aiResult.isSuccess) aiResult else localResult
         }
-        return mlKitResult
+        return localResult
     }
 
     private suspend fun runVisionAi(

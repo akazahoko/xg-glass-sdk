@@ -11,6 +11,7 @@ import com.xgglass.core.AudioSource
 import com.xgglass.core.CaptureOptions
 import com.xgglass.core.CapturedImage
 import com.xgglass.core.CropUpscaleOptions
+import com.xgglass.core.DepthAnalyzer
 import com.xgglass.core.DetectionModel
 import com.xgglass.core.DetectionOptions
 import com.xgglass.core.DisplayImage
@@ -360,9 +361,10 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         val raw = settings[KEY_DETECTION_MODEL]?.trim()?.lowercase()
             ?: settings[KEY_OCR_MODEL]?.trim()?.lowercase()
         return when (raw) {
+            "yolo", "yolov8", "yolov8n", "tflite" -> DetectionModel.YOLO
+            "mlkit" -> DetectionModel.MLKIT
             "vision-ai", "vision_ai", "ai", "llm", "online" -> DetectionModel.VISION_AI
-            "hybrid" -> DetectionModel.HYBRID
-            else -> DetectionModel.MLKIT
+            else -> DetectionModel.HYBRID
         }
     }
 
@@ -738,6 +740,9 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 var localCheckCount = 0
                 var localLatencyTotalMs = 0L
                 var localUrgentCount = 0
+                var depthCheckCount = 0
+                var depthLatencyTotalMs = 0L
+                var lastDepthCheckAtMs = 0L
                 var cloudCheckCount = 0
                 var cloudLatencyTotalMs = 0L
                 var lastCloudStartedAtMs = 0L
@@ -792,17 +797,24 @@ class BlindHelperEntry : UniversalAppEntrySimple {
 
                         val loopStart = System.currentTimeMillis()
 
-                        // 1) Fast on-device SDK Object Detection + SpatialMath (~15-30 FPS, $0 cost, offline)
+                        // 1) Fast on-device SDK Object Detection + SpatialMath (YOLOv8n when bundled, else ML Kit)
+                        var localUrgentFired = false
                         if (selectedDetectionModel != DetectionModel.VISION_AI) {
+                            val localBackendModel = if (selectedDetectionModel == DetectionModel.MLKIT) {
+                                DetectionModel.MLKIT
+                            } else {
+                                DetectionModel.YOLO
+                            }
                             val localResult = ctx.client.detectorExtraction(
                                 frameBytes,
                                 obstacleOptions.copy(
-                                    model = DetectionModel.MLKIT,
+                                    model = localBackendModel,
                                     languageHint = LanguageHelper.ocrLanguageHint(language),
                                 ),
                             )
                             localResult.onSuccess { det ->
                                 val detLatencyMs = det.latencyMs ?: (System.currentTimeMillis() - loopStart)
+                                val engineTag = if (det.usedModel == DetectionModel.YOLO) "YOLO" else "MLKit"
                                 localCheckCount += 1
                                 localLatencyTotalMs += detLatencyMs
                                 val topSpatial = det.items
@@ -820,6 +832,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                                     topSpatial?.first?.trackingId,
                                 )
                                 if (stabilized != null) {
+                                    localUrgentFired = true
                                     localUrgentCount += 1
                                     val message = formatSpatialWarning(stabilized, cantonese)
                                     val now = System.currentTimeMillis()
@@ -834,11 +847,11 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                                             AndroidHaptics.trigger(HapticPattern.WARNING)
                                         }
                                         ctx.log(
-                                            "Local obstacle ($detLatencyMs ms, zone=${stabilized.zone}, dist=${stabilized.distanceLevel}, pan=${"%.2f".format(stabilized.pan)}, ${stabilized.label}): $message"
+                                            "$engineTag obstacle ($detLatencyMs ms, zone=${stabilized.zone}, dist=${stabilized.distanceLevel}, pan=${"%.2f".format(stabilized.pan)}, ${stabilized.label}): $message"
                                         )
                                         if (ctx.client.capabilities.canDisplayText) {
                                             ctx.client.display(
-                                                "LOCAL ($detLatencyMs ms): $message",
+                                                "$engineTag ($detLatencyMs ms): $message",
                                                 DisplayOptions(),
                                             )
                                         }
@@ -848,15 +861,18 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                                             }
                                         }
                                     }
-                                } else if (config.apiKey.isBlank() || selectedDetectionModel == DetectionModel.MLKIT) {
+                                } else if (config.apiKey.isBlank() ||
+                                    selectedDetectionModel == DetectionModel.MLKIT ||
+                                    selectedDetectionModel == DetectionModel.YOLO
+                                ) {
                                     val now = System.currentTimeMillis()
                                     if (now - lastDemoDisplayAtMs >= 1_500L) {
                                         lastDemoDisplayAtMs = now
                                         if (ctx.client.capabilities.canDisplayText) {
                                             val statusText = if (cantonese) {
-                                                "本機安全 ($detLatencyMs ms, ${det.items.size} 物件)"
+                                                "本機安全 ($engineTag $detLatencyMs ms, ${det.items.size} 物件)"
                                             } else {
-                                                "Local clear ($detLatencyMs ms, ${det.items.size} obj)"
+                                                "Local clear ($engineTag $detLatencyMs ms, ${det.items.size} obj)"
                                             }
                                             ctx.client.display(statusText, DisplayOptions())
                                         }
@@ -865,9 +881,56 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                             }
                         }
 
-                        // 2) Background Cloud VLM context check every ~3.5s for stairs, curbs, wet floors
+                        // 1b) Offline Monocular Depth check (MiDaS-small) for blank walls, closed doors, pillars
+                        if (selectedDetectionModel != DetectionModel.VISION_AI &&
+                            !localUrgentFired &&
+                            (System.currentTimeMillis() - lastDepthCheckAtMs) >= 400L
+                        ) {
+                            lastDepthCheckAtMs = System.currentTimeMillis()
+                            val depthResult = ctx.client.estimateDepth(frameBytes)
+                            depthResult.onSuccess { depth ->
+                                depthCheckCount += 1
+                                depthLatencyTotalMs += depth.latencyMs
+                                val depthAlert = DepthAnalyzer.toSpatialAlert(depth)
+                                val stabilizedDepth = stabilizeSpatialAlert(depthAlert, trackingId = null)
+                                if (stabilizedDepth != null && stabilizedDepth.isUrgent) {
+                                    localUrgentCount += 1
+                                    val message = formatSpatialWarning(stabilizedDepth, cantonese)
+                                    val nowDepth = System.currentTimeMillis()
+                                    val sameAlert = message.equals(lastLocalAlert, ignoreCase = true)
+                                    val cooldownMs = if (sameAlert) 2_500L else 1_200L
+                                    if (nowDepth - lastLocalAlertAtMs >= cooldownMs) {
+                                        lastLocalAlert = message
+                                        lastLocalAlertAtMs = nowDepth
+                                        if (ctx.client.capabilities.canTriggerHaptics) {
+                                            ctx.client.triggerHaptic(HapticPattern.URGENT_DOUBLE)
+                                        } else {
+                                            AndroidHaptics.trigger(HapticPattern.WARNING)
+                                        }
+                                        val distStr = depth.centerDistanceM?.let { "%.1fm".format(it) } ?: "?"
+                                        ctx.log(
+                                            "DEPTH (${depth.latencyMs} ms, dist=$distStr, flat=${depth.isFlatCloseSurface}): $message"
+                                        )
+                                        if (ctx.client.capabilities.canDisplayText) {
+                                            ctx.client.display(
+                                                "DEPTH (${depth.latencyMs} ms): $message",
+                                                DisplayOptions(),
+                                            )
+                                        }
+                                        if (speakJob?.isActive != true) {
+                                            speakJob = launch {
+                                                speakOnly(ctx, message)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 2) Background Cloud VLM context check every ~3.5s for stairs, curbs, wet floors, walls/doors
                         val now = System.currentTimeMillis()
                         if (selectedDetectionModel != DetectionModel.MLKIT &&
+                            selectedDetectionModel != DetectionModel.YOLO &&
                             config.apiKey.isNotBlank() &&
                             cloudJob?.isActive != true &&
                             now - lastCloudStartedAtMs >= 3_500L
@@ -951,13 +1014,15 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                     obstacleState = ObstacleModeState.IDLE
                     val elapsedMs = (System.currentTimeMillis() - modeStartMs).coerceAtLeast(1L)
                     val elapsedSecTenths = (elapsedMs / 100L) / 10.0
-                    if (localCheckCount > 0 || cloudCheckCount > 0) {
+                    if (localCheckCount > 0 || depthCheckCount > 0 || cloudCheckCount > 0) {
                         val localFpsTenths = ((localCheckCount * 10_000L) / elapsedMs) / 10.0
                         val avgLocalMs = if (localCheckCount > 0) localLatencyTotalMs / localCheckCount else 0L
+                        val avgDepthMs = if (depthCheckCount > 0) depthLatencyTotalMs / depthCheckCount else 0L
                         val avgCloudMs = if (cloudCheckCount > 0) cloudLatencyTotalMs / cloudCheckCount else 0L
                         ctx.log(
                             "Hybrid obstacle summary (${elapsedSecTenths}s): " +
                                 "Local=$localCheckCount checks (~${localFpsTenths} FPS, avg ${avgLocalMs} ms, $localUrgentCount urgent), " +
+                                "Depth=$depthCheckCount checks (avg ${avgDepthMs} ms), " +
                                 "Cloud=$cloudCheckCount checks (avg ${avgCloudMs} ms)"
                         )
                     }
@@ -1028,7 +1093,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
     private fun stabilizeSpatialAlert(alert: SpatialAlert?, trackingId: Int?): SpatialAlert? {
         val now = System.currentTimeMillis()
         return synchronized(spatialTracks) {
-            val staleKeys = spatialTracks.filterValues { now - it.lastSeenAtMs > 1_000L }.keys
+            val staleKeys = spatialTracks.filterValues { now - it.lastSeenAtMs > 3_500L }.keys
             staleKeys.forEach(spatialTracks::remove)
             if (alert == null) {
                 null
@@ -1036,13 +1101,14 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 val key = trackingId?.let { "track-$it" }
                     ?: "${alert.label.lowercase()}-${alert.zone.name}"
                 val prev = spatialTracks[key]
-                val consecutive = if (prev != null && now - prev.lastSeenAtMs <= 750L) {
+                val consecutive = if (prev != null && now - prev.lastSeenAtMs <= 2_500L) {
                     prev.consecutiveFrames + 1
                 } else {
                     1
                 }
                 val lastAlert = prev?.lastAlertAtMs ?: 0L
-                val shouldAlert = consecutive >= 2 && now - lastAlert >= 2_500L
+                val requiredFrames = if (alert.distanceLevel == DistanceLevel.CLOSE) 1 else 2
+                val shouldAlert = consecutive >= requiredFrames && now - lastAlert >= 2_500L
                 spatialTracks[key] = SpatialTrack(
                     consecutiveFrames = consecutive,
                     lastSeenAtMs = now,
@@ -1062,14 +1128,28 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 HorizontalZone.RIGHT -> "右邊"
             }
             val noun = when (alert.label.lowercase()) {
-                "plant" -> "植物"
+                "plant", "potted plant" -> "盆栽"
                 "person" -> "人"
                 "bicycle", "bike" -> "單車"
                 "motorcycle" -> "電單車"
-                "car", "vehicle" -> "車"
+                "car", "vehicle", "bus", "truck" -> "車"
                 "chair" -> "椅"
-                "table" -> "檯"
-                "bag", "backpack", "luggage", "suitcase" -> "行李"
+                "couch" -> "梳化"
+                "bed" -> "床"
+                "bench" -> "長凳"
+                "table", "dining table" -> "檯"
+                "bag", "backpack", "handbag" -> "袋"
+                "luggage", "suitcase" -> "行李"
+                "tv", "laptop" -> "電腦"
+                "dog" -> "狗"
+                "cat" -> "貓"
+                "umbrella" -> "雨遮"
+                "refrigerator" -> "雪櫃"
+                "fire hydrant" -> "消防栓"
+                "stop sign" -> "停車牌"
+                "traffic light" -> "交通燈"
+                "wall_or_door" -> "牆或門"
+                "close_surface" -> "近距離障礙物"
                 else -> "障礙物"
             }
             if (isVeryClose) "${dir}好近有$noun" else "${dir}有$noun"
@@ -1080,15 +1160,33 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 HorizontalZone.RIGHT -> "on your right"
             }
             val noun = when (alert.label.lowercase()) {
-                "plant" -> "Plant"
+                "plant", "potted plant" -> "Plant"
                 "person" -> "Person"
                 "bicycle", "bike" -> "Bike"
                 "motorcycle" -> "Motorcycle"
-                "car", "vehicle" -> "Vehicle"
+                "car", "vehicle" -> "Car"
+                "bus" -> "Bus"
+                "truck" -> "Truck"
                 "chair" -> "Chair"
-                "table" -> "Table"
-                "bag", "backpack", "luggage", "suitcase" -> "Bag"
-                else -> "Obstacle"
+                "couch" -> "Couch"
+                "bed" -> "Bed"
+                "bench" -> "Bench"
+                "table", "dining table" -> "Table"
+                "backpack" -> "Backpack"
+                "handbag" -> "Bag"
+                "bag", "luggage", "suitcase" -> "Suitcase"
+                "tv" -> "TV"
+                "laptop" -> "Laptop"
+                "dog" -> "Dog"
+                "cat" -> "Cat"
+                "umbrella" -> "Umbrella"
+                "refrigerator" -> "Fridge"
+                "fire hydrant" -> "Fire hydrant"
+                "stop sign" -> "Stop sign"
+                "traffic light" -> "Traffic light"
+                "wall_or_door" -> "Wall or door"
+                "close_surface" -> "Close obstacle"
+                else -> alert.label.replaceFirstChar { it.uppercase() }.ifBlank { "Obstacle" }
             }
             if (isVeryClose) "Close $noun $dir" else "$noun $dir"
         }

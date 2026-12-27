@@ -3,6 +3,8 @@ package com.example.xgglassapp
 import android.content.Context
 import android.os.Bundle
 import android.util.Log
+import android.view.View
+import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
@@ -26,6 +28,7 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var etApiUrl: EditText
     private lateinit var etApiKey: EditText
     private lateinit var spModel: Spinner
+    private lateinit var etCustomModel: EditText
     private lateinit var spLanguage: Spinner
     private lateinit var spOcrModel: Spinner
     private lateinit var spDetectionModel: Spinner
@@ -82,6 +85,7 @@ class SettingsActivity : AppCompatActivity() {
             etApiUrl = findViewById(R.id.etApiUrl)
             etApiKey = findViewById(R.id.etApiKey)
             spModel = findViewById(R.id.spModel)
+            etCustomModel = findViewById(R.id.etCustomModel)
             spLanguage = findViewById(R.id.spLanguage)
             spOcrModel = findViewById(R.id.spOcrModel)
             spDetectionModel = findViewById(R.id.spDetectionModel)
@@ -106,7 +110,7 @@ class SettingsActivity : AppCompatActivity() {
             spDevice.adapter = ArrayAdapter(
                 this,
                 android.R.layout.simple_spinner_item,
-                devices.map { it to it },
+                devices.toList(),
             ).apply {
                 setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
             }
@@ -127,14 +131,34 @@ class SettingsActivity : AppCompatActivity() {
             // Load Rokid secret
             etRokidSecret.setText(settingsManager.getRokidSecret())
 
-            // Load model settings
-            setupSpinner(spModel, settingsManager.getModel(), listOf(
-                "Select Model" to "Select Model",
+            // Load model settings (supports preset HKUST vision models + editable Custom ID)
+            val modelPresets = listOf(
                 "gemini-2.5-flash-lite" to "gemini-2.5-flash-lite",
                 "gemini-2.5-flash" to "gemini-2.5-flash",
-                "claude-sonnet-4-20250514" to "claude-sonnet-4-20250514",
+                "gemini-3.8-flash" to "gemini-3.8-flash",
+                "gpt-4.1-mini" to "gpt-4.1-mini",
+                "gpt-4o-mini" to "gpt-4o-mini",
+                "qwen-vl" to "qwen-vl",
                 "Custom" to "Custom",
-            ))
+            )
+            val savedModel = settingsManager.getModel().trim()
+            val matchesPreset = modelPresets.any { it.second != "Custom" && it.second == savedModel }
+            val initialModelSelection = if (matchesPreset) savedModel else "Custom"
+            setupSpinner(spModel, initialModelSelection, modelPresets)
+            if (matchesPreset) {
+                etCustomModel.visibility = View.GONE
+            } else {
+                etCustomModel.visibility = View.VISIBLE
+                etCustomModel.setText(savedModel.takeUnless { it.equals("Custom", ignoreCase = true) } ?: "")
+            }
+            spModel.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                    val selected = parent?.getItemAtPosition(position)?.toString()
+                    etCustomModel.visibility = if (selected == "Custom") View.VISIBLE else View.GONE
+                }
+
+                override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+            }
 
             // Load language settings
             setupSpinner(spLanguage, settingsManager.getLanguage(), listOf(
@@ -152,10 +176,21 @@ class SettingsActivity : AppCompatActivity() {
 
             // Load object-detection model settings
             setupSpinner(spDetectionModel, settingsManager.getDetectionModel(), listOf(
+                "hybrid (YOLO + Cloud AI)" to "hybrid",
+                "yolo (On-device YOLOv8n offline)" to "yolo",
+                "mlkit (On-device ML Kit offline)" to "mlkit",
                 "ai (Vision AI online)" to "ai",
-                "hybrid" to "hybrid",
-                "mlkit (Obstacle / Object Detection)" to "mlkit",
             ))
+            spDetectionModel.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                    val selected = parent?.getItemAtPosition(position)?.toString() ?: return
+                    runCatching {
+                        renderDetectionBackend(tvBackend, tvBackendHint, detectionModelRaw(selected))
+                    }
+                }
+
+                override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+            }
 
             // Render the backend indicator from the effective detection model.
             // Read-only reflection of the shared [com.example.xgglassapp.Indicator] helpers
@@ -196,7 +231,17 @@ class SettingsActivity : AppCompatActivity() {
             settingsManager.setRokidSecret(etRokidSecret.text.toString())
 
             // Save model settings
-            settingsManager.setModel(spModel.selectedItem?.toString() ?: settingsManager.getModel())
+            val selectedModel = spModel.selectedItem?.toString() ?: settingsManager.getModel()
+            if (selectedModel == "Custom") {
+                val customModel = etCustomModel.text.toString().trim()
+                if (customModel.isEmpty()) {
+                    Toast.makeText(this, "Please enter a custom model name", Toast.LENGTH_SHORT).show()
+                    return
+                }
+                settingsManager.setModel(customModel)
+            } else {
+                settingsManager.setModel(selectedModel)
+            }
 
             // Save language settings
             settingsManager.setLanguage(languageRaw(spLanguage.selectedItem?.toString() ?: settingsManager.getLanguage()))
@@ -205,7 +250,11 @@ class SettingsActivity : AppCompatActivity() {
             settingsManager.setOcrModel(ocrModelRaw(spOcrModel.selectedItem?.toString() ?: settingsManager.getOcrModel()))
 
             // Save detection model settings (persist the raw token the logic reads)
-            settingsManager.setDetectionModel(detectionModelRaw(spDetectionModel.selectedItem?.toString() ?: settingsManager.getDetectionModel()))
+            val savedDetection = detectionModelRaw(spDetectionModel.selectedItem?.toString() ?: settingsManager.getDetectionModel())
+            settingsManager.setDetectionModel(savedDetection)
+            runCatching {
+                renderDetectionBackend(tvBackend, tvBackendHint, savedDetection)
+            }
 
             Toast.makeText(this, "Settings saved successfully", Toast.LENGTH_SHORT).show()
             Log.d("SettingsActivity", "Settings saved successfully")
@@ -258,9 +307,10 @@ class SettingsActivity : AppCompatActivity() {
     // tokens [BlindHelperEntry.resolveDetectionModel] reads, so the persisted value
     // and the resolved [com.xgglass.core.DetectionModel] stay in sync.
     private fun detectionModelRaw(selected: String): String = when (selected) {
-        "ai (Vision AI online)" -> "ai"
-        "hybrid" -> "hybrid"
-        "mlkit (Obstacle / Object Detection)" -> "mlkit"
+        "hybrid (YOLO + Cloud AI)", "hybrid" -> "hybrid"
+        "yolo (On-device YOLOv8n offline)", "yolo" -> "yolo"
+        "mlkit (On-device ML Kit offline)", "mlkit (Obstacle / Object Detection)", "mlkit" -> "mlkit"
+        "ai (Vision AI online)", "ai" -> "ai"
         else -> selected
     }
 

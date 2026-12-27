@@ -67,6 +67,10 @@ android {
         viewBinding = true
     }
 
+    androidResources {
+        noCompress += "tflite"
+    }
+
     // Keep APK size reasonable when Flutter is present (Frame integration).
     // Generate per-ABI APKs instead of one universal APK.
     splits {

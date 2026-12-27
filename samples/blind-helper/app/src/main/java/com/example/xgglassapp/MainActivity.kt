@@ -357,17 +357,33 @@ class MainActivity : AppCompatActivity() {
             // OCR backend, from the OCR-model setting.
             renderOcrBackend(tvOcrBackend, tvOcrBackendHint, settings?.getOcrModel() ?: "")
 
-            // AI-model availability: probe the endpoint on a background coroutine, then paint
+            // AI-model availability: probe /models on Dispatchers.IO with auth header, then paint
             // the badge on the main thread from the result.
-            scope.launch {
-                val apiKey = settings?.getApiKey() ?: ""
+            val apiUrl = settings?.getApiUrl()?.trim() ?: ""
+            val apiKey = settings?.getApiKey()?.trim() ?: ""
+            val model = settings?.getModel()?.trim() ?: ""
+            if (apiUrl.isBlank() || apiKey.isBlank()) {
                 renderAiAvailability(
                     tvAiModelBadge,
                     tvAiModelHint,
-                    settings?.getApiUrl() ?: "",
-                    apiKey.isNotEmpty(),
-                    probeAiOnline(settings?.getApiUrl() ?: ""),
+                    apiUrl,
+                    hasApiKey = apiKey.isNotEmpty(),
+                    online = false,
+                    model = model,
                 )
+            } else {
+                tvAiModelBadge.text = "Checking..."
+                scope.launch {
+                    val online = probeAiOnline(apiUrl, apiKey)
+                    renderAiAvailability(
+                        tvAiModelBadge,
+                        tvAiModelHint,
+                        apiUrl,
+                        hasApiKey = true,
+                        online = online,
+                        model = model,
+                    )
+                }
             }
         } catch (e: Exception) {
             Log.e("MainActivity", "Error rendering status badges", e)
@@ -375,25 +391,43 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Lightweight background probe of the configured AI API base URL.
+     * Lightweight background probe of the configured AI API `/models` endpoint.
      *
-     * Mirrors [ApiHealthWorker.checkApiConnectivity]: a GET against the endpoint with short
-     * timeouts. Returns false for an empty URL, DNS failures, timeouts or any non-2xx response.
+     * Runs on [Dispatchers.IO] and includes the endpoint's auth header (`api-key` for Azure /
+     * HKUST GenAI, `Authorization: Bearer` otherwise). Never logs the API key.
      */
-    private suspend fun probeAiOnline(url: String): Boolean {
-        if (url.isBlank()) return false
+    private suspend fun probeAiOnline(url: String, apiKey: String): Boolean = withContext(Dispatchers.IO) {
+        if (url.isBlank()) return@withContext false
+        val trimmed = url.trim().trimEnd('/')
+        val probeUrl = if (trimmed.endsWith("/chat/completions")) {
+            trimmed.removeSuffix("/chat/completions") + "/models"
+        } else {
+            "$trimmed/models"
+        }
         try {
-            val uri = URL(url)
-            val connection = uri.openConnection() as HttpURLConnection
+            val connection = URL(probeUrl).openConnection() as HttpURLConnection
             try {
-                connection.connectTimeout = 3000
-                connection.readTimeout = 3000
-                return connection.responseCode in 200..299
+                connection.requestMethod = "GET"
+                connection.connectTimeout = 5000
+                connection.readTimeout = 5000
+                if (apiKey.isNotBlank()) {
+                    if (probeUrl.contains("azure-api.net", ignoreCase = true)) {
+                        connection.setRequestProperty("api-key", apiKey)
+                    } else {
+                        connection.setRequestProperty("Authorization", "Bearer $apiKey")
+                    }
+                }
+                val code = connection.responseCode
+                if (code !in 200..299) {
+                    Log.w("MainActivity", "AI probe HTTP $code for $probeUrl")
+                }
+                code in 200..299
             } finally {
                 connection.disconnect()
             }
         } catch (e: Exception) {
-            return false
+            Log.w("MainActivity", "AI probe failed: ${e::class.simpleName}: ${e.message}")
+            false
         }
     }
 

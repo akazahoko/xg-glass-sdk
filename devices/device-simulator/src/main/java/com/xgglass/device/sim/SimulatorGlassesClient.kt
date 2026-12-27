@@ -22,6 +22,7 @@ import com.xgglass.core.BaseGlassesClient
 import com.xgglass.core.CaptureOptions
 import com.xgglass.core.CapturedImage
 import com.xgglass.core.ConnectionState
+import com.xgglass.core.DepthEstimate
 import com.xgglass.core.DeviceCapabilities
 import com.xgglass.core.DisplayImage
 import com.xgglass.core.DisplayImageOptions
@@ -45,8 +46,10 @@ import com.xgglass.core.VideoFrame
 import com.xgglass.core.VideoFrameEncoding
 import com.xgglass.core.VideoStreamOptions
 import com.xgglass.core.VideoStreamSession
+import com.xgglass.core.android.AndroidDepthEstimator
 import com.xgglass.core.android.AndroidHaptics
 import com.xgglass.core.android.AndroidMultilingualTts
+import com.xgglass.core.android.AndroidObjectDetector
 import com.xgglass.core.android.AndroidOcrEngine
 import com.xgglass.core.android.AndroidDetectionEngine
 import com.xgglass.core.android.openAndroidMicrophone
@@ -169,6 +172,7 @@ class SimulatorGlassesClient(
         emitLog("Simulator: connect (no-op)")
         AndroidHaptics.init(activity.applicationContext)
         AndroidMultilingualTts.init(activity.applicationContext)
+        AndroidObjectDetector.init(activity.applicationContext)
 
         if (useVideoSource) {
             initVideoSource()
@@ -918,6 +922,9 @@ class SimulatorGlassesClient(
 
     override suspend fun detectorExtraction(data: ByteArray, options: DetectionOptions): Result<DetectionResult> =
         AndroidDetectionEngine.detect(data, options)
+
+    override suspend fun estimateDepth(data: ByteArray): Result<DepthEstimate> =
+        AndroidDepthEstimator.estimate(data)
 
 }
 

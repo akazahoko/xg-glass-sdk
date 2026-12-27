@@ -104,4 +104,153 @@ class VisionAssistCoreTest {
         assertEquals(AssistMode.ENLARGE, plain.mode)
         assertNull(plain.targetObject)
     }
+
+    @Test
+    fun `yolo decoder parses channels-first letterboxed boxes`() {
+        // Output shape [1, 84, 2] for orig 640x480 letterboxed into 640x640 (scale=1, padX=0, padY=80)
+        val dim1 = 84
+        val dim2 = 2
+        val out = FloatArray(dim1 * dim2)
+        // Box 0: dining table (class 60) centered in letterbox (320, 320), 320x240 -> orig y: (200..440)-80 = 120..360 => 0.25..0.75
+        out[0 * dim2 + 0] = 320f
+        out[1 * dim2 + 0] = 320f
+        out[2 * dim2 + 0] = 320f
+        out[3 * dim2 + 0] = 240f
+        out[(4 + 60) * dim2 + 0] = 0.88f
+
+        // Box 1: chair (class 56) on left side, normalized 0..100? pixel coords in 640x640
+        out[0 * dim2 + 1] = 128f
+        out[1 * dim2 + 1] = 320f
+        out[2 * dim2 + 1] = 128f
+        out[3 * dim2 + 1] = 192f
+        out[(4 + 56) * dim2 + 1] = 0.72f
+
+        val items = YoloPostProcessor.decodeYolov8(
+            output = out,
+            dim1 = dim1,
+            dim2 = dim2,
+            inputWidth = 640,
+            inputHeight = 640,
+            origWidth = 640,
+            origHeight = 480,
+            padX = 0f,
+            padY = 80f,
+            scale = 1.0f,
+        )
+        assertEquals(2, items.size)
+        assertEquals("dining table", items[0].label)
+        assertEquals(0.25f, items[0].box.left, 0.01f)
+        assertEquals(0.75f, items[0].box.right, 0.01f)
+        assertEquals(0.25f, items[0].box.top, 0.01f)
+        assertEquals(0.75f, items[0].box.bottom, 0.01f)
+        assertEquals("chair", items[1].label)
+        assertTrue(items[1].box.right < 0.35f)
+    }
+
+    @Test
+    fun `yolo decoder parses channels-last normalized coords`() {
+        val dim1 = 1
+        val dim2 = 84
+        val out = FloatArray(dim1 * dim2)
+        // Normalized cx=0.5, cy=0.5, w=0.5, h=0.5 -> person (class 0)
+        out[0] = 0.5f
+        out[1] = 0.5f
+        out[2] = 0.5f
+        out[3] = 0.5f
+        out[4 + 0] = 0.91f
+
+        val items = YoloPostProcessor.decodeYolov8(
+            output = out,
+            dim1 = dim1,
+            dim2 = dim2,
+            inputWidth = 640,
+            inputHeight = 640,
+            origWidth = 640,
+            origHeight = 640,
+            padX = 0f,
+            padY = 0f,
+            scale = 1.0f,
+        )
+        assertEquals(1, items.size)
+        assertEquals("person", items[0].label)
+        assertEquals(0.25f, items[0].box.left, 0.01f)
+        assertEquals(0.75f, items[0].box.right, 0.01f)
+    }
+
+    @Test
+    fun `yolo decoder applies nms and filters low confidence and tiny boxes`() {
+        val dim1 = 84
+        val dim2 = 4
+        val out = FloatArray(dim1 * dim2)
+        // Box 0: high-conf person
+        out[0 * dim2 + 0] = 320f; out[1 * dim2 + 0] = 320f; out[2 * dim2 + 0] = 200f; out[3 * dim2 + 0] = 300f
+        out[(4 + 0) * dim2 + 0] = 0.90f
+        // Box 1: heavily overlapping duplicate person (lower conf -> should be suppressed by NMS)
+        out[0 * dim2 + 1] = 325f; out[1 * dim2 + 1] = 320f; out[2 * dim2 + 1] = 200f; out[3 * dim2 + 1] = 300f
+        out[(4 + 0) * dim2 + 1] = 0.65f
+        // Box 2: below confidence threshold
+        out[0 * dim2 + 2] = 100f; out[1 * dim2 + 2] = 100f; out[2 * dim2 + 2] = 200f; out[3 * dim2 + 2] = 200f
+        out[(4 + 56) * dim2 + 2] = 0.20f
+        // Box 3: tiny distant object (below minAreaRatio and minHeightRatio)
+        out[0 * dim2 + 3] = 550f; out[1 * dim2 + 3] = 100f; out[2 * dim2 + 3] = 20f; out[3 * dim2 + 3] = 20f
+        out[(4 + 2) * dim2 + 3] = 0.95f
+
+        val items = YoloPostProcessor.decodeYolov8(
+            output = out,
+            dim1 = dim1,
+            dim2 = dim2,
+            inputWidth = 640,
+            inputHeight = 640,
+            origWidth = 640,
+            origHeight = 640,
+            padX = 0f,
+            padY = 0f,
+            scale = 1.0f,
+            confidenceThreshold = 0.35f,
+        )
+        assertEquals(1, items.size)
+        assertEquals("person", items[0].label)
+        assertEquals(0.90f, items[0].confidence, 0.001f)
+    }
+
+    @Test
+    fun `depth analyzer detects flat close wall or door`() {
+        val w = 30
+        val h = 30
+        val map = FloatArray(w * h) { 950f }
+        val est = DepthAnalyzer.analyzeInverseDepth(map, w, h, latencyMs = 45L)
+        assertTrue(est.isFlatCloseSurface)
+        assertEquals(HorizontalZone.CENTER, est.blockingZone)
+        val alert = assertNotNull(DepthAnalyzer.toSpatialAlert(est))
+        assertEquals("wall_or_door", alert.label)
+        assertEquals(DistanceLevel.CLOSE, alert.distanceLevel)
+        assertTrue(alert.isUrgent)
+    }
+
+    @Test
+    fun `depth analyzer detects localized close center obstacle`() {
+        val w = 30
+        val h = 30
+        val map = FloatArray(w * h) { idx ->
+            val x = idx % w
+            if (x in 11..19) 920f else 250f
+        }
+        val est = DepthAnalyzer.analyzeInverseDepth(map, w, h, latencyMs = 50L)
+        assertFalse(est.isFlatCloseSurface)
+        assertEquals(HorizontalZone.CENTER, est.blockingZone)
+        val alert = assertNotNull(DepthAnalyzer.toSpatialAlert(est))
+        assertEquals("close_surface", alert.label)
+        assertTrue(alert.isUrgent)
+    }
+
+    @Test
+    fun `depth analyzer stays quiet on open hallway`() {
+        val w = 30
+        val h = 30
+        val map = FloatArray(w * h) { 260f }
+        val est = DepthAnalyzer.analyzeInverseDepth(map, w, h, latencyMs = 40L)
+        assertFalse(est.isFlatCloseSurface)
+        assertNull(est.blockingZone)
+        assertNull(DepthAnalyzer.toSpatialAlert(est))
+    }
 }

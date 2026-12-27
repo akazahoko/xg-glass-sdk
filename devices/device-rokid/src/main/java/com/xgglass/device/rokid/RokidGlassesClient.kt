@@ -40,6 +40,8 @@ import com.xgglass.core.OcrOptions
 import com.xgglass.core.OcrResult
 import com.xgglass.core.DetectionOptions
 import com.xgglass.core.DetectionResult
+import com.xgglass.core.DepthEstimate
+import com.xgglass.core.android.AndroidDepthEstimator
 import com.xgglass.core.android.AndroidOcrEngine
 import com.xgglass.core.android.AndroidDetectionEngine
 import com.xgglass.core.android.playPcmViaAudioTrack
@@ -218,6 +220,9 @@ class RokidGlassesClient(
 
     override suspend fun detectorExtraction(data: ByteArray, options: DetectionOptions): Result<DetectionResult> =
         AndroidDetectionEngine.detect(data, options)
+
+    override suspend fun estimateDepth(data: ByteArray): Result<DepthEstimate> =
+        AndroidDepthEstimator.estimate(data)
 
     override suspend fun display(text: String, options: DisplayOptions): Result<Unit> {
         val session = connection

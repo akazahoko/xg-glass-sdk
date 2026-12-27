@@ -2,6 +2,8 @@ package com.xgglass.core.android
 
 import android.content.Context
 import android.graphics.BitmapFactory
+import android.media.ExifInterface
+import android.os.Build
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.objects.DetectedObject
 import com.google.mlkit.vision.objects.ObjectDetection
@@ -12,6 +14,7 @@ import com.xgglass.core.DetectionModel
 import com.xgglass.core.DetectionOptions
 import com.xgglass.core.DetectionResult
 import com.xgglass.core.DetectedItem
+import java.io.ByteArrayInputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -23,8 +26,9 @@ object AndroidObjectDetector {
     @Volatile
     private var detector: ObjectDetector? = null
 
-    fun init(@Suppress("UNUSED_PARAMETER") context: Context) {
-        // Retained for API symmetry and application-level lifecycle initialization.
+    fun init(context: Context) {
+        AndroidYoloDetector.init(context)
+        AndroidDepthEstimator.init(context)
     }
 
     private fun getOrCreateDetector(): ObjectDetector {
@@ -32,7 +36,7 @@ object AndroidObjectDetector {
         return synchronized(this) {
             detector?.let { it } ?: run {
                 val options = ObjectDetectorOptions.Builder()
-                    .setDetectorMode(ObjectDetectorOptions.STREAM_MODE)
+                    .setDetectorMode(ObjectDetectorOptions.SINGLE_IMAGE_MODE)
                     .enableMultipleObjects()
                     .enableClassification()
                     .build()
@@ -52,11 +56,13 @@ object AndroidObjectDetector {
         val bitmap = withContext(Dispatchers.Default) {
             BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size)
         } ?: return Result.failure(IllegalStateException("Failed to decode frame JPEG"))
+        val rotationDegrees = readExifRotationDegrees(jpegBytes)
         return try {
-            val width = bitmap.width.coerceAtLeast(1)
-            val height = bitmap.height.coerceAtLeast(1)
+            val swapDims = rotationDegrees == 90 || rotationDegrees == 270
+            val width = (if (swapDims) bitmap.height else bitmap.width).coerceAtLeast(1)
+            val height = (if (swapDims) bitmap.width else bitmap.height).coerceAtLeast(1)
             val objects = suspendCancellableCoroutine<List<DetectedObject>> { cont ->
-                getOrCreateDetector().process(InputImage.fromBitmap(bitmap, 0))
+                getOrCreateDetector().process(InputImage.fromBitmap(bitmap, rotationDegrees))
                     .addOnSuccessListener { if (cont.isActive) cont.resume(it) }
                     .addOnFailureListener { if (cont.isActive) cont.resumeWithException(it) }
             }
@@ -102,10 +108,25 @@ object AndroidObjectDetector {
         }
     }
 
+    private fun readExifRotationDegrees(jpegBytes: ByteArray): Int {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return 0
+        return runCatching {
+            val exif = ExifInterface(ByteArrayInputStream(jpegBytes))
+            when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                ExifInterface.ORIENTATION_ROTATE_90 -> 90
+                ExifInterface.ORIENTATION_ROTATE_180 -> 180
+                ExifInterface.ORIENTATION_ROTATE_270 -> 270
+                else -> 0
+            }
+        }.getOrDefault(0)
+    }
+
     fun close() {
         synchronized(this) {
             runCatching { detector?.close() }
             detector = null
         }
+        AndroidYoloDetector.close()
+        AndroidDepthEstimator.close()
     }
 }
