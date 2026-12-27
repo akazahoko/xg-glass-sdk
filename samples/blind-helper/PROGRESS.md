@@ -184,7 +184,7 @@ Cloud-only VLM (~1 check/s) is borderline for slow walking and too slow for fast
 | **2.1** Build app skeleton | CHEUNG Chin Ho | ✅ Done | `samples/blind-helper/` structure, `SettingsManager` + `SettingsActivity`, OCR dropdown, test photo picker. |
 | **2.2** Implement functions | CHAU Sai Fung | 🟡 Partial | All 5 core modes + gestures + tap-to-interrupt TTS + Demo Mode done. Target-object enlarge, configurable obstacle sensitivity/range, retry prompt, and safety disclaimer still TODO. |
 | **2.3** Debug | FONG Ka Po | 🟡 Partial | Core bugs fixed; need end-to-end emulator smoke test after Phase A, fix `xg-glass run --sim` duplicating `buildConfigField`, and test on physical glasses. |
-| **3.1–3.3** AI eval, UX & edge cases | All | 🟡 Partial | Initial findings logged (Section 3). Need custom HKUST `.mp4` dataset, 5-model benchmark table, Hybrid Obstacle benchmarks, volunteer UX eval, and edge-case testing. |
+| **3.1–3.3** AI eval, UX & edge cases | All | 🟡 Partial | Initial 6-model Vision AI benchmark table (60 calls) complete in `benchmarks/results/benchmark_summary.md`. Need Part A2 Hybrid Obstacle benchmarks, custom HKUST `.mp4` dataset, volunteer UX eval, and edge-case testing. |
 | **4.1–4.3** SDK docs | All | 🟡 Partial | `ocr.md` updated for `AndroidOcrEngine`; still need API reference docs for `VisionAiClient`, `AndroidObjectDetector`, `SpatialMath`, `IntentParser`, and final review. |
 
 ---
@@ -223,6 +223,26 @@ Cloud-only VLM (~1 check/s) is borderline for slow walking and too slow for fast
   - **Small Chinese character errors:** `鐵板孔雀鮑魚` → `鹼板孔雀熱鱼`, `高菜山椒魚苗炒飯` → `高蘭山收魚炒飯`, `味噌汁` → `味喇汁`.
   - **UX problem:** Reading **1,148 characters verbatim (2m16s)** is far too slow and overwhelming for a blind user.
 
+### D. 6-Model Vision AI Benchmark (2026-12-27, 60 Calls via HKUST GenAI)
+- **Harness:** [`benchmarks/run_model_benchmark.py`](benchmarks/run_model_benchmark.py) (reusable stdlib + Pillow script, `2` runs × `5` image-tasks = `10` calls/model, `60/60` succeeded).
+- **Full results:** [`benchmarks/results/benchmark_summary.md`](benchmarks/results/benchmark_summary.md) & [`benchmarks/results/benchmark_raw.csv`](benchmarks/results/benchmark_raw.csv).
+- **Test inputs:** `20261227_200744.jpg` (desk/fine text scene, all 4 tasks, gitignored) and `menu_wagyu.jpg` (43 KB bilingual 2-column menu, `ocr_yue`, gitignored).
+
+| Model | Avg Latency (ms) | Obstacle (`obstacle_yue`) | Menu OCR (`menu_wagyu.jpg`) | Cantonese Quality | Verdict |
+|---|---:|---:|---|---|---|
+| **`gemini-2.5-flash-lite`** | **1537 ms** | 1254 ms (`SAFE`) | **1785 ms** — accurate `$1,180`/`$780`/`$680`/`+$118`, 0 hallucinations (missed right col) | Very natural HK Cantonese | **Best overall default** |
+| **`gemini-3.8-flash`** | 5792 ms | 4730 ms (`SAFE`) | **7088 ms** — **best accuracy:** both cols (`$780` left, `$980` right + abalone, `+$118`) + all 4 desk texts | Best HK Cantonese + UX prompt | **Best for High-Accuracy OCR**, too slow for live walking |
+| **`gemini-2.5-flash`** | 3444 ms | 1557 ms (`SAFE`) | **4384 ms — truncated on both runs** (`finish_reason=length`, `1020/1024` thinking tokens) | Natural HK Cantonese | Needs `max_tokens >= 2048` due to thinking tokens |
+| **`gpt-4.1-mini`** | 2297 ms | 1470 ms (`SAFE`) | **2696 ms** — `$1,180`/`$680` run 1; dish/price errors (`$890`) run 2 | Good Cantonese | Decent backup, weaker on dense menus |
+| **`gpt-4o-mini`** | 2864 ms | 2534 ms (`SAFE`) | **2582 ms — fabricated dish prices** (`$78`, `$198`, `$580`) + **8,696–14,363** prompt tokens | Written Mandarin + bullets | **Not recommended** (cost + price hallucinations) |
+| **`qwen-vl`** *(HKUST local)* | **516 ms** | **117 ms** (`SAFE`) | **1206 ms — fabricated dish prices** (`$680` salad, `$380` sushi, `$60/$80` steak) | Awkward phrasing (`玩偶`) | **Ultra-fast (~117 ms)** for cloud obstacle checks, **not for OCR** |
+| *(Earlier run)* `deepseek/deepseek-v4-flash` | — | — | **HTTP 404** (no image input support on HKUST endpoint) | — | Text-only on HKUST GenAI |
+
+**Key takeaways:**
+1. **Default choice justified by data:** `gemini-2.5-flash-lite` gives the best balance of speed (`1.5 s`), natural HK Cantonese, and zero price hallucinations.
+2. **Task-specific routing opportunity:** Pair `gemini-2.5-flash-lite` (scene/Q&A) with optional `gemini-3.8-flash` (dense 2-column OCR) and on-device ML Kit (+ fast `qwen-vl` ~117 ms or Flash-Lite) for obstacle mode.
+3. **Safety & truncation findings:** `gpt-4o-mini` and `qwen-vl` fabricated menu prices on a real 43 KB photo (high risk for blind users), and `gemini-2.5-flash` truncated both menu runs even at `max_tokens = 1024` due to hidden thinking tokens.
+
 ---
 
 ## 4. What To Do Next (Prioritized Roadmap)
@@ -241,7 +261,7 @@ Cloud-only VLM (~1 check/s) is borderline for slow walking and too slow for fast
   - Keeps fast offline **ML Kit OCR** for short signs/labels (`<= 150 chars`).
   - Routes long/dense text (`> 150 chars`) or suspicious price typos to **Vision AI** (`detail = "high"`) to verify prices and speak a **10–15 s summary** + prompt for **`Ask Question (Voice)`**, with a 160-char offline preview fallback.
 
-### Priority 3 — Model Benchmark Table (for 13 Jan Report & 27 Jan Poster)
+### Priority 3 — Model Benchmark Table *(Initial 6-model benchmark completed 2026-12-27 — expand with campus obstacle/sign photos)*
 Run the exact same test images and walking clips across:
 - `gemini-2.5-flash-lite`
 - `gemini-2.5-flash`

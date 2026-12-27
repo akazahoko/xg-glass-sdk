@@ -1,0 +1,76 @@
+timestamp,model,task,image,run,ok,http_status,latency_ms,payload_kb,prompt_tokens,completion_tokens,finish_reason,response_text,error
+2026-12-27T12:24:15+00:00,gemini-2.5-flash-lite,describe_en,20261227_200744.jpg,1,True,200,1186,49.2,124,26,stop,"In front of you is a desk with a computer monitor, a keyboard, and several anime figurines. There are no immediate obstacles.",
+2026-12-27T12:24:16+00:00,gemini-2.5-flash-lite,describe_en,20261227_200744.jpg,2,True,200,1460,49.2,124,36,stop,"You are facing a desk with a computer monitor, keyboard, and several anime figurines. A charging brick is to your left, and the edge of the desk is a potential obstacle.",
+2026-12-27T12:24:18+00:00,gemini-2.5-flash-lite,describe_yue,20261227_200744.jpg,1,True,200,1571,49.2,144,32,stop,你前面見到一張書檯，上面有電腦、鍵盤、幾件擺設公仔，右邊有一張動漫風格嘅墊。,
+2026-12-27T12:24:19+00:00,gemini-2.5-flash-lite,describe_yue,20261227_200744.jpg,2,True,200,1328,49.2,144,28,stop,你前面有個鍵盤，上面有幾個手辦公仔，左邊有個充電器，右邊係一個滑鼠墊。,
+2026-12-27T12:24:21+00:00,gemini-2.5-flash-lite,ocr_yue,20261227_200744.jpg,1,True,200,1884,72.1,1964,90,stop,畫面有一個電腦螢幕，螢幕下方有一張印有動漫圖案嘅滑鼠墊，上面寫住「Flachiware」。鍵盤前面有一塊木製嘅腕托，鍵盤上面同後面放咗幾個人偶公仔，其中一個係身穿藍色裙嘅少女。鍵盤下面仲有一張寫住「ITTORI GOTOH」同「IKUYO KITA」嘅卡。,
+2026-12-27T12:24:23+00:00,gemini-2.5-flash-lite,ocr_yue,20261227_200744.jpg,2,True,200,1863,72.1,1964,65,stop,畫面主要係一張電腦枱，上面放咗好多動漫Figure，仲有一部電腦 mon、鍵盤同埋滑鼠墊。另外仲見到有充電器同埋啲線。最前面有一張寫住「ITTORI GOTOH」同埋「IKUYO KITA」嘅卡。,
+2026-12-27T12:24:24+00:00,gemini-2.5-flash-lite,obstacle_yue,20261227_200744.jpg,1,True,200,1317,18.3,241,1,stop,SAFE,
+2026-12-27T12:24:25+00:00,gemini-2.5-flash-lite,obstacle_yue,20261227_200744.jpg,2,True,200,1192,18.3,241,1,stop,SAFE,
+2026-12-27T12:24:27+00:00,gemini-2.5-flash-lite,ocr_yue,menu_wagyu.jpg,1,True,200,1870,43.1,1448,118,stop,呢個係「熊本和牛夏至饗宴」一人份套餐。套餐包括熊本水果蕃茄沙律、牡丹蝦刺身、午魚一夜干、熊本和牛厚燒或者薄燒，仲有高菜山椒魚苗炒飯、炒野菜味噌湯同埋白桃奶凍。價錢方面，原價係港幣一千一百八十蚊，而家有優惠，特價七百八十蚊，會員 redemption 價係六百八十蚊。另外可以加一百十八蚊享三杯梅酒。,
+2026-12-27T12:24:29+00:00,gemini-2.5-flash-lite,ocr_yue,menu_wagyu.jpg,2,True,200,1700,43.1,1448,74,stop,"呢個係「熊本和牛夏至饗宴」，一個人份。價錢由原價 HK$1,180 起，特價 HK$780，會員 Redeem 價 HK$680。另外加 HK$118 可以有三杯梅酒。有興趣可以再問我關於餐點嘅詳情。",
+2026-12-27T12:24:31+00:00,gemini-2.5-flash,describe_en,20261227_200744.jpg,1,True,200,2398,49.2,124,270,stop,"A computer desk is in front of you with a monitor, keyboard, and mouse. Several anime figurines are displayed around the monitor, so be mindful of them.",
+2026-12-27T12:24:34+00:00,gemini-2.5-flash,describe_en,20261227_200744.jpg,2,True,200,2704,49.2,124,358,stop,"You are facing a cluttered computer desk with a computer monitor, keyboard, and many anime figures. Be careful of the numerous figures spread across the desk and a charger on your far left.",
+2026-12-27T12:24:38+00:00,gemini-2.5-flash,describe_yue,20261227_200744.jpg,1,True,200,4308,49.2,144,669,stop,你前面係張擺滿嘢嘅電腦枱，正前方有部螢幕同鍵盤，周圍放咗好多公仔擺設，郁手時要小心呀。,
+2026-12-27T12:24:44+00:00,gemini-2.5-flash,describe_yue,20261227_200744.jpg,2,True,200,5827,49.2,144,1007,stop,你前面係一張書枱，上面擺咗部電腦螢幕同鍵盤，仲有好多公仔擺設。,
+2026-12-27T12:24:48+00:00,gemini-2.5-flash,ocr_yue,20261227_200744.jpg,1,True,200,4249,72.1,1964,740,stop,畫面入面，鍵盤前面有張卡，上面寫住「HITORI GOTOH」同埋「IKUYO KITA」。鼠標墊上面見到「Hachiware」嘅字樣，而顯示器就係「msi」牌子。成個畫面都冇任何價錢資訊。,
+2026-12-27T12:24:51+00:00,gemini-2.5-flash,ocr_yue,20261227_200744.jpg,2,True,200,3067,72.1,1964,476,stop,畫面入面見到幾段文字。mon貼左下角有「msi」嘅商標。鍵盤下面有張卡，上面寫住「HITORI GOTOH」同埋「IKUYO KITA」。滑鼠墊上面有個名係「Hachiware」。成張相都冇任何價錢資料。,
+2026-12-27T12:24:53+00:00,gemini-2.5-flash,obstacle_yue,20261227_200744.jpg,1,True,200,1531,18.3,241,189,stop,SAFE,
+2026-12-27T12:24:54+00:00,gemini-2.5-flash,obstacle_yue,20261227_200744.jpg,2,True,200,1583,18.3,241,274,stop,SAFE,
+2026-12-27T12:24:59+00:00,gemini-2.5-flash,ocr_yue,menu_wagyu.jpg,1,True,200,4398,43.1,1448,1020,length,呢個係櫻田嘅「熊本和牛夏至饗宴」，一人前套餐。菜式主要包括熊本水果蕃茄沙律、牡丹蝦刺身、高菜山椒,
+2026-12-27T12:25:03+00:00,gemini-2.5-flash,ocr_yue,menu_wagyu.jpg,2,True,200,4371,43.1,1448,1020,length,"櫻田餐廳嘅熊本和牛夏至饗宴餐牌。餐牌有兩款一人前套餐。
+左邊嗰款套餐，原價港幣一千一百八十蚊",
+2026-12-27T12:25:07+00:00,gemini-3.8-flash,describe_en,20261227_200744.jpg,1,True,200,3610,49.2,322,257,stop,"Directly in front of you is a desk with a keyboard and wooden wrist rest, flanked by a mouse on the right and a power plug on the far left. Behind the keyboard sits a computer monitor, with numerous small figurines and loose cables crowded across the surface.",
+2026-12-27T12:25:10+00:00,gemini-3.8-flash,describe_en,20261227_200744.jpg,2,True,200,3156,49.2,322,279,stop,"You are at a desk with a keyboard, wooden wrist rest, and mouse directly in front of you, facing a computer monitor. Take care reaching forward, as several delicate figurines and tangled cables sit directly behind the keyboard.",
+2026-12-27T12:25:20+00:00,gemini-3.8-flash,describe_yue,20261227_200744.jpg,1,True,200,10083,49.2,342,762,stop,你正前面係一個電腦鍵盤同木手枕，右邊有滑鼠，左邊立住一個黑色充電器。鍵盤後面排滿咗動漫模型公仔同雜亂電線，再後面係電腦螢幕，伸手向前時要小心避免撞跌啲公仔。,
+2026-12-27T12:25:26+00:00,gemini-3.8-flash,describe_yue,20261227_200744.jpg,2,True,200,6062,49.2,342,438,stop,你正前方枱面擺咗個鍵盤，正後方有一排動漫模型同電腦螢幕。鍵盤左邊立住個黑色插頭，模型附近亦有好多電線，伸手嗰陣要小心整跌。,
+2026-12-27T12:25:31+00:00,gemini-3.8-flash,ocr_yue,20261227_200744.jpg,1,True,200,4883,72.1,1258,392,stop,呢度係一張電腦枱，前面嘅動漫小卡印有英文人名 HITORI GOTOH 同埋 IKUYO KITA，電腦螢幕牌子係 msi，滑鼠墊寫住 Hachiware。螢幕入面嘅細字太遠睇唔清楚，相入面亦都冇價錢。你可以用語音再問我其他細節。,
+2026-12-27T12:25:37+00:00,gemini-3.8-flash,ocr_yue,20261227_200744.jpg,2,True,200,6490,72.1,1258,744,stop,畫面係一張擺咗好多動漫手辦公仔同鍵盤嘅書枱，冇任何價錢。睇到最清晰嘅文字係枱底卡片上嘅角色英文名 HITORI GOTOH 同 IKUYO KITA，仲有電腦螢幕嘅 msi 標誌。螢幕入面嘅文字太遠太細睇唔清楚。你可以用語音問問題查詢其他細節。,
+2026-12-27T12:25:41+00:00,gemini-3.8-flash,obstacle_yue,20261227_200744.jpg,1,True,200,3121,18.3,439,107,stop,SAFE,
+2026-12-27T12:25:47+00:00,gemini-3.8-flash,obstacle_yue,20261227_200744.jpg,2,True,200,6340,18.3,439,457,stop,SAFE,
+2026-12-27T12:25:55+00:00,gemini-3.8-flash,ocr_yue,menu_wagyu.jpg,1,True,200,7777,43.1,1222,623,stop,呢度係櫻田嘅熊本和牛夏至饗宴一人前餐牌，分左右兩款鐵板燒套餐，包牡丹蝦刺身、和牛、海鮮同炒飯等等。左邊套餐優惠價七百八十蚊，右邊多咗鮑魚同甘鯛，優惠價九百八十蚊，亦可以加一百一十八蚊配三杯梅酒。如果想知道詳細菜式，你可以用語音問我。,
+2026-12-27T12:26:01+00:00,gemini-3.8-flash,ocr_yue,menu_wagyu.jpg,2,True,200,6398,43.1,1222,469,stop,呢度係櫻田嘅「熊本和牛夏至饗宴一人前」套餐餐牌，分左右兩款。左邊有和牛厚燒或薄燒，特價七百八十蚊；右邊多咗鐵板鮑魚同立鱗燒，特價九百八十蚊。另外加一百一十八蚊可以配三杯梅酒。如果想聽邊個套餐嘅詳細菜式，你可以隨時用語音問我。,
+2026-12-27T12:26:04+00:00,gpt-4o-mini,describe_en,20261227_200744.jpg,1,True,200,3119,49.2,2902,42,stop,"You have a computer setup in front of you, with a keyboard and monitor prominently displayed. There are several figures and collectibles arranged around the keyboard, with some small obstacles like cables and personal items on the desk.",
+2026-12-27T12:26:07+00:00,gpt-4o-mini,describe_en,20261227_200744.jpg,2,True,200,3060,49.2,2902,42,stop,"You have a keyboard in front of you on a desktop with several figurines arranged around a monitor. There are cable management items and a few small objects, but overall the layout appears organized with no significant obstacles.",
+2026-12-27T12:26:11+00:00,gpt-4o-mini,describe_yue,20261227_200744.jpg,1,True,200,3283,49.2,2936,51,stop,你面前有一部顯示器，下面有一個鍵盤，旁邊擺放著多個手辦和一些配件。桌面上有些雜物，可能會影響操作空間。,
+2026-12-27T12:26:14+00:00,gpt-4o-mini,describe_yue,20261227_200744.jpg,2,True,200,3336,49.2,2936,39,stop,你前面有一個顯示器，旁邊擺放着多個手辦和鍵盤，桌面上還有飲料和其他小物件。,
+2026-12-27T12:26:17+00:00,gpt-4o-mini,ocr_yue,20261227_200744.jpg,1,True,200,2888,72.1,14363,13,stop,畫面入面睇唔到清晰文字。,
+2026-12-27T12:26:19+00:00,gpt-4o-mini,ocr_yue,20261227_200744.jpg,2,True,200,2726,72.1,14363,13,stop,畫面入面睇唔到清晰文字。,
+2026-12-27T12:26:22+00:00,gpt-4o-mini,obstacle_yue,20261227_200744.jpg,1,True,200,2477,18.3,3068,1,stop,SAFE,
+2026-12-27T12:26:25+00:00,gpt-4o-mini,obstacle_yue,20261227_200744.jpg,2,True,200,2591,18.3,3068,1,stop,SAFE,
+2026-12-27T12:26:27+00:00,gpt-4o-mini,ocr_yue,menu_wagyu.jpg,1,True,200,2171,43.1,8696,137,stop,"這個餐牌是「熊本和牛夏日盛宴」（一人份）。主要項目包括：
+
+1. 熊本鮮茄沙律（HK$ 78）
+2. 龍蝦刺身（1件 HK$ 198）
+3. 魚火鍋（HK$ 580）
+4. 炸魚片及味噌湯（HK$ 158）
+5. 白桃布丁（HK$ 78）
+
+原價 HK$ 1,150，優惠價 HK$ 580（會員則為 HK$ 580 net）。如果有任何問題可以用語音詢問。",
+2026-12-27T12:26:30+00:00,gpt-4o-mini,ocr_yue,menu_wagyu.jpg,2,True,200,2992,43.1,8696,99,stop,"畫面入面有一張餐牌，標題係「熊本和牛夏季套餐（一人份）」。主要項目包括：
+
+- 熊本番茄沙律同蝦（HK$580）
+- 煎煮海鮮魚配味噌湯（HK$780）
+- 飯後甜品白桃布丁（HK$78）
+
+如果有興趣，可以用語音問我查詢更多細節。",
+2026-12-27T12:26:33+00:00,gpt-4.1-mini,describe_en,20261227_200744.jpg,1,True,200,3561,49.2,303,66,stop,"In front of you is a desk with a mechanical keyboard featuring white and red keys on a wooden wrist rest, a large mouse pad with anime character art, and an MSI monitor displaying code. Surrounding the keyboard and monitor are several anime figurines and some cables, with no immediate obstacles blocking access to the keyboard or mouse area.",
+2026-12-27T12:26:36+00:00,gpt-4.1-mini,describe_en,20261227_200744.jpg,2,True,200,2500,49.2,303,62,stop,"In front of you is a computer setup with a keyboard on a wooden wrist rest and a large mousepad featuring anime artwork. Several anime figurines are placed between the keyboard and the monitor, with cables and a small black device on the left side, which could be slight obstacles if you reach over the keyboard.",
+2026-12-27T12:26:38+00:00,gpt-4.1-mini,describe_yue,20261227_200744.jpg,1,True,200,2496,49.2,337,73,stop,你面前有一部電腦屏幕，鍵盤擺喺桌中央，鍵盤上面同側邊擺滿多個動漫公仔，右邊有滑鼠墊同滑鼠，桌面有線纜同小物件，可能會有啲阻礙鍵盤操作。,
+2026-12-27T12:26:41+00:00,gpt-4.1-mini,describe_yue,20261227_200744.jpg,2,True,200,2446,49.2,337,63,stop,你前面有一個電腦屏幕，前面放咗一個鍵盤，鍵盤前面有兩張卡片，鍵盤左右兩邊擺咗多個動漫公仔，冇明顯障礙物擋住視線。,
+2026-12-27T12:26:43+00:00,gpt-4.1-mini,ocr_yue,20261227_200744.jpg,1,True,200,1932,72.1,804,13,stop,畫面入面睇唔到清晰文字。,
+2026-12-27T12:26:44+00:00,gpt-4.1-mini,ocr_yue,20261227_200744.jpg,2,True,200,1700,72.1,804,13,stop,畫面入面睇唔到清晰文字。,
+2026-12-27T12:26:46+00:00,gpt-4.1-mini,obstacle_yue,20261227_200744.jpg,1,True,200,1799,18.3,372,1,stop,SAFE,
+2026-12-27T12:26:47+00:00,gpt-4.1-mini,obstacle_yue,20261227_200744.jpg,2,True,200,1142,18.3,372,1,stop,SAFE,
+2026-12-27T12:26:51+00:00,gpt-4.1-mini,ocr_yue,menu_wagyu.jpg,1,True,200,3208,43.1,488,126,stop,"呢張餐牌係熊本和牛夏至套餐一人份，有兩款沙律揀：蕃茄沙律同檸檬沙律。主要有牡丹蝦刺身、鐵板南非帶子、大分炸雞棒、熊本和牛三文治或者和牛壽喜燒，配搭白醋魚漬、炒野菜味噌湯同白桃奶凍。價錢原價$1,180，會員優惠價最平$680起。想知詳情可以問我。",
+2026-12-27T12:26:53+00:00,gpt-4.1-mini,ocr_yue,menu_wagyu.jpg,2,True,200,2183,43.1,488,125,stop,呢張餐牌係熊本和牛夏季套餐嘅介紹，有兩款套餐，一款用柚子檸檬汁沙律，另一款用日本檸檬汁沙律，主要包括牡丹蝦刺身、鐵板和牛帶子、松子菠菜脆汁、熊本和牛三文治、白鯷魚酸辣沙律同炒野菜味噌湯，套餐原價1180短，會員特價780到890港元不等。你可以問我詳情或其他菜式。,
+2026-12-27T12:26:53+00:00,qwen-vl,describe_en,20261227_200744.jpg,1,True,200,595,49.2,372,59,stop,"In front of you is a desk with a keyboard on a wooden wrist rest, surrounded by various figurines and cables. A monitor displays text, and there's a mouse pad with anime illustrations to the right. The desk surface appears cluttered with items like a phone and other small objects.",
+2026-12-27T12:26:54+00:00,qwen-vl,describe_en,20261227_200744.jpg,2,True,200,548,49.2,372,62,stop,"In front of you is a desk with a keyboard, a monitor displaying text, and various figurines arranged on it. There's also a mouse pad with anime illustrations and some books at the bottom edge. The desk has a wooden tray holding the keyboard and is cluttered with cables and other small items.",
+2026-12-27T12:26:54+00:00,qwen-vl,describe_yue,20261227_200744.jpg,1,True,200,649,49.2,397,32,stop,你前面有隻鍵盤，上面放咗幾個玩偶，電腦顯示器喺後面，邊度有條線條。,
+2026-12-27T12:26:55+00:00,qwen-vl,describe_yue,20261227_200744.jpg,2,True,200,369,49.2,397,32,stop,你前面有隻鍵盤，上面放咗幾個玩偶，電腦顯示器喺後面，邊度有條線條。,
+2026-12-27T12:26:55+00:00,qwen-vl,ocr_yue,20261227_200744.jpg,1,True,200,180,72.1,650,11,stop,畫面入面睇唔到清晰文字。,
+2026-12-27T12:26:55+00:00,qwen-vl,ocr_yue,20261227_200744.jpg,2,True,200,178,72.1,650,11,stop,畫面入面睇唔到清晰文字。,
+2026-12-27T12:26:55+00:00,qwen-vl,obstacle_yue,20261227_200744.jpg,1,True,200,131,18.3,314,2,stop,SAFE,
+2026-12-27T12:26:55+00:00,qwen-vl,obstacle_yue,20261227_200744.jpg,2,True,200,103,18.3,314,2,stop,SAFE,
+2026-12-27T12:26:57+00:00,qwen-vl,ocr_yue,menu_wagyu.jpg,1,True,200,1275,43.1,407,194,stop,呢張相有熊本和牛夏至饗宴嘅菜單。主要項目包括熊本水果番茄沙律、牡丹蝦壽司、午夜一夜伴手指檸檬、熊本和牛牛排、熊本和牛牛排配白飯、炒蔬菜及味噌湯、白桃凍。價錢方面，熊本水果番茄沙律 HK$680，牡丹蝦壽司 HK$380，午夜一夜伴手指檸檬 HK$780，熊本和牛牛排 HK$60或 HK$80，熊本和牛牛排配白飯 HK$580，炒蔬菜及味噌湯 HK$380，白桃凍 HK$380。如果有興趣，可以喺網上購買得 Go Royal Member Redemption Price。如果有其他問題，可以再問我。,
+2026-12-27T12:26:58+00:00,qwen-vl,ocr_yue,menu_wagyu.jpg,2,True,200,1137,43.1,407,193,stop,呢張相有熊本和牛夏至饗宴嘅菜單。主要項目包括熊本水果番茄沙律、牡丹蝦壽司、午夜一夜伴手指檸檬、熊本和牛牛排、熊本和牛牛排配白飯、炒蔬菜及味噌湯、白桃凍。價錢方面，熊本水果番茄沙律 HK$680，牡丹蝦壽司 HK$380，午夜一夜伴手指檸檬 HK$780，熊本和牛牛排 HK$60或 HK$80，熊本和牛牛排配白飯 HK$580，炒蔬菜及味噌湯 HK$380，白桃凍 HK$380。如果有興趣，可以喺網上購買 Go Royal Member Redemption Price。如果有其他問題，可以再問我。,

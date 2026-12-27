@@ -19,3 +19,7 @@ app/src/main/res/raw/*.lc
 
 # OS files
 .DS_Store
+
+# Local benchmark test images (keep personal/campus photos local by default)
+benchmarks/images/*
+!benchmarks/images/.gitkeep
