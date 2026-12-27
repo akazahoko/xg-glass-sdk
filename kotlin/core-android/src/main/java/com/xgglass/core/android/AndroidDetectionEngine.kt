@@ -1,0 +1,124 @@
+package com.xgglass.core.android
+
+import com.xgglass.core.DetectionModel
+import com.xgglass.core.DetectionOptions
+import com.xgglass.core.DetectionResult
+import com.xgglass.core.GlassesError
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.Continuation
+
+/**
+ * Shared Android object-detection engine supporting offline Google ML Kit object detection,
+ * online Vision LLM image analysis, and Hybrid mode.
+ *
+ * Mirrors [AndroidOcrEngine] and dispatches on [com.xgglass.core.DetectionModel]:
+ *
+ * - [DetectionModel.MLKIT]: offline Google ML Kit object detection (fast, free, on-device).
+ * - [DetectionModel.VISION_AI]: online Vision LLM image analysis (OpenAI-compatible
+ *   `/chat/completions` endpoint) for cloud context/hazard analysis.
+ * - [DetectionModel.HYBRID]: offline ML Kit first; upgrades to Vision AI when no objects
+ *   are detected (requires [DetectionOptions.aiApiKey]). Falls back to the offline ML Kit
+ *   result when the online endpoint is unavailable.
+ *
+ * The online Vision AI path returns hazard *text* from the LLM, so it reports objects it
+ * cannot provide bounding boxes for; the offline ML Kit result is kept for object boxes.
+ */
+object AndroidDetectionEngine {
+    private val suspiciousPriceRegex = Regex("""(?i)\b(?:HK[S258]|NK[S$258]|H[A-Z]\$)\s*\d""")
+
+    suspend fun detect(
+        jpegBytes: ByteArray,
+        options: DetectionOptions = DetectionOptions(),
+    ): Result<DetectionResult> {
+        return when (options.model) {
+            DetectionModel.MLKIT -> AndroidObjectDetector.detect(jpegBytes, options.copy(model = DetectionModel.MLKIT))
+            DetectionModel.VISION_AI -> runVisionAi(jpegBytes, options, mlKitDraft = null)
+            DetectionModel.HYBRID -> runHybrid(jpegBytes, options)
+        }
+    }
+
+    private suspend fun runHybrid(data: ByteArray, options: DetectionOptions): Result<DetectionResult> {
+        // Offline ML Kit first: fast, free, no network.
+        val mlKitResult = AndroidObjectDetector.detect(data, options.copy(model = DetectionModel.MLKIT))
+        val mlKit = mlKitResult.getOrNull()
+        if (mlKit?.items.isNullOrEmpty()) {
+            // No on-device objects: ask the cloud Vision model for context/hazard analysis.
+            val aiResult = runVisionAi(data, options, mlKitDraft = null)
+            return if (aiResult.isSuccess) aiResult else mlKitResult
+        }
+        return mlKitResult
+    }
+
+    private suspend fun runVisionAi(
+        data: ByteArray,
+        options: DetectionOptions,
+        mlKitDraft: String?,
+    ): Result<DetectionResult> {
+        val baseUrl = options.aiBaseUrl.trim()
+        val apiKey = options.aiApiKey.trim()
+        if (baseUrl.isEmpty() || apiKey.isEmpty()) {
+            return Result.failure(
+                GlassesError.Transport("Vision AI object detection requires aiBaseUrl and aiApiKey")
+            )
+        }
+
+        val cantonese = isCantonese(options.languageHint)
+        val systemPrompt = if (cantonese) {
+            "你係智能眼鏡入面嘅實時行路障礙物助手。只報告你清晰見到、直接擋住前面行路路徑嘅實體障礙物或者環境危險（例如樓梯、路緣、濕滑地面、斑馬線、玻璃門、企或坐喺路中間嘅人、行李袋、單車/車輛）。絕對唔好靠估或者虛構睇唔到嘅車同單車。如果前面條路暢通，或者唔肯定，只回覆「SAFE」。如果有清晰障礙物，只用十個字以內講出物件同方向（前面、左邊、右邊），用廣東話繁體字。"
+        } else {
+            "You are a real-time walking obstacle detector inside smart glasses for a blind user. Report only clearly visible physical obstacles or environmental hazards blocking the walking path ahead (stairs, curbs, wet floors, crosswalks, glass doors, person standing/sitting in the way, bags, or clearly visible bikes/vehicles). NEVER guess or invent cars or bikes if not clearly visible. If the path is clear or you are unsure, reply with ONLY SAFE. If there IS a clear obstacle, reply with ONLY a very short warning under 10 words stating the object and direction (ahead, left, right)."
+        }
+        val userPrompt = if (mlKitDraft != null) {
+            if (cantonese) {
+                "本機即時偵測初稿參考：${mlKitDraft.take(400)}。請直接以相片為準，核對準確價錢同講出精簡重點，最後提示用戶可以用語音問細節。"
+            } else {
+                "Draft on-device detection for reference: ${mlKitDraft.take(400)}. Verify objects/prices directly from the image and speak a concise summary."
+            }
+        } else {
+            if (cantonese) {
+                "請讀出畫面入面清晰嘅障礙物同危險，包括樓梯、路緣、濕滑地面、斑馬線、玻璃門、企或坐喺路中間嘅人、行李袋、單車/車輛。唔肯定就答 SAFE。"
+            } else {
+                "Read all clearly visible obstacles and hazards in this image concisely (stairs, curbs, wet floors, crosswalks, glass doors, person in the way, bags, clearly visible bikes/vehicles). If no clear obstacle is visible, say: No clear obstacle found."
+            }
+        }
+
+        return VisionAiClient.analyzeImage(
+            config = VisionAiClient.VisionAiConfig(
+                baseUrl = baseUrl,
+                model = options.aiModel,
+                apiKey = apiKey,
+            ),
+            jpegBytes = data,
+            systemPrompt = systemPrompt,
+            userPrompt = userPrompt,
+            maxTokens = 1024,
+            detail = "high",
+            maxWidth = 800,
+            quality = 80,
+            skipIfUnderBytes = 160_000,
+        ).fold(
+            onSuccess = { res ->
+                Result.success(
+                    DetectionResult(
+                        items = emptyList(),
+                        usedModel = DetectionModel.VISION_AI,
+                        latencyMs = res.latencyMs,
+                    )
+                )
+            },
+            onFailure = { err ->
+                if (err is CancellationException) throw err
+                Result.failure(
+                    (err as? GlassesError)
+                        ?: GlassesError.Transport(err.message ?: "Vision AI object detection failed", err)
+                )
+            },
+        )
+    }
+
+    private fun isCantonese(hint: String): Boolean =
+        hint.trim().lowercase() in setOf("yue", "yue-hk", "zh", "zh-hk", "cantonese", "粵語", "廣東話", "中文")
+}

@@ -8,10 +8,10 @@ import com.google.mlkit.vision.objects.ObjectDetection
 import com.google.mlkit.vision.objects.ObjectDetector
 import com.google.mlkit.vision.objects.defaults.ObjectDetectorOptions
 import com.xgglass.core.BoundingBoxNorm
-import com.xgglass.core.DetectedItem
-import com.xgglass.core.DetectionFrameResult
+import com.xgglass.core.DetectionModel
 import com.xgglass.core.DetectionOptions
-import com.xgglass.core.DetectorBackend
+import com.xgglass.core.DetectionResult
+import com.xgglass.core.DetectedItem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -44,12 +44,9 @@ object AndroidObjectDetector {
     suspend fun detect(
         jpegBytes: ByteArray,
         options: DetectionOptions = DetectionOptions(),
-    ): Result<DetectionFrameResult> {
+    ): Result<DetectionResult> {
         if (jpegBytes.isEmpty()) {
             return Result.failure(IllegalArgumentException("Empty frame bytes"))
-        }
-        if (options.backend != DetectorBackend.MLKIT_DEFAULT) {
-            return Result.failure(IllegalArgumentException("Unsupported detector backend: ${options.backend}"))
         }
         val startMs = System.currentTimeMillis()
         val bitmap = withContext(Dispatchers.Default) {
@@ -88,11 +85,12 @@ object AndroidObjectDetector {
                     trackingId = obj.trackingId,
                 )
             }.take(options.maxResults)
+            val latencyMs = System.currentTimeMillis() - startMs
             Result.success(
-                DetectionFrameResult(
+                DetectionResult(
                     items = items,
-                    latencyMs = System.currentTimeMillis() - startMs,
-                    backend = DetectorBackend.MLKIT_DEFAULT,
+                    usedModel = DetectionModel.MLKIT,
+                    latencyMs = latencyMs,
                 ),
             )
         } catch (ce: CancellationException) {

@@ -1,27 +1,25 @@
 package com.example.xgglassapp.logic
 
 import android.content.Context
-import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.objects.DetectedObject
-import com.google.mlkit.vision.objects.ObjectDetection
-import com.google.mlkit.vision.objects.ObjectDetector
-import com.google.mlkit.vision.objects.defaults.ObjectDetectorOptions
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
+import com.xgglass.core.DetectionModel
+import com.xgglass.core.DetectionOptions
+import com.xgglass.core.DetectedItem
+import com.xgglass.core.GlassesClient
+import com.xgglass.core.GlassesError
+import com.xgglass.appcontract.UniversalAppContext
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withContext
 
 /**
  * Fast on-device obstacle detector powered by Google ML Kit Object Detection (STREAM_MODE).
- * Estimates rough proximity from bounding-box area/height ratios and horizontal walking zone
- * so large approaching obstacles trigger immediate local audio + haptic alerts at $0 API cost.
+ *
+ * This is the app-level hazard layer on top of the SDK-level
+ * [com.xgglass.core.GlassesClient.detectorExtraction] primitive: each frame is handed to the
+ * active [GlassesClient], and the returned bounding boxes are then used to derive proximity,
+ * walking-zone and urgency alerts at $0 API cost.
  */
 object OnDeviceObstacleDetector {
     enum class Zone {
@@ -40,7 +38,7 @@ object OnDeviceObstacleDetector {
         val isUrgent: Boolean,
     )
 
-    data class DetectionResult(
+    data class ObstacleResult(
         val latencyMs: Long,
         val objectCount: Int,
         val topHazard: HazardAlert?,
@@ -50,7 +48,7 @@ object OnDeviceObstacleDetector {
     private var appContext: Context? = null
 
     @Volatile
-    private var detector: ObjectDetector? = null
+    private var client: GlassesClient? = null
 
     private data class HazardTrack(
         val consecutiveFrames: Int,
@@ -64,51 +62,38 @@ object OnDeviceObstacleDetector {
         appContext = context.applicationContext
     }
 
-    private fun getOrCreateDetector(): ObjectDetector {
-        detector?.let { return it }
-        synchronized(this) {
-            detector?.let { return it }
-            val options = ObjectDetectorOptions.Builder()
-                .setDetectorMode(ObjectDetectorOptions.STREAM_MODE)
-                .enableMultipleObjects()
-                .enableClassification()
-                .build()
-            return ObjectDetection.getClient(options).also { detector = it }
-        }
-    }
-
-    suspend fun detect(jpegBytes: ByteArray, modelLanguage: String?): Result<DetectionResult> {
-        val cantonese = LanguageHelper.isCantoneseModelLanguage(modelLanguage)
+    /**
+     * Feed a frame to the active [GlassesClient] and derive the hazard alert.
+     *
+     * @param jpegBytes Encoded frame bytes (JPEG or PNG).
+     * @param options Detection options (including the [DetectionModel] strategy and the
+     *   minimum object sizes used when filtering out distant background objects).
+     * @param client Active glasses client; its [com.xgglass.core.GlassesClient.detectorExtraction]
+     *   is called with these bytes and options.
+     */
+    suspend fun detect(
+        jpegBytes: ByteArray,
+        options: DetectionOptions = DetectionOptions(model = DetectionModel.MLKIT),
+        client: GlassesClient,
+        ctx: UniversalAppContext,
+    ): Result<ObstacleResult> {
         if (jpegBytes.isEmpty()) {
             return Result.failure(IllegalArgumentException("Empty frame bytes"))
         }
 
         val startMs = System.currentTimeMillis()
-        val bitmap = withContext(Dispatchers.Default) {
-            BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size)
-        } ?: return Result.failure(IllegalStateException("Failed to decode frame JPEG"))
-
         return try {
-            val imgWidth = bitmap.width.coerceAtLeast(1)
-            val imgHeight = bitmap.height.coerceAtLeast(1)
-            val inputImage = InputImage.fromBitmap(bitmap, 0)
-            val client = getOrCreateDetector()
+            val sdkResult = client.detectorExtraction(jpegBytes, options)
+            val objects = sdkResult.getOrNull()?.items ?: return Result.failure(
+                GlassesError.Unsupported("No objects detected")
+            )
 
-            val objects = suspendCancellableCoroutine<List<DetectedObject>> { cont ->
-                client.process(inputImage)
-                    .addOnSuccessListener { results ->
-                        if (cont.isActive) cont.resume(results)
-                    }
-                    .addOnFailureListener { err ->
-                        if (cont.isActive) cont.resumeWithException(err)
-                    }
-            }
-
-            val candidate = selectTopHazard(objects, imgWidth, imgHeight, modelLanguage)
+            val modelLanguage = modelLanguageFromSettings(ctx.settings)
+            val candidate = selectTopHazard(objects, options, modelLanguage)
             val topHazard = stabilizeHazard(candidate)
             val latencyMs = System.currentTimeMillis() - startMs
             Result.success(
-                DetectionResult(
+                ObstacleResult(
                     latencyMs = latencyMs,
                     objectCount = objects.size,
                     topHazard = topHazard,
@@ -119,45 +104,44 @@ object OnDeviceObstacleDetector {
         } catch (e: Exception) {
             Result.failure(e)
         } finally {
-            bitmap.recycle()
+            // The SDK client owns its own detector lifecycle; nothing to release here.
         }
     }
 
     private fun selectTopHazard(
-        objects: List<DetectedObject>,
-        imgWidth: Int,
-        imgHeight: Int,
+        objects: List<DetectedItem>,
+        options: DetectionOptions,
         modelLanguage: String?,
     ): HazardAlert? {
-        val totalArea = (imgWidth * imgHeight).toFloat().coerceAtLeast(1f)
         var bestHazard: HazardAlert? = null
         var bestScore = 0f
 
-        for (obj in objects) {
-            val box = obj.boundingBox
-            val left = box.left.coerceIn(0, imgWidth)
-            val right = box.right.coerceIn(0, imgWidth)
-            val top = box.top.coerceIn(0, imgHeight)
-            val bottom = box.bottom.coerceIn(0, imgHeight)
+        for (item in objects) {
+            val box = item.box
+            // Boxes are normalized to the frame, so ratios are direct multiplications.
+            val left = box.left.coerceIn(0f, 1f)
+            val right = box.right.coerceIn(0f, 1f)
+            val top = box.top.coerceIn(0f, 1f)
+            val bottom = box.bottom.coerceIn(0f, 1f)
 
-            val boxW = (right - left).coerceAtLeast(0)
-            val boxH = (bottom - top).coerceAtLeast(0)
-            if (boxW == 0 || boxH == 0) continue
+            val boxW = (right - left).coerceAtLeast(0f)
+            val boxH = (bottom - top).coerceAtLeast(0f)
+            if (boxW == 0f || boxH == 0f) continue
 
-            val areaRatio = (boxW * boxH).toFloat() / totalArea
-            val heightRatio = boxH.toFloat() / imgHeight.toFloat()
+            val areaRatio = boxW * boxH
+            val heightRatio = boxH
 
             // Ignore small / distant background objects
-            if (areaRatio < 0.08f && heightRatio < 0.28f) continue
+            if (areaRatio < options.minAreaRatio && heightRatio < options.minHeightRatio) continue
 
-            val centerXRatio = ((left + right) * 0.5f) / imgWidth.toFloat()
+            val centerXRatio = (left + right) * 0.5f
             val zone = when {
                 centerXRatio < 0.33f -> Zone.LEFT
                 centerXRatio > 0.67f -> Zone.RIGHT
                 else -> Zone.CENTER
             }
 
-            val overlapsCenter = left < imgWidth * 0.65f && right > imgWidth * 0.35f
+            val overlapsCenter = left < 0.65f && right > 0.35f
             val isUrgent = (zone == Zone.CENTER && (areaRatio >= 0.14f || heightRatio >= 0.40f)) ||
                 (overlapsCenter && (areaRatio >= 0.20f || heightRatio >= 0.48f)) ||
                 (areaRatio >= 0.28f || heightRatio >= 0.60f)
@@ -167,7 +151,7 @@ object OnDeviceObstacleDetector {
             val score = (if (zone == Zone.CENTER || overlapsCenter) 2.0f else 1.0f) * areaRatio
             if (score > bestScore) {
                 bestScore = score
-                val rawLabel = obj.labels.maxByOrNull { it.confidence }?.text.orEmpty()
+                val rawLabel = item.label.ifBlank { "Object" }
                 val isVeryClose = areaRatio >= 0.25f || heightRatio >= 0.55f
                 val message = formatWarning(zone, rawLabel, isVeryClose, modelLanguage)
                 bestHazard = HazardAlert(
@@ -176,13 +160,16 @@ object OnDeviceObstacleDetector {
                     rawLabel = rawLabel.ifBlank { "Object" },
                     areaRatio = areaRatio,
                     heightRatio = heightRatio,
-                    trackingId = obj.trackingId,
+                    trackingId = item.trackingId,
                     isUrgent = true,
                 )
             }
         }
         return bestHazard
     }
+
+    private fun modelLanguageFromSettings(settings: Map<String, String>): String? =
+        settings[LanguageHelper.KEY] ?: "en"
 
     private fun stabilizeHazard(hazard: HazardAlert?): HazardAlert? {
         val now = System.currentTimeMillis()
@@ -283,8 +270,7 @@ object OnDeviceObstacleDetector {
 
     fun close() {
         synchronized(this) {
-            runCatching { detector?.close() }
-            detector = null
+            client = null
         }
         synchronized(hazardTracks) {
             hazardTracks.clear()

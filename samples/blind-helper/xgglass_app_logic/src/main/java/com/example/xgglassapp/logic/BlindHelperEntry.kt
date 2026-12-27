@@ -8,6 +8,8 @@ import com.xgglass.appcontract.UniversalAppEntrySimple
 import com.xgglass.appcontract.UniversalCommand
 import com.xgglass.appcontract.UserSettingField
 import com.xgglass.appcontract.UserSettingInputType
+import com.xgglass.core.DetectionModel
+import com.xgglass.core.DetectionOptions
 import com.xgglass.core.AudioSource
 import com.xgglass.core.CaptureOptions
 import com.xgglass.core.CapturedImage
@@ -304,6 +306,33 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             "vision-ai", "vision_ai", "ai", "llm", "online" -> OcrModel.VISION_AI
             else -> OcrModel.HYBRID
         }
+    }
+
+    /**
+     * The object-detection strategy used by the on-device obstacle monitor.
+     *
+     * Reads the dedicated [KEY_DETECTION_MODEL] setting. Older installs that never set
+     * it fall back to the OCR-model value, so a user who previously stored `vision-ai`
+     * in `blind_helper_ocr_model` keeps the same behaviour.
+     */
+    private fun resolveDetectionModel(settings: Map<String, String>): DetectionModel {
+        val raw = settings[KEY_DETECTION_MODEL]?.trim()?.lowercase()
+            ?: settings[KEY_OCR_MODEL]?.trim()?.lowercase()
+        return when (raw) {
+            "vision-ai", "vision_ai", "ai", "llm", "online" -> DetectionModel.VISION_AI
+            "hybrid" -> DetectionModel.HYBRID
+            else -> DetectionModel.MLKIT
+        }
+    }
+
+    private fun buildObstacleOptions(settings: Map<String, String>): DetectionOptions {
+        val model = resolveDetectionModel(settings)
+        return DetectionOptions(
+            model = model,
+            aiBaseUrl = AIApiSettings.baseUrl(settings),
+            aiModel = AIApiSettings.model(settings),
+            aiApiKey = AIApiSettings.apiKey(settings),
+        )
     }
 
     private fun readTextCommand(): UniversalCommand = object : UniversalCommand {
@@ -771,7 +800,12 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                         val loopStart = System.currentTimeMillis()
 
                         // 1) Fast on-device ML Kit Object Detection (~15-30 FPS, $0 cost, offline)
-                        val localResult = OnDeviceObstacleDetector.detect(frameBytes, language)
+                        val localResult = OnDeviceObstacleDetector.detect(
+                            frameBytes,
+                            buildObstacleOptions(ctx.settings),
+                            ctx.client,
+                            ctx,
+                        )
                         localResult.onSuccess { det ->
                             localCheckCount += 1
                             localLatencyTotalMs += det.latencyMs
@@ -977,5 +1011,6 @@ class BlindHelperEntry : UniversalAppEntrySimple {
     companion object {
         const val KEY_LANGUAGE = "blind_helper_language"
         const val KEY_OCR_MODEL = "blind_helper_ocr_model"
+        const val KEY_DETECTION_MODEL = "blind_helper_detection_model"
     }
 }

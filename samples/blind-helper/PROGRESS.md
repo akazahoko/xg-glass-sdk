@@ -77,12 +77,63 @@ The model language was stuck at `en` even when the user chose `yue (Cantonese)`.
 
 Fixed by making `setupSpinner` take a `(display label, raw value)` pair list and selecting on the **raw value**. `saveSettings` now persists the raw token via `languageRaw(...)` / `ocrModelRaw(...)`, and the OCR model (which has the same label/raw mismatch, e.g. `mlkit-zh (ML Kit offline zh)` vs `mlkit-zh`) is handled by the same mechanism. The TTS response-language dropdown was also removed — model language and TTS response language are now the single `blind_helper_language` setting, so a separate control is redundant.
 
+#### Settings page — separate "Detection Model" control (2026-12-27)
+The obstacle monitor was previously deriving its strategy from the OCR-model setting (`resolveDetectionModel` read `blind_helper_ocr_model`). OCR and object detection are now genuinely separate concerns (OCR still picks `OcrModel`; obstacle mode picks `DetectionModel`), so the settings page gained a second spinner, **Detection Model**, next to OCR Model, offering `AI Vision`, `Hybrid`, and `ML Kit (Obstacle / Object Detection)` (raw tokens `ai` / `hybrid` / `mlkit`).
+
+- [`SettingsActivity.kt`](app/src/main/java/com/example/xgglassapp/SettingsActivity.kt) — new `spDetectionModel` view (init, load, save, `detectionModelRaw()` label→raw conversion).
+- [`SettingsManager.kt`](app/src/main/java/com/example/xgglassapp/SettingsManager.kt) — new `blind_helper_detection_model` key with `getDetectionModel()` / `setDetectionModel()`, included in `getAllSettings()` / `saveAllSettings()`, default `hybrid`.
+- [`BlindHelperEntry.kt`](xgglass_app_logic/src/main/java/com/example/xgglassapp/logic/BlindHelperEntry.kt) — `resolveDetectionModel` now reads the dedicated `blind_helper_detection_model` key, falling back to the legacy `blind_helper_ocr_model` value so existing installs that stored `vision-ai` in the OCR key keep working.
+
+The default stays `hybrid`, matching the previous effective behaviour (OCR default `hybrid` → obstacle monitor `HYBRID`).
+
+#### Settings page — main-page status indicators (2026-12-27)
+The main page is where the user actually reads the backend at a glance, so the **SYSTEM STATUS** section (below `tvStatus`) now carries three badges:
+
+- **Object Detection** — `tvDetBackend` + `tvDetBackendHint` ("All object detection runs on-device."), resolved from `settingsManager.getDetectionModel()` (`ai` / `hybrid` / `mlkit`), with the same colour coding as the settings page.
+- **OCR** — `tvOcrBackend` + `tvOcrBackendHint` ("Text recognition runs on-device."), resolved from `settingsManager.getOcrModel()` (`hybrid` / `mlkit-zh` / `mlkit-en` / `vision-ai`).
+- **AI Model** — `tvAiModelBadge` + `tvAiModelHint` ("Gemini 2.5 Flash Lite connected."), resolved from the configured `ai_api_base_url` / `ai_api_model` plus a background HTTP probe (`probeAiOnline`), so the badge reports available / unavailable / offline.
+
+- [`activity_main.xml`](app/src/main/res/layout/activity_main.xml) — new `SYSTEM STATUS` heading + the three rows (weight-1 label + badge, `padding="6dp"`, 12sp), each with its own hint line.
+- [`MainActivity.kt`](app/src/main/java/com/example/xgglassapp/MainActivity.kt) — `renderStatusBadges()` paints all three from the shared [`Indicator.kt`](app/src/main/java/com/example/xgglassapp/Indicator.kt) helpers; the AI badge alone is painted inside `scope.launch { }` because `probeAiOnline` is suspend. `onCreate()` and `onResume()` both call it (the latter covers returning from SettingsActivity), and all three are re-rendered after a settings save.
+- [`Indicator.kt`](app/src/main/java/com/example/xgglassapp/Indicator.kt) *(new)* — shared badge component: `BadgeSpec(label, hint, color, textColor)`, `detectionBackend(raw)`, `ocrBackend(raw)`, `aiAvailability(url, hasApiKey, online)`, and the `renderBadge` / `renderDetectionBackend` / `renderOcrBackend` / `renderAiAvailability` painters. The resolvers match the raw tokens `BlindHelperEntry` / `OnDeviceObstacleDetector` consume, so the badge can never disagree with the backend actually running.
+- **Import gotcha:** the helpers are top-level functions, so they are imported as plain package members (`import com.example.xgglassapp.renderDetectionBackend`), not as `Indicator.renderX`.
+
+The settings page keeps its own BACKEND badge as a read-only reflection of the same shared helper (see below).
+
+#### Settings page — backend indicator as a read-only reflection (2026-12-27)
+The main page is now the user-facing surface for the status badges, so the settings page no longer duplicates the logic — it renders the same shared `Indicator.renderDetectionBackend(tv, tvHint, raw)` helper onto its own `tvBackend` / `tvBackendHint` badge, with identical colour coding and sizing.
+
+- [`SettingsActivity.kt`](app/src/main/java/com/example/xgglassapp/SettingsActivity.kt) — removed the inline `BackendIndicator` data class and the `when`-based `setupBackendIndicator()`; `loadSettings()` now calls the shared `renderDetectionBackend(tvBackend, tvBackendHint, settingsManager.getDetectionModel())` helper. The `android.graphics.Color` import is no longer needed.
+
+---
+
 #### `devices/device-simulator/`
 - [`build.gradle.kts`](../../devices/device-simulator/build.gradle.kts) — added bundled on-device OCR dependency `com.google.mlkit:text-recognition-chinese:16.0.1`.
 - [`SimulatorGlassesClient.kt`](../../devices/device-simulator/src/main/java/com/xgglass/device/sim/SimulatorGlassesClient.kt) — upgraded teammate's placeholder `ocrExtract()` (`String(data, UTF_8)`) to real on-device **Google ML Kit Chinese + Latin OCR**, returning `"zh"` when CJK characters are present and `"en"` otherwise, and releasing `ocrRecognizer` on `disconnect()`.
 - [`docs/ocr.md`](../../devices/device-simulator/docs/ocr.md) — updated docs to reflect real ML Kit implementation.
 
-### Hybrid Obstacle Detection & Smart OCR (2026-12-26)
+### Hybrid On-Device Object Detection *(Implemented 2026-12-26 — ready for simulator/device benchmarking)*
+Cloud-only VLM (~1 check/s) is borderline for slow walking and too slow for fast-moving cars/bikes.
+
+| Approach | Speed | Cost | Pros | Cons |
+|---|---|---|---|---|
+| **Cloud VLM only** *(previous)* | ~0.8–1.2 FPS | Low (HKUST credit) | Understands stairs, curbs, wet floors, Cantonese naturally | Too slow for fast hazards; needs internet; occasional hallucinations |
+| **On-device YOLO / ML Kit Object Detection** | **~15–30 FPS (<50 ms)** | **\$0 (free)** | Real-time warnings, offline, zero API cost | Fixed trained classes only (misses stairs/curbs/glass doors); +5–15 MB APK; higher battery use |
+| **Hybrid** *(implemented via ML Kit)* | **15–30 FPS + ~3.5 s cloud context** | **\$0 safety + low API** | Instant local alerts + haptics for blocking people/objects + Cloud VLM for stairs/curbs/descriptions | Optional future upgrade to custom YOLOv8n/YOLO11n TFLite if finer classes are needed |
+
+- **SDK layer** (`kotlin/core` + `kotlin/core-android`):
+  - [`VisionModels.kt`](../../kotlin/core/src/commonMain/kotlin/com/xgglass/core/VisionModels.kt) — `DetectorBackend` (`MLKIT_DEFAULT` / `YOLO_TFLITE` / `VISION_AI`), `BoundingBoxNorm`, `DetectedItem`, `DetectionFrameResult`, `PointedObjectResult`, `DepthEstimate`, `HapticPattern`.
+  - [`DetectionResult.kt`](../../kotlin/core/src/commonMain/kotlin/com/xgglass/core/DetectionResult.kt) — `DetectionModel` (`MLKIT` / `VISION_AI` / `HYBRID`), `DetectionOptions` (`model`, `aiBaseUrl`, `aiModel`, `aiApiKey`, `minAreaRatio`, `minHeightRatio`, `maxResults`, `languageHint`), and `DetectionResult` (`items` / `usedModel` / `latencyMs`).
+  - [`GlassesClient.detectorExtraction(data, options)`](../../kotlin/core/src/commonMain/kotlin/com/xgglass/core/GlassesClient.kt) — new interface method with a **default implementation** returning `GlassesError.Unsupported`, so every device adapter stays source-compatible; the simulator and other on-device-capable clients override it.
+  - [`AndroidObjectDetector.kt`](../../kotlin/core-android/src/main/java/com/xgglass/core/android/AndroidObjectDetector.kt) — ML Kit binding: `ObjectDetectorOptions.Builder().setDetectorMode(STREAM_MODE).enableMultipleObjects().enableClassification()`, `ObjectDetection.getClient(...)`, `suspendCancellableCoroutine<List<DetectedObject>>`, `InputImage.fromBitmap(bitmap, 0)` (second arg is `rotationDegrees`, 0 = no rotation), `bitmap.recycle()`.
+  - [`AndroidDetectionEngine.kt`](../../kotlin/core-android/src/main/java/com/xgglass/core/android/AndroidDetectionEngine.kt) — dispatches on `DetectionModel`: `MLKIT` → `AndroidObjectDetector.detect(...)`, `VISION_AI` → `runVisionAi(...)`, `HYBRID` → offline ML Kit first, upgrade to Vision AI when no objects or a `suspiciousPriceRegex` match.
+  - Device adapters ([`SimulatorGlassesClient.kt`](../../devices/device-simulator/src/main/java/com/xgglass/device/sim/SimulatorGlassesClient.kt), [`RokidGlassesClient.kt`](../../devices/device-rokid/src/main/java/com/xgglass/device/rokid/RokidGlassesClient.kt), [`RayNeoRuntimeGlassesClient.kt`](../../devices/device-rayneo-runtime/src/main/java/com/xgglass/device/rayneo/runtime/RayNeoRuntimeGlassesClient.kt), [`InmoRuntimeGlassesClient.kt`](../../devices/device-inmo-runtime/src/main/java/com/xgglass/device/inmo/runtime/InmoRuntimeGlassesClient.kt) — each overrides `detectorExtraction(data, options)` to call `AndroidDetectionEngine.detect(data, options)`.
+- **App layer:**
+  - [`xgglass_app_logic/.../OnDeviceObstacleDetector.kt`](xgglass_app_logic/src/main/java/com/example/xgglassapp/logic/OnDeviceObstacleDetector.kt) *(rewritten)* — now delegates each frame to `ctx.client.detectorExtraction(jpegBytes, options)` and anchors the hazard logic (`Zone`, `HazardAlert`, `ObstacleResult`, `selectTopHazard`, `stabilizeHazard`, `formatWarning`) on the SDK `DetectionResult.items`, converting normalized 0–1 boxes to pixel space using the image `width`/`height`.
+  - [`xgglass_app_logic/.../BlindHelperEntry.kt`](xgglass_app_logic/src/main/java/com/example/xgglassapp/logic/BlindHelperEntry.kt) — obstacle-mode loop calls `OnDeviceObstacleDetector.detect(frameBytes, buildObstacleOptions(ctx.settings), ctx.client, ctx)`; `buildObstacleOptions` resolves `DetectionModel` from the OCR-model setting (`vision-ai`/`ai` → `VISION_AI`, `hybrid` → `HYBRID`, default `MLKIT`) and fills `aiBaseUrl`/`aiModel`/`aiApiKey` from `AIApiSettings`.
+  - Verified compilation via `./gradlew :xgglass_app_logic:compileDebugKotlin :app:compileDebugKotlin`.
+
+### SDK-Level OCR & Vision AI Integration (2026-12-26)
 - [`xgglass_app_logic/.../OnDeviceObstacleDetector.kt`](xgglass_app_logic/src/main/java/com/example/xgglassapp/logic/OnDeviceObstacleDetector.kt) *(new)*
   - Real-time on-device **Google ML Kit Object Detection** (`STREAM_MODE`, multiple objects + classification) running offline at \$0 API cost.
   - Estimates proximity from bounding-box area/height ratios and horizontal walking zone (`LEFT` / `CENTER` / `RIGHT`), generating concise EN/Cantonese alerts and triggering `vibrateUrgent()` haptic feedback.

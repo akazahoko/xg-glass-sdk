@@ -25,13 +25,6 @@ data class DetectedItem(
     val estimatedDistanceM: Float? = null,
 )
 
-data class DetectionOptions(
-    val backend: DetectorBackend = DetectorBackend.MLKIT_DEFAULT,
-    val minAreaRatio: Float = 0.08f,
-    val minHeightRatio: Float = 0.28f,
-    val maxResults: Int = 10,
-)
-
 data class DetectionFrameResult(
     val items: List<DetectedItem>,
     val latencyMs: Long,

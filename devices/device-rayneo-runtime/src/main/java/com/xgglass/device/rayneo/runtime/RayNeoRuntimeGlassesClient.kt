@@ -56,7 +56,10 @@ import com.xgglass.core.android.stopEncodedPlayback
 import com.xgglass.core.android.playPcmViaAudioTrack
 import com.xgglass.core.OcrOptions
 import com.xgglass.core.OcrResult
+import com.xgglass.core.DetectionOptions
+import com.xgglass.core.DetectionResult
 import com.xgglass.core.android.AndroidOcrEngine
+import com.xgglass.core.android.AndroidDetectionEngine
 import com.xgglass.core.android.rayNeoPcmBufferSize
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -264,6 +267,9 @@ class RayNeoRuntimeGlassesClient(
 
     override suspend fun ocrExtract(data: ByteArray, options: OcrOptions): Result<OcrResult> =
         AndroidOcrEngine.extract(data, options)
+
+    override suspend fun detectorExtraction(data: ByteArray, options: DetectionOptions): Result<DetectionResult> =
+        AndroidDetectionEngine.detect(data, options)
 
     override suspend fun display(text: String, options: DisplayOptions): Result<Unit> {
         if (_state.value !is ConnectionState.Connected) return Result.failure(GlassesError.NotConnected)

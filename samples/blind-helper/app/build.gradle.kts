@@ -86,7 +86,23 @@ android {
         
         
         
+        
+        
+        
+        
+        
+        
+        
+        
         buildConfigField("String", "XG_SIM_VIDEO_PATH", "\"\"")
+buildConfigField("boolean", "XG_SIMULATOR", "true")
+buildConfigField("String", "XG_SIM_VIDEO_PATH", "\"\"")
+buildConfigField("boolean", "XG_SIMULATOR", "true")
+buildConfigField("String", "XG_SIM_VIDEO_PATH", "\"\"")
+buildConfigField("boolean", "XG_SIMULATOR", "true")
+buildConfigField("String", "XG_SIM_VIDEO_PATH", "\"\"")
+buildConfigField("boolean", "XG_SIMULATOR", "true")
+buildConfigField("String", "XG_SIM_VIDEO_PATH", "\"\"")
 buildConfigField("boolean", "XG_SIMULATOR", "true")
 buildConfigField("String", "XG_SIM_VIDEO_PATH", "\"\"")
 buildConfigField("boolean", "XG_SIMULATOR", "true")
