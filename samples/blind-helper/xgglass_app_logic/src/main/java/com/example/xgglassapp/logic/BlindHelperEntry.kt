@@ -13,6 +13,7 @@ import com.xgglass.core.CapturedImage
 import com.xgglass.core.CropUpscaleOptions
 import com.xgglass.core.DepthAnalyzer
 import com.xgglass.core.DepthEstimate
+import com.xgglass.core.DetectedItem
 import com.xgglass.core.DetectionModel
 import com.xgglass.core.DetectionOptions
 import com.xgglass.core.DirectionSector
@@ -95,6 +96,9 @@ class BlindHelperEntry : UniversalAppEntrySimple {
     )
 
     private val spatialTracks = mutableMapOf<String, SpatialTrack>()
+
+    /** Most recent frame-synced on-device detections for live preview bounding-box overlay. */
+    val latestDetections = AtomicReference<Pair<Long, List<DetectedItem>>>(0L to emptyList())
 
     override fun userSettings(): List<UserSettingField> {
         return AIApiSettings.fields(
@@ -984,6 +988,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                             if (cantonese) "混合障礙偵測開始" else "Hybrid obstacle on"
                     }
                     announce(ctx, startMsg)
+                    latestDetections.set(0L to emptyList())
                     loopStartMs = System.currentTimeMillis()
 
                     while (isActive && !streamEnded.get()) {
@@ -994,14 +999,15 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                         }
                         val frameBytes = frameSample.second
 
-                        ctx.onCapturedImage?.invoke(
-                            CapturedImage(jpegBytes = frameBytes, sourceModel = ctx.environment.model)
-                        )
-
                         val loopStart = System.currentTimeMillis()
 
                         // 1) Fast on-device SDK Object Detection + SpatialMath (Lite0 / Lite2 / 70-class Open-Vocab 320px / ML Kit)
-                        if (selectedDetectionModel != DetectionModel.VISION_AI) {
+                        if (selectedDetectionModel == DetectionModel.VISION_AI) {
+                            latestDetections.set(0L to emptyList())
+                            ctx.onCapturedImage?.invoke(
+                                CapturedImage(jpegBytes = frameBytes, sourceModel = ctx.environment.model)
+                            )
+                        } else {
                             val localBackendModel = when {
                                 selectedDetectionModel == DetectionModel.MLKIT -> DetectionModel.MLKIT
                                 perfMode == "fast_depth" -> DetectionModel.FAST_LITE
@@ -1016,6 +1022,10 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                                 ),
                             )
                             localResult.onFailure { err ->
+                                latestDetections.set(0L to emptyList())
+                                ctx.onCapturedImage?.invoke(
+                                    CapturedImage(jpegBytes = frameBytes, sourceModel = ctx.environment.model)
+                                )
                                 ctx.log("Local detector error ($localBackendModel): ${err.message ?: err::class.simpleName}")
                             }
                             localResult.onSuccess { det ->
@@ -1032,7 +1042,14 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                                 val freshDepth = latestDepthRef.get()
                                     ?.takeIf { (System.currentTimeMillis() - it.first) <= 2_000L }
                                     ?.second
-                                val allSpatial = det.items.mapNotNull { item ->
+                                val enrichedItems = det.items.map { item ->
+                                    item.copy(estimatedDistanceM = SpatialMath.estimateDistanceMeters(item, freshDepth))
+                                }
+                                latestDetections.set(System.currentTimeMillis() to enrichedItems)
+                                ctx.onCapturedImage?.invoke(
+                                    CapturedImage(jpegBytes = frameBytes, sourceModel = ctx.environment.model)
+                                )
+                                val allSpatial = enrichedItems.mapNotNull { item ->
                                     SpatialMath.toSpatialAlert(item, depthEstimate = freshDepth)?.let { alert -> item to alert }
                                 }
                                 val topSpatial = allSpatial
@@ -1085,36 +1102,47 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                                             )
                                         }
                                     }
-                                } else {
-                                    // Non-urgent side passerby: gentle stereo directional "bib-bib" beacon
-                                    val topSide = allSpatial
-                                        .filter { (_, alert) ->
-                                            !alert.isUrgent && (alert.zone == HorizontalZone.LEFT || alert.zone == HorizontalZone.RIGHT)
-                                        }
-                                        .maxByOrNull { (item, _) ->
-                                            (item.box.right - item.box.left) * (item.box.bottom - item.box.top)
-                                        }
-                                    if (topSide != null) {
-                                        val nowSide = System.currentTimeMillis()
-                                        val sideAlert = topSide.second
-                                        val ref = if (sideAlert.zone == HorizontalZone.LEFT) lastSideBeepLeftAtMsRef else lastSideBeepRightAtMsRef
-                                        if (nowSide - ref.get() >= 1_800L) {
-                                            ref.set(nowSide)
-                                            launch {
-                                                AndroidSpatialAudioPlayer.playDirectionalBeep(pan = sideAlert.pan, urgent = false)
-                                            }
-                                            ctx.log(
-                                                "Side beacon (${sideAlert.direction}, pan=${"%.2f".format(sideAlert.pan)}, ${sideAlert.label})"
-                                            )
-                                        }
+                                } else if (isOfflineOnly) {
+                                    val statusText = if (cantonese) {
+                                        "前方安全 ($engineTag $detLatencyMs ms, ${enrichedItems.size} 物件)"
+                                    } else {
+                                        "Path clear ($engineTag $detLatencyMs ms, ${enrichedItems.size} obj)"
                                     }
-                                    if (isOfflineOnly) {
-                                        val statusText = if (cantonese) {
-                                            "前方安全 ($engineTag $detLatencyMs ms, ${det.items.size} 物件)"
-                                        } else {
-                                            "Path clear ($engineTag $detLatencyMs ms, ${det.items.size} obj)"
+                                    maybeAnnounceSafe(statusText, throttleDisplay = true)
+                                }
+
+                                // Side-passerby stereo "bib-bib" beacon runs across all modes and independently of urgent alerts.
+                                val spokenItem = if (stabilized != null) topSpatial?.first else null
+                                val topSide = enrichedItems
+                                    .asSequence()
+                                    .filter { item ->
+                                        if (item === spokenItem) return@filter false
+                                        val cx = (item.box.left + item.box.right) * 0.5f
+                                        val w = (item.box.right - item.box.left).coerceAtLeast(0f)
+                                        val h = (item.box.bottom - item.box.top).coerceAtLeast(0f)
+                                        val area = w * h
+                                        val isSide = cx < 0.35f || cx > 0.65f
+                                        val isHighItem = item.box.bottom < 0.40f && area < 0.25f
+                                        isSide && !isHighItem && (area >= 0.06f || h >= 0.28f)
+                                    }
+                                    .maxByOrNull { item ->
+                                        (item.box.right - item.box.left).coerceAtLeast(0f) *
+                                            (item.box.bottom - item.box.top).coerceAtLeast(0f)
+                                    }
+                                if (topSide != null) {
+                                    val nowSide = System.currentTimeMillis()
+                                    val cx = (topSide.box.left + topSide.box.right) * 0.5f
+                                    val pan = (cx * 2f - 1f).coerceIn(-1f, 1f)
+                                    val isLeft = cx < 0.5f
+                                    val ref = if (isLeft) lastSideBeepLeftAtMsRef else lastSideBeepRightAtMsRef
+                                    if (nowSide - ref.get() >= 1_800L) {
+                                        ref.set(nowSide)
+                                        launch {
+                                            AndroidSpatialAudioPlayer.playDirectionalBeep(pan = pan, urgent = false)
                                         }
-                                        maybeAnnounceSafe(statusText, throttleDisplay = true)
+                                        ctx.log(
+                                            "Side beacon (${if (isLeft) "LEFT" else "RIGHT"}, pan=${"%.2f".format(pan)}, ${topSide.label})"
+                                        )
                                     }
                                 }
                             }
@@ -1266,6 +1294,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                         session?.let { runCatching { it.stop() } }
                     }
                     AndroidObjectDetector.close()
+                    latestDetections.set(0L to emptyList())
                     synchronized(spatialTracks) { spatialTracks.clear() }
                     activeVideoSession = null
                     obstacleJob = null

@@ -1,7 +1,7 @@
 # Blind Helper (`xg-glass-sdk`) — Project Summary Snapshot
 
 > **Snapshot date:** 2026-12-27  
-> **Git `HEAD`:** Plain 5-way directions, distance fusion, high-FPS non-AI & streamlined vocal update (follows `0758d95`) on `main`  
+> **Git `HEAD`:** All-mode side beacons & green detection boxes update (follows `f19ca27`) on `main`  
 > **Purpose:** Complete, self-contained reference to reload project context cleanly after `/compact` or share progress with teammates. *(Contains zero API keys or secrets.)*
 
 ---
@@ -59,7 +59,7 @@
 
 ---
 
-## 3. Current System Architecture (Plain 5-way directions & high-FPS update)
+## 3. Current System Architecture (follows `f19ca27`)
 
 ### `kotlin/core` (Pure Kotlin / KMP)
 - **`Audio.kt`:** `AudioSource.Tts(text, languageTag = null)`
@@ -108,7 +108,8 @@
   - Modes: `Speak Welcome`, `Describe Scene`, `Read Text` (Smart Hybrid OCR), `Enlarge View (2.2x)`, `Ask Question (Voice)`, `Start / Stop Obstacle Mode`, `Stop Speaking`.
   - Gestures: `onTap` (interrupts TTS if speaking; else 1× Describe, 2× Read Text); `onLongPress` (toggle Obstacle Mode).
   - Priority speech & barge-in: 3-tier non-blocking coordinator (`LOW` for `"Path clear"`, `NORMAL` for commands, `URGENT` for local/depth/cloud hazards; `speechMutex` serializes speech inside the launched job so the camera loop never blocks). On `SIMULATOR` (phone/emulator), `speakOnly` uses direct Android `TextToSpeech` (`QUEUE_FLUSH`, ~100 ms start).
-  - Directional `"bib-bib"` beacons: non-urgent side passersby (`LEFT` / `RIGHT` `NEAR`) trigger constant-power stereo `"bib-bib"` tones via `AndroidSpatialAudioPlayer` (`1.8 s` cooldown per side).
+  - Directional `"bib-bib"` beacons: widened and decoupled from urgent speech alerts so **all modes** (`Fast`, `Balanced`, `High Accuracy`, `ML Kit`) trigger constant-power stereo `"bib-bib"` tones via `AndroidSpatialAudioPlayer` for side objects (`cx < 0.35` or `> 0.65`, `area >= 0.06` or `height >= 0.28`, excluding high items and any currently spoken urgent object; `1.8 s` cooldown per side).
+  - Live green detection overlay: `BlindHelperEntry.latestDetections` stores frame-synced enriched detections (with fused distance) right before invoking `onCapturedImage`, and `MainActivity.drawDetectionBoxes` renders bright green bounding boxes (`#00E676`) with `<label> <conf>% · <dist>m` pills directly onto `ivPreview`.
   - Obstacle Mode: runs on `Dispatchers.Default` (off UI thread); uses `Channel.CONFLATED` zero-polling wakeups (no artificial 30 ms sleep cap), `VideoFrameRateTier.NATIVE` (30 FPS live camera) for offline non-AI / `HIGH` (15 FPS) for hybrid/cloud, and `30 ms` photo-capture fallback polling; runs `FAST_LITE` (`LITE0`) / `BALANCED_LITE2` (`LITE2`) / `YOLO_OPEN_VOCAB` (`OV70`) / `MLKIT` in main loop, **MiDaS Depth asynchronously** (`depthJob`, `900 ms` fast / `800 ms` balanced & high, 2 threads, feeding `latestDepthRef` into object distance fusion), **Cloud VLM asynchronously** (`3.5 s`); **5 plain directions (`左邊 / 左前 / 正前 / 右前 / 右邊`, `left / front left / front / front right / right`) + rounded approximate distances** (`1米內/1米/1.5米/2米/3米` or `under 1 meter / 1–3 meters`) in streamlined ultra-short phrasing (`<Noun> <dir>, <dist>`), spoken at **`1.15×`** speed for urgent alerts with distance-jitter deduplication (re-alerts immediately if hazard moves `>= 0.5 m` closer); shorter startup cues (`"障礙偵測開始"` / `"Obstacle mode on"`); stabilization window `2500 ms` (`1` frame for `CLOSE`, `2` frames for `NEAR` & `DEPTH`); expanded EN/Cantonese nouns for all 70 curated classes; speaks **`"前方安全"` / `"Path clear"`** on first clear check (~3 s after startup prompt), after obstacle clears, and every ~20 s.
 - **`SettingsManager.kt` / `SettingsActivity.kt`:**
   - Single SharedPreferences source of truth (`blind_helper_settings`) using canonical `AIApiSettings` keys.
@@ -126,7 +127,8 @@
 
 | Commit | Summary |
 |---|---|
-| *(this commit)* | Replace clock-face directions with 5 plain directions (`left/front left/front/front right/right`), add MiDaS + pinhole distance fusion, boost non-AI FPS (`NATIVE` 30 FPS, `Channel.CONFLATED`, buffer reuse, EXIF skip, 2–4 threads), and streamline vocal output (`1.15×` urgent rate, cached TTS voice, distance-jitter dedupe) |
+| *(this commit)* | Enable directional `"bib-bib"` side beacons across all modes and add frame-synced green detection boxes (`<label> <conf>% · <dist>m`) on live preview |
+| `f19ca27` | Replace clock-face directions with 5 plain directions (`left/front left/front/front right/right`), add MiDaS + pinhole distance fusion, boost non-AI FPS (`NATIVE` 30 FPS, `Channel.CONFLATED`, buffer reuse, EXIF skip, 2–4 threads), and streamline vocal output (`1.15×` urgent rate, cached TTS voice, distance-jitter dedupe) |
 | `0758d95` | Add clock-face directions, Lite2 INT8 Balanced tier, 320px 70-class OV model, and tighter depth/distance |
 | `d4285cf` | Replace OIV7 with 70-class YOLOE-26n, add stereo side beacons, and fix loop/UI lag |
 | `3990db2` | Create `PROJECT_SUMMARY.md` |
