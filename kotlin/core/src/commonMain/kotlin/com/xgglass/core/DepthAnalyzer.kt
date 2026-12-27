@@ -5,13 +5,21 @@ import kotlin.math.sqrt
 /**
  * Pure-Kotlin analyzer for monocular inverse-depth maps (e.g. MiDaS-small).
  *
- * Higher inverse-depth values correspond to closer surfaces. Detects both:
- * - **Flat close surfaces** (blank walls, closed doors, large table edges filling the frame)
- * - **Localized close obstacles** (pillars, door frames, close objects not in YOLO classes)
- *
- * Stays quiet on open corridors and streets to minimize false alarms.
+ * Higher inverse-depth values correspond to closer surfaces. Divides the horizontal band into
+ * 5 O&M clock-face sectors (`10 / 11 / 12 / 1 / 2 o'clock`) and reports the genuinely closest
+ * sector instead of forcing `CENTER`, while staying quiet on open corridors and streets.
  */
 object DepthAnalyzer {
+    private data class SectorRange(val clockHour: Int, val zone: HorizontalZone, val xStartFrac: Float, val xEndFrac: Float)
+
+    private val SECTORS = listOf(
+        SectorRange(10, HorizontalZone.LEFT, 0.05f, 0.22f),
+        SectorRange(11, HorizontalZone.LEFT, 0.22f, 0.38f),
+        SectorRange(12, HorizontalZone.CENTER, 0.38f, 0.62f),
+        SectorRange(1, HorizontalZone.RIGHT, 0.62f, 0.78f),
+        SectorRange(2, HorizontalZone.RIGHT, 0.78f, 0.95f),
+    )
+
     fun analyzeInverseDepth(
         depthMap: FloatArray,
         width: Int,
@@ -25,17 +33,15 @@ object DepthAnalyzer {
 
         val yStart = (height * 0.20f).toInt().coerceIn(0, height - 1)
         val yEnd = (height * 0.80f).toInt().coerceIn(yStart + 1, height)
-
         val xLStart = (width * 0.05f).toInt().coerceIn(0, width - 1)
-        val xLEnd = (width * 0.33f).toInt().coerceIn(xLStart + 1, width)
-        val xCStart = xLEnd
-        val xCEnd = (width * 0.67f).toInt().coerceIn(xCStart + 1, width)
-        val xRStart = xCEnd
-        val xREnd = (width * 0.95f).toInt().coerceIn(xRStart + 1, width)
+        val xREnd = (width * 0.95f).toInt().coerceIn(xLStart + 1, width)
 
-        val leftValues = ArrayList<Float>()
-        val centerValues = ArrayList<Float>()
-        val rightValues = ArrayList<Float>()
+        val sectorValues = Array(SECTORS.size) { ArrayList<Float>() }
+        val sectorBounds = SECTORS.map { s ->
+            val xs = (width * s.xStartFrac).toInt().coerceIn(0, width - 1)
+            val xe = (width * s.xEndFrac).toInt().coerceIn(xs + 1, width)
+            xs to xe
+        }
 
         var minInv = Float.POSITIVE_INFINITY
         var maxInv = Float.NEGATIVE_INFINITY
@@ -53,10 +59,12 @@ object DepthAnalyzer {
                 sumInv += v
                 sumSqInv += v.toDouble() * v.toDouble()
                 bandCount += 1
-                when {
-                    x < xLEnd -> leftValues.add(v)
-                    x < xCEnd -> centerValues.add(v)
-                    else -> rightValues.add(v)
+                for (i in sectorBounds.indices) {
+                    val (xs, xe) = sectorBounds[i]
+                    if (x in xs until xe) {
+                        sectorValues[i].add(v)
+                        break
+                    }
                 }
             }
         }
@@ -64,10 +72,6 @@ object DepthAnalyzer {
         if (bandCount == 0 || !minInv.isFinite() || !maxInv.isFinite()) {
             return DepthEstimate(latencyMs = latencyMs)
         }
-
-        val leftInv = percentile75(leftValues)
-        val centerInv = percentile75(centerValues)
-        val rightInv = percentile75(rightValues)
 
         val meanInv = (sumInv / bandCount).toFloat()
         val variance = ((sumSqInv / bandCount) - (meanInv.toDouble() * meanInv.toDouble())).coerceAtLeast(0.0)
@@ -106,40 +110,47 @@ object DepthAnalyzer {
             (0.5f / inv.coerceAtLeast(0.05f)).coerceIn(0.3f, 10f)
         }
 
-        val leftDistM = estMeters(leftInv)
-        val centerDistM = estMeters(centerInv)
-        val rightDistM = estMeters(rightInv)
-        val minDistM = minOf(leftDistM, centerDistM, rightDistM)
+        val sectorInvs = sectorValues.map { percentile75(it) }
+        val sectorDists = sectorInvs.map { estMeters(it) }
+        val centerInv = sectorInvs[2] // 12 o'clock
+        val centerDistM = sectorDists[2]
+        val minDistM = sectorDists.minOrNull() ?: centerDistM
 
         val factor = 1f / sensitivity.coerceIn(0.5f, 2.0f)
         val cv = if (meanInv > 1e-5f) stdInv / meanInv else Float.POSITIVE_INFINITY
 
         val isFlatCloseSurface: Boolean
         val blockingZone: HorizontalZone?
+        val blockingClockHour: Int?
 
-        if (cv < 0.18f && centerDistM <= 0.95f * factor && (!isRawMidasScale || minInv >= 650f)) {
+        if (cv < 0.16f && centerDistM <= 0.85f * factor && (!isRawMidasScale || minInv >= 820f)) {
             isFlatCloseSurface = true
             blockingZone = HorizontalZone.CENTER
+            blockingClockHour = 12
         } else {
             isFlatCloseSurface = false
-            val zonePairs = listOf(
-                Triple(HorizontalZone.CENTER, centerInv, centerDistM),
-                Triple(HorizontalZone.LEFT, leftInv, leftDistM),
-                Triple(HorizontalZone.RIGHT, rightInv, rightDistM),
-            )
-            // Prefer CENTER when close; otherwise pick the closest standout zone.
-            val centerNorm = (centerInv - minInv) / range
-            blockingZone = when {
-                centerDistM <= 1.05f * factor && centerNorm >= 0.75f -> HorizontalZone.CENTER
-                else -> {
-                    val closest = zonePairs.minByOrNull { it.third }
-                    if (closest != null) {
-                        val norm = (closest.second - minInv) / range
-                        if (closest.third <= 0.95f * factor && norm >= 0.78f) closest.first else null
-                    } else {
-                        null
-                    }
+            // Always pick the truly closest sector (highest p75 inverse depth) instead of forcing CENTER.
+            var bestIdx = -1
+            var bestInv = Float.NEGATIVE_INFINITY
+            for (i in sectorInvs.indices) {
+                if (sectorValues[i].isNotEmpty() && sectorInvs[i] > bestInv) {
+                    bestInv = sectorInvs[i]
+                    bestIdx = i
                 }
+            }
+            if (bestIdx >= 0) {
+                val closestDistM = sectorDists[bestIdx]
+                val closestNorm = (bestInv - minInv) / range
+                if (closestDistM <= 0.92f * factor && closestNorm >= 0.85f) {
+                    blockingZone = SECTORS[bestIdx].zone
+                    blockingClockHour = SECTORS[bestIdx].clockHour
+                } else {
+                    blockingZone = null
+                    blockingClockHour = null
+                }
+            } else {
+                blockingZone = null
+                blockingClockHour = null
             }
         }
 
@@ -151,20 +162,32 @@ object DepthAnalyzer {
             blockingZone = blockingZone,
             isFlatCloseSurface = isFlatCloseSurface,
             rawCenterScore = centerInv,
+            blockingClockHour = blockingClockHour,
         )
     }
 
     fun toSpatialAlert(estimate: DepthEstimate): SpatialAlert? {
         val zone = estimate.blockingZone ?: return null
-        val azimuthDeg = when (zone) {
-            HorizontalZone.LEFT -> -25f
-            HorizontalZone.CENTER -> 0f
-            HorizontalZone.RIGHT -> 25f
+        val clockHour = estimate.blockingClockHour ?: when (zone) {
+            HorizontalZone.LEFT -> 10
+            HorizontalZone.CENTER -> 12
+            HorizontalZone.RIGHT -> 2
         }
-        val pan = when (zone) {
-            HorizontalZone.LEFT -> -0.7f
-            HorizontalZone.CENTER -> 0f
-            HorizontalZone.RIGHT -> 0.7f
+        val pan = when (clockHour) {
+            10 -> -0.75f
+            11 -> -0.38f
+            12 -> 0f
+            1 -> 0.38f
+            2 -> 0.75f
+            else -> 0f
+        }
+        val azimuthDeg = when (clockHour) {
+            10 -> -26f
+            11 -> -13f
+            12 -> 0f
+            1 -> 13f
+            2 -> 26f
+            else -> 0f
         }
         val distanceLevel = if ((estimate.minDistanceM ?: 2f) <= 1.0f) {
             DistanceLevel.CLOSE
@@ -178,9 +201,10 @@ object DepthAnalyzer {
             zone = zone,
             azimuthDeg = azimuthDeg,
             distanceLevel = distanceLevel,
-            distanceM = estimate.centerDistanceM,
+            distanceM = estimate.minDistanceM ?: estimate.centerDistanceM,
             pan = pan,
             isUrgent = isUrgent,
+            clockHour = clockHour,
         )
     }
 

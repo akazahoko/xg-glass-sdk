@@ -37,10 +37,19 @@ object AndroidDetectionEngine {
             DetectionModel.YOLO -> runYoloOrFallback(jpegBytes, options)
             DetectionModel.YOLO_OPEN_VOCAB -> runYoloOpenVocabOrFallback(jpegBytes, options)
             DetectionModel.FAST_LITE -> runLiteOrFallback(jpegBytes, options)
+            DetectionModel.BALANCED_LITE2 -> runLite2OrFallback(jpegBytes, options)
             DetectionModel.MLKIT -> AndroidObjectDetector.detect(jpegBytes, options.copy(model = DetectionModel.MLKIT))
             DetectionModel.VISION_AI -> runVisionAi(jpegBytes, options, mlKitDraft = null)
             DetectionModel.HYBRID -> runHybrid(jpegBytes, options)
         }
+    }
+
+    private suspend fun runLite2OrFallback(data: ByteArray, options: DetectionOptions): Result<DetectionResult> {
+        if (AndroidLiteObjectDetector.isLite2Available()) {
+            val lite2 = AndroidLiteObjectDetector.detectLite2(data, options)
+            if (lite2.isSuccess) return lite2
+        }
+        return runLiteOrFallback(data, options)
     }
 
     private suspend fun runYoloOpenVocabOrFallback(data: ByteArray, options: DetectionOptions): Result<DetectionResult> {

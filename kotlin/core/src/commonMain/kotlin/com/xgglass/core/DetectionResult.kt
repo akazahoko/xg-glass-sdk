@@ -15,8 +15,11 @@ enum class DetectionModel {
     /** Offline curated open-vocabulary YOLO detector (70 blind-navigation classes: doors, stairs, curbs, pillars, etc.). */
     YOLO_OPEN_VOCAB,
 
-    /** Offline EfficientDet-Lite0 INT8 TFLite object detector (fast 320px, budget phones). */
+    /** Offline EfficientDet-Lite0 INT8 TFLite object detector (fast 320px). */
     FAST_LITE,
+
+    /** Offline EfficientDet-Lite2 INT8 TFLite object detector (448px, balanced speed & accuracy). */
+    BALANCED_LITE2,
 
     /** Offline Google ML Kit object detector. */
     MLKIT,

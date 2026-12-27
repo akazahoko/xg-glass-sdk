@@ -30,12 +30,15 @@ import org.tensorflow.lite.Interpreter
  */
 object AndroidLiteObjectDetector {
     const val DEFAULT_MODEL_ASSET = "models/efficientdet_lite0_int8.tflite"
+    const val LITE2_MODEL_ASSET = "models/efficientdet_lite2_int8.tflite"
 
     @Volatile
     private var appContext: Context? = null
 
     @Volatile
     private var interpreter: Interpreter? = null
+    @Volatile
+    private var loadedAssetPath: String? = null
     private val inferenceMutex = Mutex()
     private val availabilityCache = mutableMapOf<String, Boolean>()
 
@@ -58,17 +61,28 @@ object AndroidLiteObjectDetector {
         }
     }
 
+    fun isLite2Available(): Boolean = isModelAvailable(LITE2_MODEL_ASSET)
+
     private fun getOrCreateInterpreter(assetPath: String = DEFAULT_MODEL_ASSET): Interpreter {
-        interpreter?.let { return it }
+        val existing = interpreter
+        if (existing != null && loadedAssetPath == assetPath) return existing
+        if (existing != null) {
+            runCatching { existing.close() }
+            interpreter = null
+            loadedAssetPath = null
+            inputBuffer = null
+            pixelBuffer = null
+        }
         val ctx = appContext ?: throw IllegalStateException("AndroidLiteObjectDetector not initialized")
         val modelBuffer = loadModelBuffer(ctx, assetPath)
         val options = Interpreter.Options().apply {
-            setNumThreads(4)
+            setNumThreads(3)
             setUseXNNPACK(true)
         }
         return Interpreter(modelBuffer, options).also {
             it.allocateTensors()
             interpreter = it
+            loadedAssetPath = assetPath
         }
     }
 
@@ -88,10 +102,32 @@ object AndroidLiteObjectDetector {
         }
     }
 
+    suspend fun detectLite2(
+        jpegBytes: ByteArray,
+        options: DetectionOptions = DetectionOptions(),
+    ): Result<DetectionResult> = detectInternal(
+        jpegBytes = jpegBytes,
+        options = options,
+        assetPath = LITE2_MODEL_ASSET,
+        usedModel = DetectionModel.BALANCED_LITE2,
+    )
+
     suspend fun detect(
         jpegBytes: ByteArray,
         options: DetectionOptions = DetectionOptions(),
         assetPath: String = DEFAULT_MODEL_ASSET,
+    ): Result<DetectionResult> = detectInternal(
+        jpegBytes = jpegBytes,
+        options = options,
+        assetPath = assetPath,
+        usedModel = DetectionModel.FAST_LITE,
+    )
+
+    private suspend fun detectInternal(
+        jpegBytes: ByteArray,
+        options: DetectionOptions,
+        assetPath: String,
+        usedModel: DetectionModel,
     ): Result<DetectionResult> = withContext(Dispatchers.Default) {
         if (jpegBytes.isEmpty()) {
             return@withContext Result.failure(IllegalArgumentException("Empty frame bytes"))
@@ -104,7 +140,8 @@ object AndroidLiteObjectDetector {
         var upright: Bitmap? = null
         var scaled: Bitmap? = null
         try {
-            decoded = decodeSampledBitmap(jpegBytes, maxDim = 320)
+            val targetMaxDim = if (assetPath == LITE2_MODEL_ASSET) 448 else 320
+            decoded = decodeSampledBitmap(jpegBytes, maxDim = targetMaxDim)
                 ?: return@withContext Result.failure(IllegalStateException("Failed to decode frame JPEG"))
 
             val rotationDeg = readExifRotationDegrees(jpegBytes)
@@ -237,7 +274,7 @@ object AndroidLiteObjectDetector {
             Result.success(
                 DetectionResult(
                     items = items,
-                    usedModel = DetectionModel.FAST_LITE,
+                    usedModel = usedModel,
                     latencyMs = latencyMs,
                 )
             )
@@ -284,6 +321,7 @@ object AndroidLiteObjectDetector {
         synchronized(this) {
             runCatching { interpreter?.close() }
             interpreter = null
+            loadedAssetPath = null
             inputBuffer = null
             pixelBuffer = null
         }

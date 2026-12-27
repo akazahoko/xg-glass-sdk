@@ -144,6 +144,7 @@ class SimulatorGlassesClient(
     private var cameraProvider: ProcessCameraProvider? = null
     private var imageCapture: ImageCapture? = null
     private var imageAnalysis: ImageAnalysis? = null
+    @Volatile private var usingFrontCamera = false
     private val cameraAnalysisExecutor = Executors.newSingleThreadExecutor()
 
     @Volatile private var activeMic: MicrophoneSession? = null
@@ -360,8 +361,11 @@ class SimulatorGlassesClient(
                         }
                         val bmp = imageProxy.toBitmap()
                         val rot = imageProxy.imageInfo.rotationDegrees
-                        val upright = if (rot != 0) {
-                            val m = Matrix().apply { postRotate(rot.toFloat()) }
+                        val upright = if (rot != 0 || usingFrontCamera) {
+                            val m = Matrix().apply {
+                                if (rot != 0) postRotate(rot.toFloat())
+                                if (usingFrontCamera) postScale(-1f, 1f)
+                            }
                             Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
                         } else {
                             bmp
@@ -935,24 +939,31 @@ class SimulatorGlassesClient(
 
             // Prefer back camera with both ImageCapture + ImageAnalysis; fall back to front or ImageCapture-only.
             var boundAnalysis: ImageAnalysis? = null
+            var isFront = false
             try {
                 provider.bindToLifecycle(activity, CameraSelector.DEFAULT_BACK_CAMERA, ic, ia)
                 boundAnalysis = ia
+                isFront = false
             } catch (_: Throwable) {
                 try {
                     provider.unbindAll()
                     provider.bindToLifecycle(activity, CameraSelector.DEFAULT_FRONT_CAMERA, ic, ia)
                     boundAnalysis = ia
+                    isFront = true
                 } catch (_: Throwable) {
                     provider.unbindAll()
                     try {
                         provider.bindToLifecycle(activity, CameraSelector.DEFAULT_BACK_CAMERA, ic)
+                        isFront = false
                     } catch (_: Throwable) {
                         provider.bindToLifecycle(activity, CameraSelector.DEFAULT_FRONT_CAMERA, ic)
+                        isFront = true
                     }
                 }
             }
 
+            usingFrontCamera = isFront
+            emitLog("Simulator: camera bound (${if (isFront) "FRONT-mirrored" else "BACK"})")
             imageCapture = ic
             imageAnalysis = boundAnalysis
         }

@@ -283,16 +283,47 @@ class VisionAssistCoreTest {
 
     @Test
     fun `spatial math marks medium distance center object as urgent near`() {
-        // area = 0.275 * 0.40 = 0.11 (> 0.10), height = 0.40 (> 0.35)
+        // area = 0.37 * 0.46 = 0.1702 (>= 0.16), height = 0.46 (>= 0.45)
         val medium = DetectedItem(
             label = "chair",
             confidence = 0.8f,
-            box = BoundingBoxNorm(0.3625f, 0.30f, 0.6375f, 0.70f),
+            box = BoundingBoxNorm(0.315f, 0.30f, 0.685f, 0.76f),
         )
         val alert = assertNotNull(SpatialMath.toSpatialAlert(medium))
         assertEquals(HorizontalZone.CENTER, alert.zone)
+        assertEquals(12, alert.clockHour)
         assertEquals(DistanceLevel.NEAR, alert.distanceLevel)
         assertTrue(alert.isUrgent)
+    }
+
+    @Test
+    fun `spatial math maps 5 clock-face directions and filters high items`() {
+        assertEquals(10, assertNotNull(SpatialMath.toSpatialAlert(DetectedItem("p", 0.9f, BoundingBoxNorm(0.0f, 0.2f, 0.24f, 0.85f)))).clockHour)
+        assertEquals(11, assertNotNull(SpatialMath.toSpatialAlert(DetectedItem("p", 0.9f, BoundingBoxNorm(0.16f, 0.2f, 0.40f, 0.85f)))).clockHour)
+        assertEquals(12, assertNotNull(SpatialMath.toSpatialAlert(DetectedItem("p", 0.9f, BoundingBoxNorm(0.38f, 0.2f, 0.62f, 0.85f)))).clockHour)
+        assertEquals(1, assertNotNull(SpatialMath.toSpatialAlert(DetectedItem("p", 0.9f, BoundingBoxNorm(0.60f, 0.2f, 0.84f, 0.85f)))).clockHour)
+        assertEquals(2, assertNotNull(SpatialMath.toSpatialAlert(DetectedItem("p", 0.9f, BoundingBoxNorm(0.76f, 0.2f, 1.0f, 0.85f)))).clockHour)
+
+        // High ceiling/wall object (bottom < 0.42 and area < 0.25) should be ignored
+        assertNull(SpatialMath.toSpatialAlert(DetectedItem("tv", 0.9f, BoundingBoxNorm(0.30f, 0.05f, 0.70f, 0.38f))))
+
+        // Depth analyzer should report closest off-center sector (1 o'clock / RIGHT) instead of forcing CENTER
+        val w = 100
+        val h = 40
+        val map = FloatArray(w * h) { idx ->
+            val x = idx % w
+            when {
+                x in 64..76 -> 1150f // 1 o'clock (very close)
+                x in 40..60 -> 800f  // 12 o'clock (further)
+                else -> 250f
+            }
+        }
+        val est = DepthAnalyzer.analyzeInverseDepth(map, w, h, latencyMs = 30L)
+        assertEquals(HorizontalZone.RIGHT, est.blockingZone)
+        assertEquals(1, est.blockingClockHour)
+        val alert = assertNotNull(DepthAnalyzer.toSpatialAlert(est))
+        assertEquals(1, alert.clockHour)
+        assertTrue(alert.pan > 0f)
     }
 
     @Test

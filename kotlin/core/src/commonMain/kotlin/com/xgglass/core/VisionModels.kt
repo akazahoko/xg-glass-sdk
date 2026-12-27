@@ -47,6 +47,7 @@ data class DepthEstimate(
     val blockingZone: HorizontalZone? = null,
     val isFlatCloseSurface: Boolean = false,
     val rawCenterScore: Float? = null,
+    val blockingClockHour: Int? = null,
 )
 
 /** Haptic feedback patterns for Android vibration */

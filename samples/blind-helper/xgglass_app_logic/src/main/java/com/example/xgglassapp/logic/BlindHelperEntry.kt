@@ -937,9 +937,9 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 }
 
                 val systemPrompt = if (cantonese) {
-                    "你係智能眼鏡入面嘅實時行路障礙物助手。只報告你清晰見到、直接擋住前面行路路徑嘅實體障礙物或者環境危險（例如樓梯、路緣、濕滑地面、斑馬線、玻璃門、企或坐喺路中間嘅人、行李袋、單車/車輛）。絕對唔好靠估或者虛構睇唔到嘅車同單車。如果前面條路暢通，或者唔肯定，只回覆「SAFE」。如果有清晰障礙物，只用十個字以內講出物件同方向（前面、左邊、右邊），用廣東話繁體字。"
+                    "你係智能眼鏡入面嘅實時行路障礙物助手。只報告你清晰見到、直接擋住前面行路路徑嘅實體障礙物或者環境危險（例如樓梯、路緣、濕滑地面、斑馬線、玻璃門、企或坐喺路中間嘅人、行李袋、單車/車輛）。絕對唔好靠估或者虛構睇唔到嘅車同單車。方向以用戶視角為準：左邊=畫面左邊即用戶左手邊，右邊=畫面右邊即用戶右手邊；請用鐘面方向（10點、11點、12點正前方、1點、2點）。如果前面條路暢通，或者唔肯定，只回覆「SAFE」。如果有清晰障礙物，只用十個字以內講出鐘面方向同物件，用廣東話繁體字。"
                 } else {
-                    "You are a real-time walking obstacle detector inside smart glasses for a blind user. Report only clearly visible physical obstacles or environmental hazards blocking the walking path ahead (stairs, curbs, wet floors, crosswalks, glass doors, person standing/sitting in the way, bags, or clearly visible bikes/vehicles). NEVER guess or invent cars or bikes if not clearly visible. If the path is clear or you are unsure, reply with ONLY SAFE. If there IS a clear obstacle, reply with ONLY a very short warning under 10 words stating the object and direction (ahead, left, right)."
+                    "You are a real-time walking obstacle detector inside smart glasses for a blind user. Report only clearly visible physical obstacles or environmental hazards blocking the walking path ahead (stairs, curbs, wet floors, crosswalks, glass doors, person standing/sitting in the way, bags, or clearly visible bikes/vehicles). NEVER guess or invent cars or bikes if not clearly visible. Left means the left side of the image (user's left hand); right means the right side of the image (user's right hand). Use clock-face directions (10 o'clock, 11 o'clock, 12 o'clock straight ahead, 1 o'clock, 2 o'clock). If the path is clear or you are unsure, reply with ONLY SAFE. Otherwise reply in under 10 words with object and clock direction."
                 }
                 val userPrompt = if (cantonese) {
                     "檢查呢格畫面有冇清晰擋路嘅障礙物、樓梯、路緣或者人。唔肯定就答 SAFE。"
@@ -952,7 +952,8 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                         selectedDetectionModel == DetectionModel.MLKIT ||
                         selectedDetectionModel == DetectionModel.YOLO ||
                         selectedDetectionModel == DetectionModel.YOLO_OPEN_VOCAB ||
-                        selectedDetectionModel == DetectionModel.FAST_LITE
+                        selectedDetectionModel == DetectionModel.FAST_LITE ||
+                        selectedDetectionModel == DetectionModel.BALANCED_LITE2
                     val startMsg = when {
                         selectedDetectionModel == DetectionModel.VISION_AI ->
                             if (cantonese) "雲端障礙物偵測已開啟" else "Cloud obstacle mode on"
@@ -982,13 +983,13 @@ class BlindHelperEntry : UniversalAppEntrySimple {
 
                         val loopStart = System.currentTimeMillis()
 
-                        // 1) Fast on-device SDK Object Detection + SpatialMath (70-class Open-Vocab / YOLOv8n / EfficientDet-Lite0 / ML Kit)
+                        // 1) Fast on-device SDK Object Detection + SpatialMath (Lite0 / Lite2 / 70-class Open-Vocab 320px / ML Kit)
                         if (selectedDetectionModel != DetectionModel.VISION_AI) {
                             val localBackendModel = when {
                                 selectedDetectionModel == DetectionModel.MLKIT -> DetectionModel.MLKIT
                                 perfMode == "fast_depth" -> DetectionModel.FAST_LITE
                                 perfMode == "high_accuracy" -> DetectionModel.YOLO_OPEN_VOCAB
-                                else -> DetectionModel.YOLO
+                                else -> DetectionModel.BALANCED_LITE2
                             }
                             val localResult = ctx.client.detectorExtraction(
                                 frameBytes,
@@ -1004,8 +1005,9 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                                 val detLatencyMs = det.latencyMs ?: (System.currentTimeMillis() - loopStart)
                                 val engineTag = when (det.usedModel) {
                                     DetectionModel.YOLO_OPEN_VOCAB -> "OV70"
+                                    DetectionModel.BALANCED_LITE2 -> "LITE2"
                                     DetectionModel.YOLO -> "YOLO"
-                                    DetectionModel.FAST_LITE -> "LITE"
+                                    DetectionModel.FAST_LITE -> "LITE0"
                                     else -> "MLKit"
                                 }
                                 localCheckCount += 1
@@ -1031,12 +1033,16 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                                     val sameAlert = message.equals(lastLocalAlertRef.get(), ignoreCase = true)
                                     val cooldownMs = if (sameAlert) 2_500L else 1_200L
                                     if (now - lastLocalAlertAtMsRef.get() >= cooldownMs) {
+                                        val cxPct = topSpatial?.first?.let {
+                                            (((it.box.left + it.box.right) * 0.5f) * 100f).toInt()
+                                        } ?: -1
+                                        val clockTag = "${stabilized.clockHour}點"
                                         val dispatched = dispatchSpeech(
                                             scope = this,
                                             ctx = ctx,
                                             text = message,
                                             priority = SpeechPriority.URGENT,
-                                            displayText = "$engineTag ($detLatencyMs ms): $message",
+                                            displayText = "$engineTag ($detLatencyMs ms, $clockTag, x=$cxPct%): $message",
                                         )
                                         if (dispatched) {
                                             lastLocalAlertRef.set(message)
@@ -1048,7 +1054,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                                                 AndroidHaptics.trigger(HapticPattern.WARNING)
                                             }
                                             ctx.log(
-                                                "$engineTag obstacle ($detLatencyMs ms, zone=${stabilized.zone}, dist=${stabilized.distanceLevel}, pan=${"%.2f".format(stabilized.pan)}, ${stabilized.label}): $message"
+                                                "$engineTag obstacle ($detLatencyMs ms, clock=${stabilized.clockHour}, x=$cxPct%, dist=${stabilized.distanceLevel}, pan=${"%.2f".format(stabilized.pan)}, ${stabilized.label}): $message"
                                             )
                                         }
                                     }
@@ -1130,7 +1136,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                                                 }
                                                 val distStr = depth.centerDistanceM?.let { "%.1fm".format(it) } ?: "?"
                                                 ctx.log(
-                                                    "DEPTH (${depth.latencyMs} ms, dist=$distStr, flat=${depth.isFlatCloseSurface}): $message"
+                                                    "DEPTH (${depth.latencyMs} ms, clock=${stabilizedDepth.clockHour}, dist=$distStr, flat=${depth.isFlatCloseSurface}): $message"
                                                 )
                                             }
                                         }
@@ -1145,6 +1151,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                             selectedDetectionModel != DetectionModel.YOLO &&
                             selectedDetectionModel != DetectionModel.YOLO_OPEN_VOCAB &&
                             selectedDetectionModel != DetectionModel.FAST_LITE &&
+                            selectedDetectionModel != DetectionModel.BALANCED_LITE2 &&
                             config.apiKey.isNotBlank() &&
                             cloudJob?.isActive != true &&
                             now - lastCloudStartedAtMs >= 3_500L
@@ -1346,10 +1353,17 @@ class BlindHelperEntry : UniversalAppEntrySimple {
     private fun formatSpatialWarning(alert: SpatialAlert, cantonese: Boolean): String {
         val isVeryClose = alert.distanceLevel == DistanceLevel.CLOSE
         return if (cantonese) {
-            val dir = when (alert.zone) {
-                HorizontalZone.LEFT -> "左邊"
-                HorizontalZone.CENTER -> "前面"
-                HorizontalZone.RIGHT -> "右邊"
+            val dir = when (alert.clockHour) {
+                10 -> "10點方向"
+                11 -> "11點方向"
+                12 -> "12點正前方"
+                1 -> "1點方向"
+                2 -> "2點方向"
+                else -> when (alert.zone) {
+                    HorizontalZone.LEFT -> "10點方向"
+                    HorizontalZone.CENTER -> "12點正前方"
+                    HorizontalZone.RIGHT -> "2點方向"
+                }
             }
             val noun = when (alert.label.lowercase()) {
                 "plant", "potted plant" -> "盆栽"
@@ -1425,10 +1439,17 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             }
             if (isVeryClose) "${dir}好近有$noun" else "${dir}有$noun"
         } else {
-            val dir = when (alert.zone) {
-                HorizontalZone.LEFT -> "on your left"
-                HorizontalZone.CENTER -> "ahead"
-                HorizontalZone.RIGHT -> "on your right"
+            val dir = when (alert.clockHour) {
+                10 -> "at 10 o'clock"
+                11 -> "at 11 o'clock"
+                12 -> "at 12 o'clock"
+                1 -> "at 1 o'clock"
+                2 -> "at 2 o'clock"
+                else -> when (alert.zone) {
+                    HorizontalZone.LEFT -> "at 10 o'clock"
+                    HorizontalZone.CENTER -> "at 12 o'clock"
+                    HorizontalZone.RIGHT -> "at 2 o'clock"
+                }
             }
             val noun = when (alert.label.lowercase()) {
                 "plant", "potted plant" -> "Plant"

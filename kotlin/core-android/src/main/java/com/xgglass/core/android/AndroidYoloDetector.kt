@@ -203,7 +203,8 @@ object AndroidYoloDetector {
         var decoded: Bitmap? = null
         var upright: Bitmap? = null
         try {
-            decoded = decodeSampledBitmap(jpegBytes, maxDim = 640)
+            val decodeMaxDim = if (assetPath == OPEN_VOCAB_MODEL_ASSET) 320 else 640
+            decoded = decodeSampledBitmap(jpegBytes, maxDim = decodeMaxDim)
                 ?: return@withContext Result.failure(IllegalStateException("Failed to decode frame JPEG"))
 
             val rotationDeg = readExifRotationDegrees(jpegBytes)
