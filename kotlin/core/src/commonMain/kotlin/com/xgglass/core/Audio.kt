@@ -31,7 +31,10 @@ enum class AudioEncoding {
  */
 sealed class AudioSource {
     /** Text-to-speech. The glasses' built-in TTS engine converts [text] to audio. */
-    data class Tts(val text: String) : AudioSource()
+    data class Tts(
+        val text: String,
+        val languageTag: String? = null,
+    ) : AudioSource()
 
     /**
      * Raw audio bytes.

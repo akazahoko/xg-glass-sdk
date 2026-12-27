@@ -69,5 +69,7 @@ class StateAndEventsTest {
             Result.failure(GlassesError.Unsupported("playAudio"))
         override suspend fun startMicrophone(options: MicrophoneOptions): Result<MicrophoneSession> =
             Result.failure(GlassesError.Unsupported("startMicrophone"))
+        override suspend fun ocrExtract(data: ByteArray): Result<OcrResult> =
+            Result.failure(GlassesError.Unsupported("ocrExtract"))
     }
 }

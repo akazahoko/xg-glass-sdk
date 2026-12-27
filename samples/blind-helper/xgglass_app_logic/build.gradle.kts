@@ -26,6 +26,4 @@ dependencies {
     implementation("com.aallam.openai:openai-client")
     // Http engine for Ktor (required at runtime on JVM/Android)
     implementation("io.ktor:ktor-client-okhttp")
-    // On-device real-time object detection for Hybrid Obstacle Mode
-    implementation("com.google.mlkit:object-detection:17.0.2")
 }

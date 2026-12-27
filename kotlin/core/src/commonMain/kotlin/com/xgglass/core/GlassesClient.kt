@@ -60,6 +60,27 @@ interface GlassesClient {
     ): Result<Unit>
 
     /**
+     * Stop any currently playing TTS or raw audio immediately (for example, tap-to-interrupt).
+     *
+     * The default implementation is a no-op for adapters that do not expose audio cancellation.
+     */
+    suspend fun stopAudio(): Result<Unit> = Result.success(Unit)
+
+    /**
+     * Trigger haptic feedback on the glasses or companion device.
+     *
+     * Returns [GlassesError.Unsupported] when the device does not advertise
+     * [DeviceCapabilities.canTriggerHaptics].
+     */
+    suspend fun triggerHaptic(
+        pattern: HapticPattern = HapticPattern.WARNING,
+    ): Result<Unit> = Result.failure(
+        GlassesError.Unsupported(
+            "${model.name} does not support haptics; check DeviceCapabilities.canTriggerHaptics"
+        )
+    )
+
+    /**
      * Start microphone capture and return a session that streams audio chunks.
      *
      * Notes:

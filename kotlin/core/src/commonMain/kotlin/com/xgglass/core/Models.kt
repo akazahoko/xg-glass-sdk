@@ -55,6 +55,9 @@ data class DeviceCapabilities(
     /** Device can play raw/encoded audio bytes on the glasses speaker. */
     val canPlayAudioBytes: Boolean = false,
 
+    /** True when apps may call [GlassesClient.triggerHaptic]. */
+    val canTriggerHaptics: Boolean = false,
+
     /** True when apps may observe physical tap gestures in [GlassesClient.events]. */
     val supportsTapEvents: Boolean = false,
 

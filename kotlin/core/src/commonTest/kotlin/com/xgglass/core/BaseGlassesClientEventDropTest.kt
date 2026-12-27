@@ -105,6 +105,9 @@ class BaseGlassesClientEventDropTest {
         override suspend fun startMicrophone(options: MicrophoneOptions): Result<MicrophoneSession> =
             unsupported()
 
+        override suspend fun ocrExtract(data: ByteArray): Result<OcrResult> =
+            unsupported()
+
         private fun <T> unsupported(): Result<T> =
             Result.failure(GlassesError.Unsupported("test client"))
     }

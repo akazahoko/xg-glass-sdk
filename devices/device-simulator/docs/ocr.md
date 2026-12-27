@@ -1,8 +1,16 @@
-# OCR Function - Simulator Adapter
+# OCR Function — Shared SDK Engine (`AndroidOcrEngine`)
 
 ## Overview
 
-The [`SimulatorGlassesClient`](../../src/main/java/com/xgglass/device/sim/SimulatorGlassesClient.kt) implements an `ocrExtract` function that performs Optical Character Recognition on captured images. **This feature is only available in the simulator adapter** - hardware-based glasses do not implement this feature yet and return `GlassesError.Unsupported`.
+`GlassesClient.ocrExtract(data, options)` is powered by the shared SDK engine [`AndroidOcrEngine`](../../../kotlin/core-android/src/main/java/com/xgglass/core/android/AndroidOcrEngine.kt) and is now wired across **Simulator, Rokid, RayNeo, and INMO** Android adapters.
+
+Supported `OcrModel` modes in `OcrOptions`:
+- `MLKIT_CHINESE` — offline bundled Google ML Kit Chinese + Latin OCR (`com.google.mlkit:text-recognition-chinese:16.0.1`)
+- `MLKIT_LATIN` — offline Google ML Kit Latin OCR (`com.google.mlkit:text-recognition:16.0.1`)
+- `VISION_AI` — online Vision AI OCR/summarization via `VisionAiClient`
+- `HYBRID` — runs fast offline ML Kit first, upgrading/falling back to Vision AI for dense text, empty results, or suspicious price typos
+
+Legacy callers using `ocrExtract(data)` continue to work and default to offline OCR.
 
 ---
 
@@ -137,6 +145,6 @@ When migrating to ML Kit:
 
 ---
 
-**Status**: Experimental (Simulator Only)  
-**Author**: xg.glass development team  
-**Last Updated**: 2026-10-26
+**Status**: Implemented across Simulator, Rokid, RayNeo, and INMO via `AndroidOcrEngine`  
+**Author**: xg.glass / MZ02 development team  
+**Last Updated**: 2026-12-27

@@ -72,8 +72,12 @@ object AndroidMultilingualTts {
             it.startsWith("yue") || it.startsWith("zh-hk") || it.startsWith("zh-hant")
         } == true
         if (!cantonese) {
-            val result = engine.setLanguage(Locale.forLanguageTag(languageTag ?: "en-US"))
-            return (result >= TextToSpeech.LANG_AVAILABLE) to (languageTag ?: "en-US")
+            val normalizedTag = when {
+                languageTag.isNullOrBlank() || languageTag.equals("en", ignoreCase = true) -> "en-US"
+                else -> languageTag
+            }
+            val result = engine.setLanguage(Locale.forLanguageTag(normalizedTag))
+            return (result >= TextToSpeech.LANG_AVAILABLE) to normalizedTag
         }
         val voices = runCatching { engine.voices }.getOrNull().orEmpty()
         val matched = voices
@@ -118,40 +122,45 @@ object AndroidMultilingualTts {
             val outFile = withContext(Dispatchers.IO) {
                 java.io.File.createTempFile("xgglass_tts_", ".wav", ctx.cacheDir)
             }
-            val utteranceId = "tts-${UUID.randomUUID()}"
-            val done = CompletableDeferred<Result<Unit>>()
-            engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(id: String?) {}
-                override fun onDone(id: String?) {
-                    if (id == utteranceId && !done.isCompleted) done.complete(Result.success(Unit))
-                }
-                @Deprecated("Deprecated in API 21")
-                override fun onError(id: String?) {
-                    if (id == utteranceId && !done.isCompleted) {
-                        done.complete(Result.failure(IllegalStateException("TTS synthesis failed")))
+            try {
+                val utteranceId = "tts-${UUID.randomUUID()}"
+                val done = CompletableDeferred<Result<Unit>>()
+                engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(id: String?) {}
+                    override fun onDone(id: String?) {
+                        if (id == utteranceId && !done.isCompleted) done.complete(Result.success(Unit))
                     }
-                }
-                override fun onError(id: String?, errorCode: Int) {
-                    if (id == utteranceId && !done.isCompleted) {
-                        done.complete(Result.failure(IllegalStateException("TTS synthesis error $errorCode")))
+                    @Deprecated("Deprecated in API 21")
+                    override fun onError(id: String?) {
+                        if (id == utteranceId && !done.isCompleted) {
+                            done.complete(Result.failure(IllegalStateException("TTS synthesis failed")))
+                        }
                     }
+                    override fun onError(id: String?, errorCode: Int) {
+                        if (id == utteranceId && !done.isCompleted) {
+                            done.complete(Result.failure(IllegalStateException("TTS synthesis error $errorCode")))
+                        }
+                    }
+                })
+                withContext(Dispatchers.Main) {
+                    val status = engine.synthesizeToFile(text, null, outFile, utteranceId)
+                    if (status != TextToSpeech.SUCCESS) throw IllegalStateException("TTS synthesis returned $status")
                 }
-            })
-            withContext(Dispatchers.Main) {
-                val status = engine.synthesizeToFile(text, null, outFile, utteranceId)
-                if (status != TextToSpeech.SUCCESS) throw IllegalStateException("TTS synthesis returned $status")
-            }
-            val result = withTimeoutOrNull(15_000L) { done.await() }
-                ?: Result.failure(IllegalStateException("TTS synthesis timed out"))
-            result.getOrThrow()
-            val bytes = withContext(Dispatchers.IO) {
-                if (outFile.exists()) outFile.readBytes() else ByteArray(0)
-            }
-            runCatching { outFile.delete() }
-            if (bytes.isEmpty()) {
-                Result.failure(IllegalStateException("Synthesized WAV file is empty"))
-            } else {
-                Result.success(SynthesisResult(bytes, voiceDescription))
+                val result = withTimeoutOrNull(15_000L) { done.await() }
+                    ?: Result.failure(IllegalStateException("TTS synthesis timed out"))
+                result.getOrThrow()
+                val bytes = withContext(Dispatchers.IO) {
+                    if (outFile.exists()) outFile.readBytes() else ByteArray(0)
+                }
+                if (bytes.isEmpty()) {
+                    Result.failure(IllegalStateException("Synthesized WAV file is empty"))
+                } else {
+                    Result.success(SynthesisResult(bytes, voiceDescription))
+                }
+            } finally {
+                withContext(Dispatchers.IO) {
+                    runCatching { outFile.delete() }
+                }
             }
         } catch (ce: CancellationException) {
             throw ce

@@ -104,6 +104,38 @@ Fixed by making `setupSpinner` take a `(display label, raw value)` pair list and
   - Displays OCR source badge (`[OCR: ML Kit Offline (zh+en) · ...]` or `[OCR: Vision AI (Online) · ...]`) in the **Glasses Display** box and logs.
   - Removed redundant app-level `AiClient.kt` in favor of SDK `VisionAiClient`.
 
+### Phase A SDK Migration & Wiring (2026-12-27)
+- **Core SDK APIs (`kotlin/core/`):**
+  - Extended `AudioSource.Tts(text, languageTag = null)` for language-aware TTS without breaking existing callers.
+  - Added `DeviceCapabilities.canTriggerHaptics`, `GlassesClient.stopAudio()`, and `GlassesClient.triggerHaptic(HapticPattern)`.
+  - Fixed `IntentParser.parse()` (added `"停障礙"` / `"read this"` / `"讀出"`, narrowed `DESCRIBE_SCENE` so `"what is the price?"` routes to `ASK_QA`, fixed `ENLARGE` target extraction for both English and Cantonese).
+  - Fixed `SpatialMath.toSpatialAlert()` sensitivity scaling direction (`factor = 1f / sensitivity.coerceIn(0.5f, 2.0f)`) and center-overlap urgency logic.
+  - Added unit tests in `kotlin/core/src/commonTest/kotlin/com/xgglass/core/VisionAssistCoreTest.kt`.
+- **Core-Android & Simulator Adapter:**
+  - Aligned `kotlin/core-android/build.gradle.kts` ML Kit Object Detection dependency to `17.0.2`.
+  - Hardened `AndroidMultilingualTts.kt` temp WAV cleanup (`finally`) and bare `"en"` → `"en-US"` locale mapping.
+  - Wired `SimulatorGlassesClient.kt` to advertise `canTriggerHaptics = true`, honor `AudioSource.Tts.languageTag`, and implement `stopAudio()` + `triggerHaptic()`.
+- **App migrated onto shared SDK (`samples/blind-helper/`):**
+  - Switched `BlindHelperEntry.kt` and `MainActivity.kt` to SDK `AndroidSpeechRecognizer`, `AndroidMultilingualTts`, `AndroidObjectDetector`, `SpatialMath`, `IntentParser`, `AndroidImageProcessor`, and `AndroidHaptics`.
+  - Added **`Stop Speaking`** command and **tap-to-interrupt TTS** inside `onTap()`.
+  - Removed duplicate app-level `VoiceRecognizer.kt`, `MultilingualTts.kt`, and `OnDeviceObstacleDetector.kt` (and removed redundant `object-detection` dependency from `xgglass_app_logic/build.gradle.kts`).
+- **Docs:** Updated `devices/device-simulator/docs/ocr.md` to reflect `AndroidOcrEngine` across Simulator, Rokid, RayNeo, and INMO.
+
+---
+
+## 2.5 MZ02 FYP Proposal Tracker (4 Objectives / 12 Tasks)
+
+| Task | Owner | Status | Notes |
+|---|---|---|---|
+| **1.1** Activation, input & pre-processing | CHAU Sai Fung | 🟡 Partial | Camera/stream/gestures, `AndroidSpeechRecognizer`, and JPEG compression done in SDK. Hand-pointer, wake-word, and `RetryPolicy` UX loop still TODO (Phase C). |
+| **1.2** AI models | FONG Ka Po | 🟡 Partial | `VisionAiClient`, `AndroidOcrEngine`, `AndroidObjectDetector`, and `IntentParser` done in SDK. Object-targeted 2D bbox lookup (Phase B) and 2D-to-3D depth (Phase C) still TODO. |
+| **1.3** Post-processing & outputs | CHEUNG Chin Ho | 🟡 Partial | `AndroidMultilingualTts`, `AndroidImageProcessor`, `SpatialMath`, `AndroidHaptics`, `stopAudio()`, and `triggerHaptic()` done. Stereo spatial audio panning (Phase B) still TODO. |
+| **2.1** Build app skeleton | CHEUNG Chin Ho | ✅ Done | `samples/blind-helper/` structure, `SettingsManager` + `SettingsActivity`, OCR dropdown, test photo picker. |
+| **2.2** Implement functions | CHAU Sai Fung | 🟡 Partial | All 5 core modes + gestures + tap-to-interrupt TTS + Demo Mode done. Target-object enlarge, configurable obstacle sensitivity/range, retry prompt, and safety disclaimer still TODO. |
+| **2.3** Debug | FONG Ka Po | 🟡 Partial | Core bugs fixed; need end-to-end emulator smoke test after Phase A, fix `xg-glass run --sim` duplicating `buildConfigField`, and test on physical glasses. |
+| **3.1–3.3** AI eval, UX & edge cases | All | 🟡 Partial | Initial findings logged (Section 3). Need custom HKUST `.mp4` dataset, 5-model benchmark table, Hybrid Obstacle benchmarks, volunteer UX eval, and edge-case testing. |
+| **4.1–4.3** SDK docs | All | 🟡 Partial | `ocr.md` updated for `AndroidOcrEngine`; still need API reference docs for `VisionAiClient`, `AndroidObjectDetector`, `SpatialMath`, `IntentParser`, and final review. |
+
 ---
 
 ## 3. Measured Test Results & Key Findings (For Report & Poster)

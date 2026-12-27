@@ -1,29 +1,41 @@
 package com.example.xgglassapp.logic
 
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import com.xgglass.appcontract.AIApiSettings
 import com.xgglass.appcontract.UniversalAppContext
 import com.xgglass.appcontract.UniversalAppEntrySimple
 import com.xgglass.appcontract.UniversalCommand
 import com.xgglass.appcontract.UserSettingField
 import com.xgglass.appcontract.UserSettingInputType
+import com.xgglass.core.AssistMode
 import com.xgglass.core.AudioSource
 import com.xgglass.core.CaptureOptions
 import com.xgglass.core.CapturedImage
+import com.xgglass.core.CropUpscaleOptions
+import com.xgglass.core.DetectionOptions
 import com.xgglass.core.DisplayImage
 import com.xgglass.core.DisplayImageOptions
 import com.xgglass.core.DisplayOptions
+import com.xgglass.core.DistanceLevel
 import com.xgglass.core.GlassesModel
+import com.xgglass.core.HapticPattern
+import com.xgglass.core.HorizontalZone
 import com.xgglass.core.ImageEncoding
 import com.xgglass.core.ImageScaleMode
+import com.xgglass.core.IntentParser
 import com.xgglass.core.OcrModel
 import com.xgglass.core.OcrOptions
 import com.xgglass.core.PlayAudioOptions
+import com.xgglass.core.SpatialAlert
+import com.xgglass.core.SpatialMath
+import com.xgglass.core.SttOptions
 import com.xgglass.core.VideoStreamOptions
 import com.xgglass.core.VideoStreamSession
+import com.xgglass.core.android.AndroidHaptics
+import com.xgglass.core.android.AndroidImageProcessor
+import com.xgglass.core.android.AndroidMultilingualTts
+import com.xgglass.core.android.AndroidObjectDetector
+import com.xgglass.core.android.AndroidSpeechRecognizer
 import com.xgglass.core.android.VisionAiClient
-import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -58,6 +70,16 @@ class BlindHelperEntry : UniversalAppEntrySimple {
     private var obstacleJob: Job? = null
     @Volatile
     private var activeVideoSession: VideoStreamSession? = null
+    @Volatile
+    private var isSpeaking = false
+
+    private data class SpatialTrack(
+        val consecutiveFrames: Int,
+        val lastSeenAtMs: Long,
+        val lastAlertAtMs: Long,
+    )
+
+    private val spatialTracks = mutableMapOf<String, SpatialTrack>()
 
     override fun userSettings(): List<UserSettingField> {
         return AIApiSettings.fields(
@@ -90,6 +112,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             askVoiceCommand(),
             startObstacleModeCommand(),
             stopObstacleModeCommand(),
+            stopAudioCommand(),
         )
     }
 
@@ -102,6 +125,12 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             obstacleState == ObstacleModeState.STOPPING
 
     suspend fun onTap(ctx: UniversalAppContext, count: Int): Result<Unit> {
+        if (isSpeaking) {
+            ctx.client.stopAudio()
+            isSpeaking = false
+            ctx.log("Tap interrupted speech")
+            return Result.success(Unit)
+        }
         return if (count >= 2) {
             readTextCommand().run(ctx)
         } else {
@@ -133,43 +162,51 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         settings[KEY_LANGUAGE] ?: "en"
 
     private suspend fun speakOnly(ctx: UniversalAppContext, text: String) {
+        val ttsTag = LanguageHelper.ttsLanguageTag(modelLanguage(ctx.settings))
         ctx.log("AI output: $text")
         ctx.log(text)
-        if (ctx.client.capabilities.canPlayAudioBytes) {
-            val synth = MultilingualTts.synthesizeToWav(text)
-            if (synth.isSuccess) {
-                val res = synth.getOrThrow()
-                ctx.log("TTS (${res.voiceDescription}, ${res.wavBytes.size} bytes)")
-                val played = ctx.client.playAudio(
-                    AudioSource.RawBytes(res.wavBytes),
-                    PlayAudioOptions(interrupt = true),
-                )
-                if (played.isSuccess) return
-                ctx.log("Audio playback warning: ${played.exceptionOrNull()?.message ?: "unknown"}")
-            } else {
-                val errMsg = synth.exceptionOrNull()?.message ?: "unknown"
-                ctx.log("Multilingual TTS synthesis fallback: $errMsg")
-                if (errMsg.contains("not installed", ignoreCase = true)) {
-                    ctx.log(
-                        "Tip: In Android Settings → Accessibility → Text-to-speech output → ⚙️ → Install voice data → Cantonese (Hong Kong)."
+        isSpeaking = true
+        try {
+            if (ctx.client.capabilities.canPlayAudioBytes) {
+                val synth = AndroidMultilingualTts.synthesizeToWav(text, ttsTag)
+                if (synth.isSuccess) {
+                    val res = synth.getOrThrow()
+                    ctx.log("TTS (${res.voiceDescription}, ${res.wavBytes.size} bytes)")
+                    val played = ctx.client.playAudio(
+                        AudioSource.RawBytes(res.wavBytes),
+                        PlayAudioOptions(interrupt = true),
                     )
+                    if (played.isSuccess) return
+                    ctx.log("Audio playback warning: ${played.exceptionOrNull()?.message ?: "unknown"}")
+                } else {
+                    val errMsg = synth.exceptionOrNull()?.message ?: "unknown"
+                    ctx.log("Multilingual TTS synthesis fallback: $errMsg")
+                    if (errMsg.contains("not installed", ignoreCase = true)) {
+                        ctx.log(
+                            "Tip: In Android Settings → Accessibility → Text-to-speech output → ⚙️ → Install voice data → Cantonese (Hong Kong)."
+                        )
+                    }
+                }
+
+                val direct = AndroidMultilingualTts.speakDirectly(text, ttsTag)
+                if (direct.isSuccess) {
+                    ctx.log("TTS direct (${direct.getOrNull()})")
+                    return
+                } else {
+                    ctx.log("TTS direct fallback warning: ${direct.exceptionOrNull()?.message ?: "unknown"}")
                 }
             }
 
-            val direct = MultilingualTts.speakDirectly(text)
-            if (direct.isSuccess) {
-                ctx.log("TTS direct (${direct.getOrNull()})")
-                return
-            } else {
-                ctx.log("TTS direct fallback warning: ${direct.exceptionOrNull()?.message ?: "unknown"}")
-            }
-        }
-
-        if (ctx.client.capabilities.canPlayTts) {
-            ctx.client.playAudio(AudioSource.Tts(text), PlayAudioOptions(interrupt = true))
-                .onFailure { err ->
+            if (ctx.client.capabilities.canPlayTts) {
+                ctx.client.playAudio(
+                    AudioSource.Tts(text, languageTag = ttsTag),
+                    PlayAudioOptions(interrupt = true),
+                ).onFailure { err ->
                     ctx.log("TTS warning: ${err.message ?: err::class.simpleName}")
                 }
+            }
+        } finally {
+            isSpeaking = false
         }
     }
 
@@ -177,13 +214,18 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         if (ctx.client.capabilities.canDisplayText) {
             ctx.client.display(text, DisplayOptions())
         }
-        MultilingualTts.applyLanguage(modelLanguage(ctx.settings))
         speakOnly(ctx, text)
     }
 
-    private suspend fun speakWelcome(ctx: UniversalAppContext) {
-        MultilingualTts.applyLanguage(modelLanguage(ctx.settings))
-        announce(ctx, "歡迎使用視障輔助功能。")
+    private fun stopAudioCommand(): UniversalCommand = object : UniversalCommand {
+        override val id: String = "stop_audio"
+        override val title: String = "Stop Speaking"
+
+        override suspend fun run(ctx: UniversalAppContext): Result<Unit> {
+            isSpeaking = false
+            ctx.log("Stopping audio playback")
+            return ctx.client.stopAudio()
+        }
     }
 
     private fun speakWelcomeCommand(): UniversalCommand = object : UniversalCommand {
@@ -401,41 +443,6 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         }
     }
 
-    private suspend fun cropCenterAndUpscale(
-        jpegBytes: ByteArray,
-        cropFraction: Float = 0.45f,
-        targetWidth: Int = 640,
-    ): ByteArray? = withContext(Dispatchers.Default) {
-        val original = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size)
-            ?: return@withContext null
-        try {
-            val cropW = (original.width * cropFraction).toInt().coerceIn(1, original.width)
-            val cropH = (original.height * cropFraction).toInt().coerceIn(1, original.height)
-            val startX = ((original.width - cropW) / 2).coerceAtLeast(0)
-            val startY = ((original.height - cropH) / 2).coerceAtLeast(0)
-
-            val cropped = Bitmap.createBitmap(original, startX, startY, cropW, cropH)
-            try {
-                val scale = targetWidth.toFloat() / cropW.coerceAtLeast(1).toFloat()
-                val outW = targetWidth.coerceAtLeast(1)
-                val outH = (cropH * scale).toInt().coerceAtLeast(1)
-                val scaled = Bitmap.createScaledBitmap(cropped, outW, outH, true)
-                try {
-                    ByteArrayOutputStream().use { out ->
-                        scaled.compress(Bitmap.CompressFormat.JPEG, 88, out)
-                        out.toByteArray()
-                    }
-                } finally {
-                    if (scaled !== cropped) scaled.recycle()
-                }
-            } finally {
-                if (cropped !== original) cropped.recycle()
-            }
-        } finally {
-            original.recycle()
-        }
-    }
-
     private fun enlargeViewCommand(): UniversalCommand = object : UniversalCommand {
         override val id: String = "enlarge_view"
         override val title: String = "Enlarge View (2.2x)"
@@ -452,8 +459,15 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             }
             ctx.onCapturedImage?.invoke(image)
 
-            val enlargedBytes = cropCenterAndUpscale(image.jpegBytes)
-                ?: return Result.failure(IllegalStateException("enlarge_view: failed to decode image"))
+            val enlargedBytes = AndroidImageProcessor.cropAndUpscale(
+                image.jpegBytes,
+                CropUpscaleOptions(
+                    fallbackCenterFraction = 0.45f,
+                    targetWidth = 640,
+                    jpegQuality = 88,
+                    enhanceContrast = true,
+                ),
+            ) ?: return Result.failure(IllegalStateException("enlarge_view: failed to decode image"))
 
             if (ctx.client.capabilities.canDisplayImages) {
                 ctx.client.displayImage(
@@ -526,58 +540,36 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             val prompt = if (cantonese) "請講。" else "Listening."
             announce(ctx, prompt)
 
-            ctx.log("ask_voice: listening (${LanguageHelper.recognitionLanguage(language)})...")
-            val question = VoiceRecognizer.listenOnce(language).getOrElse { err ->
-                ctx.log("ask_voice: recognition failed: ${err.message ?: err::class.simpleName}")
-                val retryMsg = if (cantonese) {
-                    "聽唔到你講嘢，請檢查咪高峰設定再試一次。"
-                } else {
-                    "I didn't hear a question. Please check microphone access and try again."
+            val langTag = LanguageHelper.recognitionLanguage(language)
+            ctx.log("ask_voice: listening ($langTag)...")
+            val sttResult = AndroidSpeechRecognizer.listenOnce(SttOptions(languageTag = langTag))
+                .getOrElse { err ->
+                    ctx.log("ask_voice: recognition failed: ${err.message ?: err::class.simpleName}")
+                    val retryMsg = if (cantonese) {
+                        "聽唔到你講嘢，請檢查咪高峰設定再試一次。"
+                    } else {
+                        "I didn't hear a question. Please check microphone access and try again."
+                    }
+                    announce(ctx, retryMsg)
+                    return Result.failure(err)
                 }
-                announce(ctx, retryMsg)
-                return Result.failure(err)
-            }
+            val question = sttResult.text
 
             val heardMsg = if (cantonese) "聽到：$question" else "Heard: $question"
-            ctx.log(heardMsg)
+            ctx.log("$heardMsg (${sttResult.latencyMs} ms)")
             if (ctx.client.capabilities.canDisplayText) {
                 ctx.client.display(heardMsg, DisplayOptions())
             }
 
-            val lower = question.lowercase()
-            if (
-                lower.contains("stop obstacle") ||
-                lower.contains("stop warning") ||
-                question.contains("停止障礙") ||
-                question.contains("停障礙") ||
-                question.contains("關閉障礙")
-            ) {
-                return stopObstacleModeCommand().run(ctx)
-            }
-            if (
-                lower.contains("start obstacle") ||
-                lower.contains("obstacle mode") ||
-                question.contains("開障礙") ||
-                question.contains("障礙物偵測")
-            ) {
-                return startObstacleModeCommand().run(ctx)
-            }
-            if (
-                lower.contains("enlarge") ||
-                lower.contains("zoom") ||
-                question.contains("放大")
-            ) {
-                return enlargeViewCommand().run(ctx)
-            }
-            if (
-                lower.contains("read text") ||
-                lower.contains("read this") ||
-                lower.contains("read sign") ||
-                question.contains("讀字") ||
-                question.contains("讀文字") ||
-                question.contains("讀出")
-            ) {
-                return readTextCommand().run(ctx)
+            val parsedIntent = IntentParser.parse(question, langTag)
+            ctx.log("ask_voice: intent=${parsedIntent.mode}, target=${parsedIntent.targetObject ?: "-"}")
+            when (parsedIntent.mode) {
+                AssistMode.OBSTACLE_STOP -> return stopObstacleModeCommand().run(ctx)
+                AssistMode.OBSTACLE_START -> return startObstacleModeCommand().run(ctx)
+                AssistMode.ENLARGE -> return enlargeViewCommand().run(ctx)
+                AssistMode.OCR -> return readTextCommand().run(ctx)
+                AssistMode.DESCRIBE_SCENE -> return describeSceneCommand().run(ctx)
+                AssistMode.ASK_QA, AssistMode.UNKNOWN -> Unit
             }
 
             if (!ctx.client.capabilities.canCapturePhoto) {
@@ -770,33 +762,51 @@ class BlindHelperEntry : UniversalAppEntrySimple {
 
                         val loopStart = System.currentTimeMillis()
 
-                        // 1) Fast on-device ML Kit Object Detection (~15-30 FPS, $0 cost, offline)
-                        val localResult = OnDeviceObstacleDetector.detect(frameBytes, language)
+                        // 1) Fast on-device SDK Object Detection + SpatialMath (~15-30 FPS, $0 cost, offline)
+                        val localResult = AndroidObjectDetector.detect(frameBytes, DetectionOptions())
                         localResult.onSuccess { det ->
                             localCheckCount += 1
                             localLatencyTotalMs += det.latencyMs
-                            val hazard = det.topHazard
-                            if (hazard != null && hazard.isUrgent) {
+                            val topSpatial = det.items
+                                .mapNotNull { item ->
+                                    SpatialMath.toSpatialAlert(item)?.let { alert -> item to alert }
+                                }
+                                .filter { (_, alert) -> alert.isUrgent }
+                                .maxByOrNull { (item, alert) ->
+                                    val area = (item.box.right - item.box.left) * (item.box.bottom - item.box.top)
+                                    val weight = if (alert.zone == HorizontalZone.CENTER) 2.0f else 1.0f
+                                    weight * area
+                                }
+                            val stabilized = stabilizeSpatialAlert(
+                                topSpatial?.second,
+                                topSpatial?.first?.trackingId,
+                            )
+                            if (stabilized != null) {
                                 localUrgentCount += 1
+                                val message = formatSpatialWarning(stabilized, cantonese)
                                 val now = System.currentTimeMillis()
-                                val sameAlert = hazard.message.equals(lastLocalAlert, ignoreCase = true)
+                                val sameAlert = message.equals(lastLocalAlert, ignoreCase = true)
                                 val cooldownMs = if (sameAlert) 2_500L else 1_200L
                                 if (now - lastLocalAlertAtMs >= cooldownMs) {
-                                    lastLocalAlert = hazard.message
+                                    lastLocalAlert = message
                                     lastLocalAlertAtMs = now
-                                    OnDeviceObstacleDetector.vibrateUrgent()
+                                    if (ctx.client.capabilities.canTriggerHaptics) {
+                                        ctx.client.triggerHaptic(HapticPattern.URGENT_DOUBLE)
+                                    } else {
+                                        AndroidHaptics.trigger(HapticPattern.WARNING)
+                                    }
                                     ctx.log(
-                                        "Local obstacle (${det.latencyMs} ms, area=${(hazard.areaRatio * 100).toInt()}%, ${hazard.rawLabel}): ${hazard.message}"
+                                        "Local obstacle (${det.latencyMs} ms, zone=${stabilized.zone}, dist=${stabilized.distanceLevel}, pan=${"%.2f".format(stabilized.pan)}, ${stabilized.label}): $message"
                                     )
                                     if (ctx.client.capabilities.canDisplayText) {
                                         ctx.client.display(
-                                            "LOCAL (${det.latencyMs} ms): ${hazard.message}",
+                                            "LOCAL (${det.latencyMs} ms): $message",
                                             DisplayOptions(),
                                         )
                                     }
                                     if (speakJob?.isActive != true) {
                                         speakJob = launch {
-                                            speakOnly(ctx, hazard.message)
+                                            speakOnly(ctx, message)
                                         }
                                     }
                                 }
@@ -806,9 +816,9 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                                     lastDemoDisplayAtMs = now
                                     if (ctx.client.capabilities.canDisplayText) {
                                         val statusText = if (cantonese) {
-                                            "本機安全 (${det.latencyMs} ms, ${det.objectCount} 物件)"
+                                            "本機安全 (${det.latencyMs} ms, ${det.items.size} 物件)"
                                         } else {
-                                            "Local clear (${det.latencyMs} ms, ${det.objectCount} obj)"
+                                            "Local clear (${det.latencyMs} ms, ${det.items.size} obj)"
                                         }
                                         ctx.client.display(statusText, DisplayOptions())
                                     }
@@ -894,7 +904,8 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                     withContext(NonCancellable) {
                         runCatching { session.stop() }
                     }
-                    OnDeviceObstacleDetector.close()
+                    AndroidObjectDetector.close()
+                    synchronized(spatialTracks) { spatialTracks.clear() }
                     activeVideoSession = null
                     obstacleJob = null
                     obstacleState = ObstacleModeState.IDLE
@@ -971,6 +982,75 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             }
             announce(ctx, stoppedMsg)
             return Result.success(Unit)
+        }
+    }
+
+    private fun stabilizeSpatialAlert(alert: SpatialAlert?, trackingId: Int?): SpatialAlert? {
+        val now = System.currentTimeMillis()
+        return synchronized(spatialTracks) {
+            val staleKeys = spatialTracks.filterValues { now - it.lastSeenAtMs > 1_000L }.keys
+            staleKeys.forEach(spatialTracks::remove)
+            if (alert == null) {
+                null
+            } else {
+                val key = trackingId?.let { "track-$it" }
+                    ?: "${alert.label.lowercase()}-${alert.zone.name}"
+                val prev = spatialTracks[key]
+                val consecutive = if (prev != null && now - prev.lastSeenAtMs <= 750L) {
+                    prev.consecutiveFrames + 1
+                } else {
+                    1
+                }
+                val lastAlert = prev?.lastAlertAtMs ?: 0L
+                val shouldAlert = consecutive >= 2 && now - lastAlert >= 2_500L
+                spatialTracks[key] = SpatialTrack(
+                    consecutiveFrames = consecutive,
+                    lastSeenAtMs = now,
+                    lastAlertAtMs = if (shouldAlert) now else lastAlert,
+                )
+                if (shouldAlert) alert else null
+            }
+        }
+    }
+
+    private fun formatSpatialWarning(alert: SpatialAlert, cantonese: Boolean): String {
+        val isVeryClose = alert.distanceLevel == DistanceLevel.CLOSE
+        return if (cantonese) {
+            val dir = when (alert.zone) {
+                HorizontalZone.LEFT -> "左邊"
+                HorizontalZone.CENTER -> "前面"
+                HorizontalZone.RIGHT -> "右邊"
+            }
+            val noun = when (alert.label.lowercase()) {
+                "plant" -> "植物"
+                "person" -> "人"
+                "bicycle", "bike" -> "單車"
+                "motorcycle" -> "電單車"
+                "car", "vehicle" -> "車"
+                "chair" -> "椅"
+                "table" -> "檯"
+                "bag", "backpack", "luggage", "suitcase" -> "行李"
+                else -> "障礙物"
+            }
+            if (isVeryClose) "${dir}好近有$noun" else "${dir}有$noun"
+        } else {
+            val dir = when (alert.zone) {
+                HorizontalZone.LEFT -> "on your left"
+                HorizontalZone.CENTER -> "ahead"
+                HorizontalZone.RIGHT -> "on your right"
+            }
+            val noun = when (alert.label.lowercase()) {
+                "plant" -> "Plant"
+                "person" -> "Person"
+                "bicycle", "bike" -> "Bike"
+                "motorcycle" -> "Motorcycle"
+                "car", "vehicle" -> "Vehicle"
+                "chair" -> "Chair"
+                "table" -> "Table"
+                "bag", "backpack", "luggage", "suitcase" -> "Bag"
+                else -> "Obstacle"
+            }
+            if (isVeryClose) "Close $noun $dir" else "$noun $dir"
         }
     }
 

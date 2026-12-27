@@ -29,6 +29,7 @@ import com.xgglass.core.DisplayOptions
 import com.xgglass.core.GlassesEvent
 import com.xgglass.core.GlassesError
 import com.xgglass.core.GlassesModel
+import com.xgglass.core.HapticPattern
 import com.xgglass.core.MicrophoneOptions
 import com.xgglass.core.MicrophoneSession
 import com.xgglass.core.OcrOptions
@@ -42,6 +43,8 @@ import com.xgglass.core.VideoFrame
 import com.xgglass.core.VideoFrameEncoding
 import com.xgglass.core.VideoStreamOptions
 import com.xgglass.core.VideoStreamSession
+import com.xgglass.core.android.AndroidHaptics
+import com.xgglass.core.android.AndroidMultilingualTts
 import com.xgglass.core.android.AndroidOcrEngine
 import com.xgglass.core.android.openAndroidMicrophone
 import com.xgglass.core.android.playEncodedViaMediaPlayer
@@ -99,6 +102,7 @@ class SimulatorGlassesClient(
         supportedVideoFormats = listOf(VideoFrameEncoding.JPEG),
         canPlayTts = true,
         canPlayAudioBytes = true,
+        canTriggerHaptics = true,
         supportsTapEvents = true,
         supportsLongPressEvents = true,
         supportsBatteryEvents = true,
@@ -160,6 +164,8 @@ class SimulatorGlassesClient(
 
     override suspend fun doConnect() {
         emitLog("Simulator: connect (no-op)")
+        AndroidHaptics.init(activity.applicationContext)
+        AndroidMultilingualTts.init(activity.applicationContext)
 
         if (useVideoSource) {
             initVideoSource()
@@ -395,9 +401,51 @@ class SimulatorGlassesClient(
         }
     }
 
+    override suspend fun stopAudio(): Result<Unit> {
+        return try {
+            stopEncodedPlayback(activePlayer)
+            activePlayer = null
+            withContext(Dispatchers.Main) {
+                runCatching { tts?.stop() }
+            }
+            runCatching { AndroidMultilingualTts.stop() }
+            emitLog("Simulator: stopAudio => ok")
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Result.failure(
+                (e as? GlassesError)
+                    ?: GlassesError.Transport("Simulator stopAudio failed: ${e.message}", e)
+            )
+        }
+    }
+
+    override suspend fun triggerHaptic(pattern: HapticPattern): Result<Unit> {
+        AndroidHaptics.init(activity.applicationContext)
+        return AndroidHaptics.trigger(pattern)
+            .onSuccess { emitLog("Simulator: triggerHaptic($pattern) => ok") }
+            .recoverCatching { e ->
+                throw (e as? GlassesError)
+                    ?: GlassesError.Transport("Simulator triggerHaptic failed: ${e.message}", e)
+            }
+    }
+
     private suspend fun playTts(source: AudioSource.Tts, options: PlayAudioOptions): Result<Unit> {
         val content = source.text.trim()
         if (content.isEmpty()) return Result.success(Unit)
+
+        if (source.languageTag != null) {
+            AndroidMultilingualTts.init(activity.applicationContext)
+            return AndroidMultilingualTts.speakDirectly(content, source.languageTag)
+                .map {
+                    emitLog("Simulator: playAudio(TTS, lang=${source.languageTag}) => done")
+                }
+                .recoverCatching { e ->
+                    throw (e as? GlassesError)
+                        ?: GlassesError.Transport("Simulator playAudio(TTS) failed: ${e.message}", e)
+                }
+        }
 
         return try {
             val engine = ensureTts()

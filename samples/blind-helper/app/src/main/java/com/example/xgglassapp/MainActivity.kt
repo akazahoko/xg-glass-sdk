@@ -18,10 +18,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import com.example.xgglassapp.logic.BlindHelperEntry
-import com.example.xgglassapp.logic.MultilingualTts
-import com.example.xgglassapp.logic.OnDeviceObstacleDetector
 import com.example.xgglassapp.logic.TestPhotoStore
-import com.example.xgglassapp.logic.VoiceRecognizer
 import com.xgglass.appcontract.HostEnvironment
 import com.xgglass.appcontract.HostKind
 import com.xgglass.appcontract.UniversalAppContext
@@ -32,6 +29,10 @@ import com.xgglass.core.GlassesClient
 import com.xgglass.core.GlassesEvent
 import com.xgglass.core.GlassesModel
 import com.xgglass.core.ImageScaleMode
+import com.xgglass.core.android.AndroidHaptics
+import com.xgglass.core.android.AndroidMultilingualTts
+import com.xgglass.core.android.AndroidObjectDetector
+import com.xgglass.core.android.AndroidSpeechRecognizer
 import com.xgglass.device.sim.SimulatorGlassesClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -102,10 +103,11 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
-        MultilingualTts.init(applicationContext)
-        VoiceRecognizer.init(applicationContext)
+        AndroidMultilingualTts.init(applicationContext)
+        AndroidSpeechRecognizer.init(applicationContext)
+        AndroidObjectDetector.init(applicationContext)
+        AndroidHaptics.init(applicationContext)
         TestPhotoStore.init(applicationContext)
-        OnDeviceObstacleDetector.init(applicationContext)
 
         tvStatus = findViewById(R.id.tvStatus)
         tvLog = findViewById(R.id.tvLog)

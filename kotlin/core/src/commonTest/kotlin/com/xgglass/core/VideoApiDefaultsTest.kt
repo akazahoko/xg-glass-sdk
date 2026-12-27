@@ -45,5 +45,8 @@ class VideoApiDefaultsTest {
 
         override suspend fun startMicrophone(options: MicrophoneOptions): Result<MicrophoneSession> =
             Result.failure(GlassesError.Unsupported("microphone"))
+
+        override suspend fun ocrExtract(data: ByteArray): Result<OcrResult> =
+            Result.failure(GlassesError.Unsupported("ocrExtract"))
     }
 }

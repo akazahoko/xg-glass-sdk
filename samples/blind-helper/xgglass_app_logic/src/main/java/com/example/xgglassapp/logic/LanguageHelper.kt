@@ -33,10 +33,17 @@ object LanguageHelper {
     }
 
     /**
-     * Recognition language tag for [com.example.xgglassapp.logic.VoiceRecognizer].
+     * Recognition language tag for [com.xgglass.core.android.AndroidSpeechRecognizer].
      */
     fun recognitionLanguage(modelLanguage: String?): String =
         if (isCantoneseModelLanguage(modelLanguage)) "yue-Hant-HK" else "en-US"
+
+    /**
+     * TTS language tag for [com.xgglass.core.android.AndroidMultilingualTts] and
+     * [com.xgglass.core.AudioSource.Tts].
+     */
+    fun ttsLanguageTag(modelLanguage: String?): String =
+        if (isCantoneseModelLanguage(modelLanguage)) "yue-HK" else "en-US"
 
     /**
      * OCR language hint for [com.example.xgglassapp.logic.BlindHelperEntry].
