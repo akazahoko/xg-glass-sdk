@@ -101,7 +101,7 @@ object DepthAnalyzer {
 
         val isRawMidasScale = maxInv > 5f
         fun estMeters(inv: Float): Float = if (isRawMidasScale) {
-            (850f / inv.coerceAtLeast(50f)).coerceIn(0.3f, 10f)
+            (950f / inv.coerceAtLeast(50f)).coerceIn(0.3f, 10f)
         } else {
             (0.5f / inv.coerceAtLeast(0.05f)).coerceIn(0.3f, 10f)
         }
@@ -117,7 +117,7 @@ object DepthAnalyzer {
         val isFlatCloseSurface: Boolean
         val blockingZone: HorizontalZone?
 
-        if (cv < 0.24f && centerDistM <= 1.25f * factor) {
+        if (cv < 0.18f && centerDistM <= 0.95f * factor && (!isRawMidasScale || minInv >= 650f)) {
             isFlatCloseSurface = true
             blockingZone = HorizontalZone.CENTER
         } else {
@@ -130,12 +130,12 @@ object DepthAnalyzer {
             // Prefer CENTER when close; otherwise pick the closest standout zone.
             val centerNorm = (centerInv - minInv) / range
             blockingZone = when {
-                centerDistM <= 1.25f * factor && centerNorm >= 0.68f -> HorizontalZone.CENTER
+                centerDistM <= 1.05f * factor && centerNorm >= 0.75f -> HorizontalZone.CENTER
                 else -> {
                     val closest = zonePairs.minByOrNull { it.third }
                     if (closest != null) {
                         val norm = (closest.second - minInv) / range
-                        if (closest.third <= 1.15f * factor && norm >= 0.68f) closest.first else null
+                        if (closest.third <= 0.95f * factor && norm >= 0.78f) closest.first else null
                     } else {
                         null
                     }

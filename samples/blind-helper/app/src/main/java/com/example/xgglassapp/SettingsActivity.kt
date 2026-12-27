@@ -194,11 +194,11 @@ class SettingsActivity : AppCompatActivity() {
                 override fun onNothingSelected(parent: AdapterView<*>?) = Unit
             }
 
-            // Load performance profile settings (Galaxy S26 / flagship vs budget A14)
+            // Load performance profile settings (balances accuracy vs speed)
             setupSpinner(spPerfMode, settingsManager.getPerfMode(), listOf(
-                "balanced (YOLOv8n + Depth — S26 / flagship)" to "balanced",
-                "fast (Lite INT8, no Depth — A14 / fastest)" to "fast",
-                "fast_depth (Lite INT8 + Depth — mid-range)" to "fast_depth",
+                "Balanced (YOLOv8n + Depth)" to "balanced",
+                "Fast (Lite INT8, no Depth)" to "fast",
+                "Fast + Depth (Lite INT8 + Depth)" to "fast_depth",
             ))
 
             // Render the backend indicator from the effective detection model.
@@ -325,8 +325,8 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun perfModeRaw(selected: String): String = when {
-        selected.startsWith("fast_depth") -> "fast_depth"
-        selected.startsWith("fast") -> "fast"
+        selected.contains("Fast + Depth", ignoreCase = true) || selected.equals("fast_depth", ignoreCase = true) -> "fast_depth"
+        selected.startsWith("Fast", ignoreCase = true) -> "fast"
         else -> "balanced"
     }
 

@@ -66,7 +66,10 @@ object AndroidLiteObjectDetector {
             setNumThreads(4)
             setUseXNNPACK(true)
         }
-        return Interpreter(modelBuffer, options).also { interpreter = it }
+        return Interpreter(modelBuffer, options).also {
+            it.allocateTensors()
+            interpreter = it
+        }
     }
 
     private fun loadModelBuffer(ctx: Context, assetPath: String): ByteBuffer {
@@ -152,7 +155,7 @@ object AndroidLiteObjectDetector {
                 val outBuffers = ArrayList<ByteBuffer>(outCount)
                 for (i in 0 until outCount) {
                     val t = interp.getOutputTensor(i)
-                    val numBytes = t.numBytes()
+                    val numBytes = t.numBytes().coerceAtLeast(4)
                     val buf = ByteBuffer.allocateDirect(numBytes).order(ByteOrder.nativeOrder())
                     outBuffers.add(buf)
                     outputMap[i] = buf
@@ -194,16 +197,22 @@ object AndroidLiteObjectDetector {
                     val b = oneD[1].second
                     val aHasLarge = a.any { it > 1.001f }
                     val bHasLarge = b.any { it > 1.001f }
-                    if (aHasLarge && !bHasLarge) {
-                        classes = a
-                        scores = b
-                    } else if (bHasLarge && !aHasLarge) {
-                        classes = b
-                        scores = a
-                    } else {
-                        // Standard MediaPipe order fallback: [locations, classes, scores, count]
-                        classes = classes ?: a
-                        scores = scores ?: b
+                    val aHasFrac = a.any { v ->
+                        v in 0.001f..0.999f && kotlin.math.abs(v - kotlin.math.round(v)) > 1e-3f
+                    }
+                    val bHasFrac = b.any { v ->
+                        v in 0.001f..0.999f && kotlin.math.abs(v - kotlin.math.round(v)) > 1e-3f
+                    }
+                    when {
+                        aHasLarge && !bHasLarge -> { classes = a; scores = b }
+                        bHasLarge && !aHasLarge -> { classes = b; scores = a }
+                        aHasFrac && !bHasFrac -> { scores = a; classes = b }
+                        bHasFrac && !aHasFrac -> { scores = b; classes = a }
+                        else -> {
+                            // TF2 Task Library EfficientDet-Lite0 order: :3=locations, :2=classes, :1=scores, :0=count
+                            classes = classes ?: a
+                            scores = scores ?: b
+                        }
                     }
                 }
 

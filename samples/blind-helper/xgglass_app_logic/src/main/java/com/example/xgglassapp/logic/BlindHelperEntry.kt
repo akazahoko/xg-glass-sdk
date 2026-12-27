@@ -812,9 +812,31 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 var lastCloudStartedAtMs = 0L
                 val lastLocalAlertRef = AtomicReference("")
                 val lastLocalAlertAtMsRef = AtomicReference(0L)
+                val lastSafeAnnouncedAtMsRef = AtomicReference(0L)
+                val hadObstacleOrJustStartedRef = AtomicReference(true)
                 var lastCloudWarning = ""
                 var lastCloudWarningAtMs = 0L
                 var lastDemoDisplayAtMs = 0L
+
+                suspend fun maybeAnnounceSafe(displayText: String, throttleDisplay: Boolean) {
+                    val nowSafe = System.currentTimeMillis()
+                    if (nowSafe - lastLocalAlertAtMsRef.get() < 3_000L) return
+                    val shouldDisplay = !throttleDisplay || (nowSafe - lastDemoDisplayAtMs >= 1_500L)
+                    if (shouldDisplay && ctx.client.capabilities.canDisplayText) {
+                        if (throttleDisplay) lastDemoDisplayAtMs = nowSafe
+                        ctx.client.display(displayText, DisplayOptions())
+                    }
+                    val firstClear = hadObstacleOrJustStartedRef.get() && (nowSafe - modeStartMs) >= 3_000L
+                    val periodicClear = (nowSafe - lastSafeAnnouncedAtMsRef.get()) >= 12_000L
+                    if ((firstClear || periodicClear) && speakJob?.isActive != true) {
+                        lastSafeAnnouncedAtMsRef.set(nowSafe)
+                        hadObstacleOrJustStartedRef.set(false)
+                        val safeSpoken = if (cantonese) "前方安全" else "Path clear"
+                        speakJob = launch {
+                            speakOnly(ctx, safeSpoken)
+                        }
+                    }
+                }
 
                 val systemPrompt = if (cantonese) {
                     "你係智能眼鏡入面嘅實時行路障礙物助手。只報告你清晰見到、直接擋住前面行路路徑嘅實體障礙物或者環境危險（例如樓梯、路緣、濕滑地面、斑馬線、玻璃門、企或坐喺路中間嘅人、行李袋、單車/車輛）。絕對唔好靠估或者虛構睇唔到嘅車同單車。如果前面條路暢通，或者唔肯定，只回覆「SAFE」。如果有清晰障礙物，只用十個字以內講出物件同方向（前面、左邊、右邊），用廣東話繁體字。"
@@ -907,6 +929,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                                     if (now - lastLocalAlertAtMsRef.get() >= cooldownMs) {
                                         lastLocalAlertRef.set(message)
                                         lastLocalAlertAtMsRef.set(now)
+                                        hadObstacleOrJustStartedRef.set(true)
                                         if (ctx.client.capabilities.canTriggerHaptics) {
                                             ctx.client.triggerHaptic(HapticPattern.URGENT_DOUBLE)
                                         } else {
@@ -932,18 +955,12 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                                     selectedDetectionModel == DetectionModel.YOLO ||
                                     selectedDetectionModel == DetectionModel.FAST_LITE
                                 ) {
-                                    val now = System.currentTimeMillis()
-                                    if (now - lastDemoDisplayAtMs >= 1_500L) {
-                                        lastDemoDisplayAtMs = now
-                                        if (ctx.client.capabilities.canDisplayText) {
-                                            val statusText = if (cantonese) {
-                                                "本機安全 ($engineTag $detLatencyMs ms, ${det.items.size} 物件)"
-                                            } else {
-                                                "Local clear ($engineTag $detLatencyMs ms, ${det.items.size} obj)"
-                                            }
-                                            ctx.client.display(statusText, DisplayOptions())
-                                        }
+                                    val statusText = if (cantonese) {
+                                        "前方安全 ($engineTag $detLatencyMs ms, ${det.items.size} 物件)"
+                                    } else {
+                                        "Path clear ($engineTag $detLatencyMs ms, ${det.items.size} obj)"
                                     }
+                                    maybeAnnounceSafe(statusText, throttleDisplay = true)
                                 }
                             }
                         }
@@ -961,7 +978,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                                     depthCheckCount += 1
                                     depthLatencyTotalMs += depth.latencyMs
                                     val depthAlert = DepthAnalyzer.toSpatialAlert(depth)
-                                    val stabilizedDepth = stabilizeSpatialAlert(depthAlert, trackingId = null)
+                                    val stabilizedDepth = stabilizeSpatialAlert(depthAlert, trackingId = null, minFramesOverride = 2)
                                     val nowDepth = System.currentTimeMillis()
                                     val recentObjectAlert = (nowDepth - lastLocalAlertAtMsRef.get()) < 1_000L
                                     if (stabilizedDepth != null && stabilizedDepth.isUrgent && !recentObjectAlert) {
@@ -972,6 +989,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                                         if (nowDepth - lastLocalAlertAtMsRef.get() >= cooldownMs) {
                                             lastLocalAlertRef.set(message)
                                             lastLocalAlertAtMsRef.set(nowDepth)
+                                            hadObstacleOrJustStartedRef.set(true)
                                             if (ctx.client.capabilities.canTriggerHaptics) {
                                                 ctx.client.triggerHaptic(HapticPattern.URGENT_DOUBLE)
                                             } else {
@@ -1031,21 +1049,20 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                                         val currentNow = System.currentTimeMillis()
                                         val recentLocalAlert = (currentNow - lastLocalAlertAtMsRef.get()) < 1_500L
                                         if (isSafe) {
-                                            if (!recentLocalAlert && ctx.client.capabilities.canDisplayText) {
-                                                val avgLocal = if (localCheckCount > 0) localLatencyTotalMs / localCheckCount else 0L
-                                                val clearText = if (cantonese) {
-                                                    "前方安全 (本機 ${avgLocal}ms / 雲端 ${res.latencyMs}ms)"
-                                                } else {
-                                                    "Path clear (Local ${avgLocal}ms / Cloud ${res.latencyMs}ms)"
-                                                }
-                                                ctx.client.display(clearText, DisplayOptions())
+                                            val avgLocal = if (localCheckCount > 0) localLatencyTotalMs / localCheckCount else 0L
+                                            val clearText = if (cantonese) {
+                                                "前方安全 (本機 ${avgLocal}ms / 雲端 ${res.latencyMs}ms)"
+                                            } else {
+                                                "Path clear (Local ${avgLocal}ms / Cloud ${res.latencyMs}ms)"
                                             }
+                                            maybeAnnounceSafe(clearText, throttleDisplay = false)
                                         } else {
                                             val isRepeat = answer.equals(lastCloudWarning, ignoreCase = true) &&
                                                 (currentNow - lastCloudWarningAtMs) < 5_000L
                                             if (!isRepeat && !recentLocalAlert) {
                                                 lastCloudWarning = answer
                                                 lastCloudWarningAtMs = currentNow
+                                                hadObstacleOrJustStartedRef.set(true)
                                                 if (speakJob?.isActive != true) {
                                                     speakJob = launch {
                                                         announce(ctx, answer)
@@ -1165,7 +1182,11 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         }
     }
 
-    private fun stabilizeSpatialAlert(alert: SpatialAlert?, trackingId: Int?): SpatialAlert? {
+    private fun stabilizeSpatialAlert(
+        alert: SpatialAlert?,
+        trackingId: Int?,
+        minFramesOverride: Int? = null,
+    ): SpatialAlert? {
         val now = System.currentTimeMillis()
         return synchronized(spatialTracks) {
             val staleKeys = spatialTracks.filterValues { now - it.lastSeenAtMs > 3_500L }.keys
@@ -1182,7 +1203,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                     1
                 }
                 val lastAlert = prev?.lastAlertAtMs ?: 0L
-                val requiredFrames = if (alert.distanceLevel == DistanceLevel.CLOSE) 1 else 2
+                val requiredFrames = minFramesOverride ?: if (alert.distanceLevel == DistanceLevel.CLOSE) 1 else 2
                 val shouldAlert = consecutive >= requiredFrames && now - lastAlert >= 2_500L
                 spatialTracks[key] = SpatialTrack(
                     consecutiveFrames = consecutive,

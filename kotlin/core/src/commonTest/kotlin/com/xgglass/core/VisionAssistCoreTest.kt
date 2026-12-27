@@ -217,7 +217,7 @@ class VisionAssistCoreTest {
     fun `depth analyzer detects flat close wall or door`() {
         val w = 30
         val h = 30
-        val map = FloatArray(w * h) { 950f }
+        val map = FloatArray(w * h) { 1150f }
         val est = DepthAnalyzer.analyzeInverseDepth(map, w, h, latencyMs = 45L)
         assertTrue(est.isFlatCloseSurface)
         assertEquals(HorizontalZone.CENTER, est.blockingZone)
@@ -233,7 +233,7 @@ class VisionAssistCoreTest {
         val h = 30
         val map = FloatArray(w * h) { idx ->
             val x = idx % w
-            if (x in 11..19) 920f else 250f
+            if (x in 11..19) 1050f else 200f
         }
         val est = DepthAnalyzer.analyzeInverseDepth(map, w, h, latencyMs = 50L)
         assertFalse(est.isFlatCloseSurface)
@@ -247,7 +247,10 @@ class VisionAssistCoreTest {
     fun `depth analyzer stays quiet on open hallway`() {
         val w = 30
         val h = 30
-        val map = FloatArray(w * h) { 260f }
+        val map = FloatArray(w * h) { idx ->
+            val y = idx / w
+            260f + (y * 11f)
+        }
         val est = DepthAnalyzer.analyzeInverseDepth(map, w, h, latencyMs = 40L)
         assertFalse(est.isFlatCloseSurface)
         assertNull(est.blockingZone)
