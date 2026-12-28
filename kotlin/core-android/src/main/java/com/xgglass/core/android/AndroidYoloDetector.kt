@@ -13,6 +13,7 @@ import android.os.Build
 import com.xgglass.core.DetectionModel
 import com.xgglass.core.DetectionOptions
 import com.xgglass.core.DetectionResult
+import com.xgglass.core.YoloOutputLayout
 import com.xgglass.core.YoloPostProcessor
 import java.io.ByteArrayInputStream
 import java.io.FileInputStream
@@ -33,7 +34,7 @@ import org.tensorflow.lite.Interpreter
  * - Default 80-class COCO model (`models/yolov8n_float16.tflite`)
  * - Curated 70-class open-vocabulary blind-navigation model (`models/blind_nav_ov.tflite` +
  *   `models/blind_nav_labels.txt`), including both standard 1-output (`[1, 4+C, N]`) and
- *   multi-output NMS-free end-to-end (`[1, N, K]` where `N <= 500 && K >= 6`) tensors.
+ *   multi-output NMS-free end-to-end (`[1, N, K]` where `N <= 500 && K in 6..64`) tensors.
  *
  * Reuses the letterbox bitmap and tensor buffers across frames to keep GC pressure low, and
  * uses 3 XNNPACK threads so async depth estimation can share CPU cores cleanly.
@@ -258,8 +259,11 @@ object AndroidYoloDetector {
                 inBuf.rewind()
 
                 val outCount = interp.outputTensorCount
-                val primaryShape = interp.getOutputTensor(0).shape()
-                val isEndToEnd = primaryShape.size == 3 && primaryShape[1] in 1..500 && primaryShape[2] >= 6
+                val outputShapes = List(outCount) { i -> interp.getOutputTensor(i).shape() }
+                val primaryLayout = outputShapes.firstOrNull()?.let {
+                    YoloPostProcessor.classifyOutputShape(it, labels.size)
+                }
+                val isEndToEnd = primaryLayout == YoloOutputLayout.END_TO_END
 
                 if (outCount > 1 || isEndToEnd) {
                     val existingBuffers = multiOutBuffers
@@ -284,34 +288,19 @@ object AndroidYoloDetector {
                     interp.runForMultipleInputsOutputs(arrayOf<Any>(inBuf), outputMap)
 
                     // Locate detection tensor among outputs (including -seg tensors with +32 mask coeffs).
-                    val minAttrs = 4 + labels.size
-                    var detIdx = -1
-                    var detIsEndToEnd = false
-                    for (i in 0 until outCount) {
-                        val s = interp.getOutputTensor(i).shape()
-                        if (s.size == 3 && s[1] in 1..500 && s[2] >= 6) {
-                            detIdx = i
-                            detIsEndToEnd = true
-                            break
-                        }
-                        if (s.size == 3 && (s[1] in minAttrs..(minAttrs + 64) || s[2] in minAttrs..(minAttrs + 64))) {
-                            detIdx = i
-                            detIsEndToEnd = false
-                            break
-                        }
-                    }
-                    if (detIdx < 0) {
+                    val selection = YoloPostProcessor.selectDetectionTensor(outputShapes, labels.size)
+                    if (selection == null) {
                         emptyList()
                     } else {
-                        val detShape = interp.getOutputTensor(detIdx).shape()
-                        val buf = buffers[detIdx]
+                        val detShape = outputShapes[selection.index]
+                        val buf = buffers[selection.index]
                         buf.rewind()
                         val fb = buf.asFloatBuffer()
                         val flatSize = fb.remaining()
                         val flat = flatOutput?.takeIf { it.size == flatSize }
                             ?: FloatArray(flatSize).also { flatOutput = it }
                         fb.get(flat)
-                        if (detIsEndToEnd) {
+                        if (selection.layout == YoloOutputLayout.END_TO_END) {
                             YoloPostProcessor.decodeEndToEnd(
                                 output = flat,
                                 numDets = detShape[1],
@@ -350,6 +339,7 @@ object AndroidYoloDetector {
                         }
                     }
                 } else {
+                    val primaryShape = outputShapes.firstOrNull() ?: IntArray(0)
                     val dim1 = primaryShape.getOrElse(1) { 4 + labels.size }
                     val dim2 = primaryShape.getOrElse(2) { 8400 }
                     val out = outputArray?.takeIf { it[0].size == dim1 && it[0][0].size == dim2 }

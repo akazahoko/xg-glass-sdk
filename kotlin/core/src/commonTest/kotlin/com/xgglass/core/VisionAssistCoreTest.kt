@@ -457,6 +457,51 @@ class VisionAssistCoreTest {
     }
 
     @Test
+    fun `yolo output tensor classifier distinguishes standard seg from end-to-end`() {
+        assertEquals(
+            YoloOutputLayout.STANDARD,
+            YoloPostProcessor.classifyOutputShape(intArrayOf(1, 106, 2100), numClasses = 70),
+        )
+        assertEquals(
+            YoloOutputLayout.STANDARD,
+            YoloPostProcessor.classifyOutputShape(intArrayOf(1, 84, 8400), numClasses = 80),
+        )
+        assertEquals(
+            YoloOutputLayout.STANDARD,
+            YoloPostProcessor.classifyOutputShape(intArrayOf(1, 8400, 84), numClasses = 80),
+        )
+        assertEquals(
+            YoloOutputLayout.STANDARD,
+            YoloPostProcessor.classifyOutputShape(intArrayOf(1, 605, 8400), numClasses = 601),
+        )
+        assertEquals(
+            YoloOutputLayout.END_TO_END,
+            YoloPostProcessor.classifyOutputShape(intArrayOf(1, 300, 6), numClasses = 70),
+        )
+        assertEquals(
+            YoloOutputLayout.END_TO_END,
+            YoloPostProcessor.classifyOutputShape(intArrayOf(1, 300, 38), numClasses = 70),
+        )
+        assertNull(
+            YoloPostProcessor.classifyOutputShape(intArrayOf(1, 32, 80, 80), numClasses = 70),
+        )
+        assertEquals(
+            YoloTensorSelection(index = 1, layout = YoloOutputLayout.STANDARD),
+            YoloPostProcessor.selectDetectionTensor(
+                listOf(intArrayOf(1, 32, 80, 80), intArrayOf(1, 106, 2100)),
+                numClasses = 70,
+            ),
+        )
+        assertEquals(
+            YoloTensorSelection(index = 0, layout = YoloOutputLayout.STANDARD),
+            YoloPostProcessor.selectDetectionTensor(
+                listOf(intArrayOf(1, 106, 2100), intArrayOf(1, 32, 80, 80)),
+                numClasses = 70,
+            ),
+        )
+    }
+
+    @Test
     fun `spatial math maps 5 plain directions and fuses distance estimates`() {
         assertEquals(DirectionSector.LEFT, SpatialMath.toDirection(0.10f))
         assertEquals(DirectionSector.FRONT_LEFT, SpatialMath.toDirection(0.28f))

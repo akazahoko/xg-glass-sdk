@@ -1,7 +1,7 @@
 # Blind Helper (`xg-glass-sdk`) — Project Summary Snapshot
 
 > **Snapshot date:** 2026-12-28  
-> **Git `HEAD`:** `2e96dd7` on `main` (Group C HK & daily-life modes) — *plus verified uncommitted working-tree changes: CLI `buildConfigField` duplication fix (#51), synced docs + new SDK API reference (#52/#54), 3-video Part A2 offline obstacle benchmark & 2 `BlindHelperEntry.kt` stop/close bug fixes (#65), all verified clean in #66*  
+> **Git `HEAD`:** `a01a31a` on `main` *(includes OV70 tensor-layout fix + refreshed 3-video benchmark)*  
 > **Purpose:** Complete, self-contained reference to reload project context cleanly after `/compact` or share progress with teammates. *(Contains zero API keys or secrets.)*
 
 ---
@@ -43,7 +43,7 @@
   - **Auth header:** `api-key: <key>` for `azure-api.net` (else `Authorization: Bearer <key>`).
   - *Google AI Studio Gemini API is region-blocked in Hong Kong — never use/recommend VPN.*
   - Free HKD 8/month student quota from `hkust.developer.azure-api.net`.
-- **Cached Test Video:** `C:\Users\Chris\.xg-glass\video_cache\yt_7VyDBm8hzaQ.mp4` (also pushed to emulator at `/data/local/tmp/xg_glass_sim_video.mp4`, `2,558,811` bytes).
+- **Cached Test Videos** (outside repo in `C:\Users\Chris\.xg-glass\video_cache\`): `yt_7VyDBm8hzaQ.mp4` (`2,558,811` bytes), `yt_x_UO_YQAD_k.mp4` (71 s, 16.48 MiB), `yt_L_w5Dc2m5XI.mp4` (63 s, 13.73 MiB), `yt_oL5bVJVoNMQ.mp4` (64 s, 10.28 MiB).
 - **Security / Git hygiene:** Never commit API keys, `local.properties`, `*.lc`, keystores, or personal test photos (`samples/blind-helper/benchmarks/images/*` except `.gitkeep` are gitignored).
 - **Standard Verification Commands:**
   ```powershell
@@ -59,7 +59,7 @@
 
 ---
 
-## 3. Current System Architecture (`HEAD = 2e96dd7` + Verified Post-Commit Fixes & Docs)
+## 3. Current System Architecture (`HEAD = a01a31a`)
 
 ### `kotlin/core` (Pure Kotlin / KMP)
 - **`Audio.kt`:** `AudioSource.Tts(text, languageTag = null)`
@@ -74,7 +74,7 @@
 - **`VisionModels.kt`:** `BoundingBoxNorm`, `DetectedItem`, `DetectorBackend`, `DirectionSector` (`LEFT`, `FRONT_LEFT`, `FRONT`, `FRONT_RIGHT`, `RIGHT`), `DepthEstimate` (extended with `blockingZone`, `blockingClockHour`, `blockingDirection`, `sectorDistancesM`, `isFlatCloseSurface`, `rawCenterScore`, **`hasDropOffAhead = false`**, **`dropOffConfidence = 0f`**), `HapticPattern`.
 - **`ApproachTracker.kt`:** Pure-Kotlin **`ApproachRisk`** (`label`, `direction`, `distanceM`, `closingSpeedMps`, `ttcSeconds`, `pan`, `isImminent`) and **`ApproachTracker`** (`minDeltaTimeMs = 200L`, `maxSampleAgeMs = 1_600L`, `update(items, nowMs, sensitivity)`, `clear()`). Holds baselines across high-FPS frames (`dtMs >= 200ms` or receding distance) for 30 FPS-safe TTC estimation.
 - **`StillnessDetector.kt`:** Pure-Kotlin low-pass gravity filter (`motionDeltaThreshold = 0.45f`, `stillnessDelayMs = 5_000L`) with `onAcceleration(ax, ay, az, nowMs)`, `isStationary(nowMs)`, and `reset()`.
-- **`YoloPostProcessor.kt`:** Pure-Kotlin YOLOv8 / YOLOE decoder generalized via `labels: List<String> = COCO_LABELS` (supports standard `[1, 4+C, N]`, `-seg` tensors with trailing mask coeffs like `[1, 106, 2100]`, and NMS-free `decodeEndToEnd`).
+- **`YoloPostProcessor.kt`:** Pure-Kotlin YOLOv8 / YOLOE decoder generalized via `labels: List<String> = COCO_LABELS` (supports standard `[1, 4+C, N]`, `-seg` tensors with trailing mask coeffs like `[1, 106, 2100]`, and NMS-free `decodeEndToEnd`), plus `YoloOutputLayout` / `YoloTensorSelection`, `classifyOutputShape()`, and `selectDetectionTensor()` (checks `STANDARD` before `END_TO_END` with bounded stride `6..64` so `[1, 106, 2100]` and `[1, 84, 8400]` are never misclassified as end-to-end).
 - **`SpatialAudioPcm.kt`:** Pure-Kotlin constant-power stereo 16-bit PCM double-beep (`"bib-bib"`) synthesizer for directional left/center/right spatial beacons, plus **`EarconType`** (`CAPTURE`, `THINKING`, `LISTENING`, `READY`, `ERROR`) and **`generateEarcon()`** (centered stereo PCM chimes with 6 ms fades & clamping).
 - **`SsdPostProcessor.kt`:** Pure-Kotlin 90-slot EfficientDet-Lite0 / Lite2 SSD decoder (`[ymin, xmin, ymax, xmax]`, skips `???` placeholders).
 - **`DepthAnalyzer.kt`:** Pure-Kotlin 5-sector (`LEFT / FRONT_LEFT / FRONT / FRONT_RIGHT / RIGHT`) inverse-depth analyzer for MiDaS-small; reports per-sector distance estimates (`sectorDistancesM` + `estimateSectorDistanceM()`), picks the genuinely closest sector instead of forcing `CENTER`, separates flat close walls/closed doors (`cv < 0.16f`, `<= 0.85 m`, `minInv >= 820f`), localized close surfaces (`<= 0.92 m`, standout `>= 0.85`), open corridors (quiet), and **lower-center non-linear drop-off/cliff detection** (`x in 0.30..0.70`, `near = 0.78..0.94`, `ahead = 0.60..0.76`, `mid = 0.45..0.60`, populating `hasDropOffAhead`/`dropOffConfidence` and emitting urgent `CLOSE` `"drop_off"` `SpatialAlert` in `toSpatialAlert()` when `blockingZone == null`).
@@ -86,7 +86,7 @@
 - **Dependency:** `com.google.mlkit:object-detection:17.0.2`, `text-recognition:16.0.1`, `text-recognition-chinese:16.0.1`, `org.tensorflow:tensorflow-lite:2.16.1`, `com.google.mediapipe:tasks-vision:0.10.26`.
 - **`VisionAiClient.kt`:** OpenAI-compatible Vision LLM HTTP client (`api-key` vs `Bearer`, JPEG compression, latency tracking).
 - **`AndroidOcrEngine.kt`:** `MLKIT_CHINESE` (mixed `zh+en`), `MLKIT_LATIN`, `VISION_AI`, `HYBRID` (routes dense `> 150 chars` or suspicious price typos to Vision AI with `detail = "high"`).
-- **`AndroidYoloDetector.kt`:** Memory-mapped XNNPACK (2–4 threads, `availableProcessors().coerceIn(2, 4)`) YOLOv8/YOLOE TFLite (reusable letterbox `Bitmap`, fast EXIF APP1 skip, `inSampleSize` decoding at `320px` for OV / `640px` for YOLOv8n, `Mutex`-guarded); switches cleanly between `yolov8n_float16.tflite` (COCO) and `blind_nav_ov.tflite` + `blind_nav_labels.txt` (curated 70-class open-vocab `YOLOE-26n @ 320px`, `confidenceThreshold = 0.28f`, multi-output `-seg` + end-to-end support).
+- **`AndroidYoloDetector.kt`:** Memory-mapped XNNPACK (2–4 threads, `availableProcessors().coerceIn(2, 4)`) YOLOv8/YOLOE TFLite (reusable letterbox `Bitmap`, fast EXIF APP1 skip, `inSampleSize` decoding at `320px` for OV / `640px` for YOLOv8n, `Mutex`-guarded); uses `YoloPostProcessor.classifyOutputShape()` / `selectDetectionTensor()` to route cleanly between `yolov8n_float16.tflite` (COCO `[1, 84, 8400]`), `blind_nav_ov.tflite` + `blind_nav_labels.txt` (curated 70-class open-vocab `YOLOE-26n @ 320px` `[1, 106, 2100]`, `confidenceThreshold = 0.28f`), and NMS-free end-to-end (`N <= 500 && K in 6..64`) tensors.
 - **`AndroidSpatialAudioPlayer.kt`:** Non-blocking stereo directional `"bib-bib"` radar beacon plus **`playEarcon(type)`** using shared `playStereoPcm()` (`AudioTrack`, `USAGE_ASSISTANCE_SONIFICATION`, mixes alongside TTS) with a separate `isEarconPlaying` guard and clean `AudioTrack` stop/release.
 - **`AndroidLiteObjectDetector.kt`:** Memory-mapped XNNPACK (2–4 threads) EfficientDet INT8 switching cleanly between `efficientdet_lite0_int8.tflite` (`320×320`) and `efficientdet_lite2_int8.tflite` (`448×448`, `detectLite2()`), reusable scaled `Bitmap`/`Canvas` & output `ByteBuffer`s, fast EXIF APP1 skip, `allocateTensors()`, `inSampleSize`, hardened `scores` vs `classes` via tensor names / value ranges / fractional checks.
 - **`AndroidDepthEstimator.kt`:** Memory-mapped XNNPACK 2-thread MiDaS-small TFLite (`256×256`, ImageNet norm, NHWC/NCHW + dynamic output shapes, reusable scaled `Bitmap`/`Canvas`, fast EXIF APP1 skip, `inSampleSize`).
@@ -158,6 +158,7 @@
 
 | Commit | Summary |
 |---|---|
+| `a01a31a` | Sync docs & API ref (`PROGRESS.md`, `TEAM_GUIDE.md`, `ocr.md`, new `docs/vision-assist-sdk-api.md`), fix CLI `buildConfigField` duplication bug + 4 regression tests, add 3-video Part A2 obstacle benchmarks, and fix `BlindHelperEntry.kt` ART 65K `invokeSuspend` / TFLite `SIGSEGV` stop bugs |
 | `2e96dd7` | Add Group C HK & daily modes: Find-Object Radar, crosswalk, currency/Octopus, expiry (**14 commands**) |
 | `b1703a2` | Implement Group B high-value safety & power upgrades (`ApproachTracker` TTC alerts, drop-off/step-down detection, stillness power-saver, auto-offline fallback, `SAFETY & POWER` toggles) |
 | `477996e` | Implement Group A eyes-free usability (earcons, TTS speech speed, response verbosity, volume/headset shortcuts, audio-first connect, TalkBack pass) |
@@ -212,17 +213,17 @@
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | **Fast (Lite0 INT8 + Depth)** | **3.40** | 113.7 | 72.7 | 18.3 | 316.3 | 8 | 7 | 2 | 0 | 12 | 0 |
 | **Balanced (Lite2 INT8 + Depth)** | 2.50 | 343.3 | 57.3 | 19.7 | 352.7 | 7 | 7 | 2 | 0 | 8 | 0 |
-| **High Accuracy (70-Class OV 320px + Depth)** | 1.80 | 472.7 | 39.0 | 17.7 | 373.0 | **0** | **0** | **0** | 0 | **0** | 0 |
+| **High Accuracy (70-Class OV 320px + Depth)** | 2.13 | 404.7 | 48.3 | 20.0 | 340.0 | **14** | **12** | 2 | 0 | **18** | 0 |
 | **ML Kit (Offline + Depth)** | 3.13 | **81.3** | 68.3 | 19.7 | 337.3 | 14 | 13 | 4 | 0 | 25 | 0 |
 
-- **Takeaways:** `Fast (Lite0 INT8 + Depth)` offers the best CPU speed-vs-semantics balance (`3.40 FPS`, `113.7 ms`, specific class labels); `ML Kit` is fastest (`81.3 ms`) but emits mostly generic labels (`object:36`). **Flagged follow-up:** `High Accuracy (OV70)` completed **117 total checks with 0 errors but emitted 0 urgent/TTC/side alerts across all 3 clips** — needs a confidence threshold / post-processing recall audit before recommending as default. *(Emulator `x86_64` CPU numbers; re-run on physical `arm64-v8a` phone before finalizing poster latency claims.)*
+- **Takeaways:** `Fast (Lite0 INT8 + Depth)` is fastest on CPU (`3.40 FPS`, `113.7 ms`, basic COCO labels); `ML Kit` has lowest inference latency (`81.3 ms`) but generic labels (`object:36`). **After fixing the YOLO tensor-layout misclassification bug** (previously `[1, 106, 2100]` and `[1, 84, 8400]` routed to `decodeEndToEnd()`, causing 0 alerts across 117 frames), **`High Accuracy (OV70)`** emitted **14 urgent alerts (12 obstacle, 2 TTC) and 18 side beacons at 2.13 FPS** with clearly superior semantics (`escalator`/`traffic sign` on `L_w5Dc2m5XI` vs COCO `surfboard`/`tv`, and `closed door`/`shelf` on `oL5bVJVoNMQ` vs COCO `train`/`refrigerator`). *(Emulator `x86_64` CPU numbers; re-run on physical `arm64-v8a` phone before finalizing poster latency claims.)*
 
 ---
 
 ## 6. Remaining Roadmap
 
 ### Before 13 Jan 2027 (Progress Report & Mid-Term Poster)
-1. **Part A2 — Real-Device & Emulator Obstacle Benchmarks:** ✅ Emulator 3-video × 4-mode benchmark complete (#65/#66, `obstacle_benchmark_summary.md`); still need **real-phone `arm64-v8a` runs** and an **OV70 recall/threshold calibration audit** (0 alerts across 117 checks on emulator clips).
+1. **Part A2 — Real-Device & Emulator Obstacle Benchmarks:** ✅ Emulator 3-video × 4-mode benchmark complete (`obstacle_benchmark_summary.md`, including refreshed `OV70` post-fix run); still need **real-phone `arm64-v8a` runs**.
 2. **Custom HKUST Campus Dataset:** Record 20–30 s `.mp4` clips & photos (stairs, escalators, curbs, blocked walkways, closed doors, glass doors, signs, menus) and run `run_model_benchmark.py` across campus obstacle/sign photos.
 3. **Sync Docs:** ✅ Completed (#52/#54) — updated `samples/blind-helper/PROGRESS.md`, `samples/blind-helper/TEAM_GUIDE.md`, and `devices/device-simulator/docs/ocr.md`, and created [`docs/vision-assist-sdk-api.md`](../../docs/vision-assist-sdk-api.md) (Objective 4, Task 4.1).
 4. **CLI Tooling Fix:** ✅ Completed (#51) — fixed `xg-glass run --sim --local_video` `buildConfigField` duplication in `tools/xg_glass_cli/scaffold.py` (`_set_build_config_field` using `re.subn` match count + duplicate collapsing) with 4 regression tests in `tools/tests/test_scaffold.py`.
@@ -235,13 +236,12 @@
 - **Retake / retry prompt flow (`CaptureQuality` + `RetryPolicy`):** ✅ Completed (`AndroidImageProcessor.assessCaptureQuality` checks dark/overexposed/blurry live frames; `runWithRetryPrompt` prompts & retries once automatically).
 - **Safety disclaimer:** ✅ Completed (high-contrast amber notice on both `MainActivity` and `SettingsActivity`).
 
-### Verification Snapshot (Uncommitted Working Tree on top of `2e96dd7`, 2026-12-28, #66)
-- **CLI tests (`tools/`):** `python -m pytest -v` → **132 passed, 2 skipped** *(note: bare `pytest` lacks `tools/` on `sys.path` in this env)*.
-- **Root SDK unit tests (JDK 21):** `.\gradlew.bat :core:testAndroidHostTest :core-android:testDebugUnitTest` → `BUILD SUCCESSFUL in 34s` (**70** core + **14** core-android = **84 tests passed**, 0 failures/errors/skipped).
-- **Blind Helper app (`samples\blind-helper`, JDK 21):** `:xgglass_app_logic:compileDebugKotlin :app:assembleDebug` → `BUILD SUCCESSFUL in 45s`.
-- **Clean state & secrets:** `git diff -- samples/blind-helper/app/build.gradle.kts` is empty; `0` `.mp4` files inside repo; secret scan clean across `git diff` and all 4 new files.
-- **Emulator (`emulator-5554`):** Clean debug APK (`XG_SIM_VIDEO_PATH=""`) rebuilt and reinstalled after the 12/12 obstacle benchmark runs; `blind_helper_settings.xml` restored to original keys.
-- **Modified/untracked files pending commit:** 7 modified (`ocr.md`, `PROGRESS.md`, `PROJECT_SUMMARY.md`, `TEAM_GUIDE.md`, `BlindHelperEntry.kt`, `tools/tests/test_scaffold.py`, `tools/xg_glass_cli/scaffold.py`), 4 untracked (`docs/vision-assist-sdk-api.md`, `run_obstacle_benchmark.py`, `obstacle_benchmark_raw.csv`, `obstacle_benchmark_summary.md`).
+### Verification Snapshot (OV70 Fix + Refreshed Benchmark, 2026-12-28)
+- **CLI tests (`tools/`):** `python -m pytest -v` → **132 passed, 2 skipped** *(unchanged at `a01a31a`; note: bare `pytest` lacks `tools/` on `sys.path` in this env)*.
+- **Root SDK unit tests (JDK 21):** `.\gradlew.bat :core:testAndroidHostTest :core-android:testDebugUnitTest` → `BUILD SUCCESSFUL` (**71** core + **14** core-android = **85 tests passed**, 0 failures/errors/skipped).
+- **Blind Helper app (`samples\blind-helper`, JDK 21):** `:xgglass_app_logic:compileDebugKotlin :app:assembleDebug` → `BUILD SUCCESSFUL in 30s`.
+- **Clean state & secrets:** `git diff -- samples/blind-helper/app/build.gradle.kts` is empty; `0` `.mp4` files inside repo; secret scan clean.
+- **Emulator (`emulator-5554`):** Refreshed `high_accuracy` (`OV70`) benchmark passed 3/3 (`summary=True`, `engine=OV70`, `errs=0`, 14 urgent / 18 side beacons); clean debug APK (`XG_SIM_VIDEO_PATH=""`) rebuilt and reinstalled; `blind_helper_settings.xml` restored to original keys.
 
 ### Proposal Audit (MZ02 Fig. 1 & Table 1 — Functional Gaps Implemented in `6b8a8cc`)
 *(Schedule puts **28 Dec – 18 Jan** on Objective 3 testing/benchmarks and **18 Jan – 15 Feb** on Objective 4 SDK docs.)*
@@ -263,6 +263,7 @@
 
 - **Always use JDK 21** (`$env:USERPROFILE\.xg-glass\jdk\jdk-21.0.13.1+2`) — Android Studio's JDK 25 fails builds.
 - **Fixed: `xg-glass run --sim --local_video` duplicated `buildConfigField` lines** in `app/build.gradle.kts` — resolved in `tools/xg_glass_cli/scaffold.py` (`_set_build_config_field` using `re.subn` match count + duplicate collapsing) with 4 regression tests in `tools/tests/test_scaffold.py` (#51, `132 passed, 2 skipped` via `python -m pytest`).
+- **Fixed: OV70 / YOLOv8n emitting 0 detections with 0 errors (`YoloPostProcessor.kt` / `AndroidYoloDetector.kt`)** — `s[1] in 1..500 && s[2] >= 6` ran before the `4+C` standard check, misrouting `[1, 106, 2100]` (`blind_nav_ov.tflite`) and `[1, 84, 8400]` (`yolov8n_float16.tflite`) to `decodeEndToEnd()`. Fixed via `classifyOutputShape()` / `selectDetectionTensor()` (checking `STANDARD` first, bounding `END_TO_END` stride to `6..64`).
 - **Fixed: missing `Hybrid obstacle summary` & native TFLite `SIGSEGV` on stop (`BlindHelperEntry.kt`, #65)** — (1) `startObstacleModeCommand()` `invokeSuspend` had grown to **90,356–91,346 instructions**, exceeding ART's 65K compiler limit and causing `JobCancellationException` / `NoSuchFieldError` aborts in `finally`; (2) `AndroidObjectDetector.close()` raced an in-flight `depthJob` inside native XNNPACK (`SIGSEGV`). Fixed by extracting `runLocalObstacleStep(...)` + `cleanupObstacleRun(...)` and awaiting `withTimeoutOrNull(4_000L) { depthJob?.join() }` before closing interpreters.
 - **MediaPipe's `efficientdet_lite0/int8` URL** returned a **2-output raw anchor model** (0 detections). Replaced with Google's official **4-output `TFLite_Detection_PostProcess`** Task Library model (`4,563,519` B).
 - **CameraX `ImageCapture.takePicture()`** caps live streaming at ~1 FPS on budget phones; `ImageAnalysis` streams in RAM at 15–30 FPS with zero disk writes.

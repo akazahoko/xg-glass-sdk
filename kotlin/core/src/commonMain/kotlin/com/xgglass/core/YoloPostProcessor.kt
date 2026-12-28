@@ -1,6 +1,22 @@
 package com.xgglass.core
 
 /**
+ * Output tensor layout of a YOLO TFLite detection head.
+ */
+enum class YoloOutputLayout {
+    STANDARD,
+    END_TO_END,
+}
+
+/**
+ * Selected detection output tensor index and decoded layout from a multi-output YOLO model.
+ */
+data class YoloTensorSelection(
+    val index: Int,
+    val layout: YoloOutputLayout,
+)
+
+/**
  * Pure-Kotlin post-processor for YOLOv8 TFLite detection tensors.
  *
  * Supports both channels-first (`[1, 84, N]`) and channels-last (`[1, N, 84]`) layouts,
@@ -8,6 +24,45 @@ package com.xgglass.core
  * confidence & size filtering, and greedy Non-Maximum Suppression (NMS).
  */
 object YoloPostProcessor {
+    /**
+     * Classifies a 3D YOLO output tensor shape as either standard (`[1, 4+C(+M), N]` or transposed)
+     * or NMS-free end-to-end (`[1, N, K]` where `N in 1..500` and `K in 6..64`).
+     *
+     * Standard layout is checked first so shapes like `[1, 106, 2100]` or `[1, 84, 8400]` are never
+     * misclassified as end-to-end tensors.
+     */
+    fun classifyOutputShape(shape: IntArray, numClasses: Int): YoloOutputLayout? {
+        if (shape.size != 3 || numClasses <= 0) return null
+        val dim1 = shape[1]
+        val dim2 = shape[2]
+        if (dim1 <= 0 || dim2 <= 0) return null
+
+        val minAttrs = 4 + numClasses
+        val maxAttrs = minAttrs + 64
+        val isStandardChannelsFirst = dim1 == minAttrs || (dim1 in (minAttrs + 1)..maxAttrs && dim2 > dim1)
+        val isStandardChannelsLast = dim2 == minAttrs || (dim2 in (minAttrs + 1)..maxAttrs && dim1 > dim2)
+        if (isStandardChannelsFirst || isStandardChannelsLast) {
+            return YoloOutputLayout.STANDARD
+        }
+        if (dim1 in 1..500 && dim2 in 6..64) {
+            return YoloOutputLayout.END_TO_END
+        }
+        return null
+    }
+
+    /**
+     * Returns the first output tensor matching a supported YOLO detection layout, or null.
+     */
+    fun selectDetectionTensor(outputShapes: List<IntArray>, numClasses: Int): YoloTensorSelection? {
+        for (i in outputShapes.indices) {
+            val layout = classifyOutputShape(outputShapes[i], numClasses)
+            if (layout != null) {
+                return YoloTensorSelection(index = i, layout = layout)
+            }
+        }
+        return null
+    }
+
     val COCO_LABELS: List<String> = listOf(
         "person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck", "boat", "traffic light",
         "fire hydrant", "stop sign", "parking meter", "bench", "bird", "cat", "dog", "horse", "sheep", "cow",
