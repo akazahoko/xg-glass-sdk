@@ -659,4 +659,115 @@ class VisionAssistCoreTest {
         assertEquals(AssistMode.ENLARGE, yue.mode)
         assertTrue(IntentParser.isPointingQuery(yue.targetObject))
     }
+
+    @Test
+    fun `wake word matcher handles english, cantonese, case, punctuation, and non-match`() {
+        val en = assertNotNull(WakeWordMatcher.match("  HEY GLASSES, read this sign  "))
+        assertEquals("hey glasses", en.wakePhrase)
+        assertEquals("read this sign", en.trailingCommand)
+        assertEquals("HEY GLASSES, read this sign", en.rawTranscript)
+
+        val longest = assertNotNull(WakeWordMatcher.match("Hey blind helper: what is in front?"))
+        assertEquals("hey blind helper", longest.wakePhrase)
+        assertEquals("what is in front?", longest.trailingCommand)
+
+        val yue = assertNotNull(WakeWordMatcher.match("你好眼鏡，放大門牌"))
+        assertEquals("你好眼鏡", yue.wakePhrase)
+        assertEquals("放大門牌", yue.trailingCommand)
+
+        val onlyWake = assertNotNull(WakeWordMatcher.match("ok glass!"))
+        assertEquals("ok glass", onlyWake.wakePhrase)
+        assertNull(onlyWake.trailingCommand)
+
+        assertNull(WakeWordMatcher.match("   "))
+        assertNull(WakeWordMatcher.match("what is the weather today"))
+
+        val any = assertNotNull(
+            WakeWordMatcher.matchAny(listOf("random noise", "喂眼鏡！前面有咩", "other"))
+        )
+        assertEquals("喂眼鏡", any.wakePhrase)
+        assertEquals("前面有咩", any.trailingCommand)
+        assertNull(WakeWordMatcher.matchAny(listOf("foo", "bar")))
+    }
+
+    @Test
+    fun `intent parser handles retry and sensitivity adjustments`() {
+        assertEquals(AssistMode.RETRY, IntentParser.parse("try again").mode)
+        assertEquals(AssistMode.RETRY, IntentParser.parse("wrong answer, retake").mode)
+        assertEquals(AssistMode.RETRY, IntentParser.parse("再試一次").mode)
+        assertEquals(AssistMode.RETRY, IntentParser.parse("唔啱，再影").mode)
+
+        val lower = IntentParser.parse("be less sensitive")
+        assertEquals(AssistMode.SET_SENSITIVITY, lower.mode)
+        assertEquals(0.7f, assertNotNull(lower.sensitivity), 0.001f)
+
+        val lowerYue = IntentParser.parse("近啲先提")
+        assertEquals(AssistMode.SET_SENSITIVITY, lowerYue.mode)
+        assertEquals(0.7f, assertNotNull(lowerYue.sensitivity), 0.001f)
+
+        val normal = IntentParser.parse("reset sensitivity")
+        assertEquals(AssistMode.SET_SENSITIVITY, normal.mode)
+        assertEquals(1.0f, assertNotNull(normal.sensitivity), 0.001f)
+
+        val higher = IntentParser.parse("warn earlier")
+        assertEquals(AssistMode.SET_SENSITIVITY, higher.mode)
+        assertEquals(1.5f, assertNotNull(higher.sensitivity), 0.001f)
+
+        val higherYue = IntentParser.parse("敏感啲")
+        assertEquals(AssistMode.SET_SENSITIVITY, higherYue.mode)
+        assertEquals(1.5f, assertNotNull(higherYue.sensitivity), 0.001f)
+    }
+
+    @Test
+    fun `parseLowVisionFilter maps all five modes and falls back to normal`() {
+        assertEquals(LowVisionFilter.NORMAL, parseLowVisionFilter("normal"))
+        assertEquals(LowVisionFilter.NORMAL, parseLowVisionFilter("unknown_mode"))
+        assertEquals(LowVisionFilter.NORMAL, parseLowVisionFilter(null))
+        assertEquals(LowVisionFilter.SHARPEN, parseLowVisionFilter("sharpen"))
+        assertEquals(LowVisionFilter.SHARPEN, parseLowVisionFilter("super_res"))
+        assertEquals(LowVisionFilter.HIGH_CONTRAST, parseLowVisionFilter("high-contrast"))
+        assertEquals(LowVisionFilter.HIGH_CONTRAST, parseLowVisionFilter("contrast"))
+        assertEquals(LowVisionFilter.INVERT, parseLowVisionFilter("negative"))
+        assertEquals(LowVisionFilter.YELLOW_ON_BLACK, parseLowVisionFilter("yellow_on_black"))
+        assertEquals(LowVisionFilter.YELLOW_ON_BLACK, parseLowVisionFilter("YELLOW"))
+    }
+
+    @Test
+    fun `image filter math sharpens edges and keeps uniform gray unchanged`() {
+        val w = 5
+        val h = 5
+        val gray = 0xFF808080.toInt()
+        val uniform = IntArray(w * h) { gray }
+        val uniformOut = ImageFilterMath.applyUnsharpMask(uniform, w, h, amount = 0.85f)
+        assertTrue(uniformOut.all { it == gray })
+
+        // Bright center pixel surrounded by darker gray creates a sharp edge
+        val edge = IntArray(w * h) { 0xFF606060.toInt() }
+        val centerIdx = 2 * w + 2
+        edge[centerIdx] = 0xFFA0A0A0.toInt()
+        val edgeOut = ImageFilterMath.applyUnsharpMask(edge, w, h, amount = 0.85f)
+        val centerR = (edgeOut[centerIdx] shr 16) and 0xFF
+        val origCenterR = (edge[centerIdx] shr 16) and 0xFF
+        val neighborR = (edgeOut[2 * w + 1] shr 16) and 0xFF
+        val origNeighborR = (edge[2 * w + 1] shr 16) and 0xFF
+        assertTrue(centerR > origCenterR)
+        assertTrue(neighborR < origNeighborR)
+        assertEquals(0xFF, (edgeOut[centerIdx] ushr 24) and 0xFF)
+    }
+
+    @Test
+    fun `image filter math yellow on black maps dark to black and bright to yellow`() {
+        val dark = 0xFF141414.toInt()
+        val bright = 0xFFE6E6E6.toInt()
+        val out = ImageFilterMath.applyYellowOnBlack(intArrayOf(dark, dark, bright, bright))
+        assertEquals(0xFF000000.toInt(), out[0])
+        assertEquals(0xFF000000.toInt(), out[1])
+
+        val fg = out[2]
+        val r = (fg shr 16) and 0xFF
+        val g = (fg shr 8) and 0xFF
+        val b = fg and 0xFF
+        assertEquals(0xFF, (fg ushr 24) and 0xFF)
+        assertTrue(r > 200 && g > 200 && b < 100)
+    }
 }

@@ -10,6 +10,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.SeekBar
 import android.widget.Spinner
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
@@ -37,6 +38,8 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var spPerfMode: Spinner
     private lateinit var tvSensitivityValue: TextView
     private lateinit var sbSensitivity: SeekBar
+    private lateinit var spEnlargeFilter: Spinner
+    private lateinit var swWakeWord: Switch
     private lateinit var tvBackend: TextView
     private lateinit var tvBackendHint: TextView
     private lateinit var btnSaveSettings: Button
@@ -97,6 +100,8 @@ class SettingsActivity : AppCompatActivity() {
             spPerfMode = findViewById(R.id.spPerfMode)
             tvSensitivityValue = findViewById(R.id.tvSensitivityValue)
             sbSensitivity = findViewById(R.id.sbSensitivity)
+            spEnlargeFilter = findViewById(R.id.spEnlargeFilter)
+            swWakeWord = findViewById(R.id.swWakeWord)
             tvBackend = findViewById(R.id.tvBackend)
             tvBackendHint = findViewById(R.id.tvBackendHint)
             btnSaveSettings = findViewById(R.id.btnSaveSettings)
@@ -227,6 +232,18 @@ class SettingsActivity : AppCompatActivity() {
                 override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
             })
 
+            // Load enlarge view filter / upscale setting
+            setupSpinner(spEnlargeFilter, settingsManager.getEnlargeFilter().trim().lowercase(), listOf(
+                "Sharpen (Enhanced Upscale)" to "sharpen",
+                "Normal" to "normal",
+                "High Contrast" to "high_contrast",
+                "Invert Colors" to "invert",
+                "Yellow on Black (Low Vision)" to "yellow_on_black",
+            ))
+
+            // Load hands-free wake word toggle
+            swWakeWord.isChecked = settingsManager.getWakeWordEnabled()
+
             // Render the backend indicator from the effective detection model.
             // Read-only reflection of the shared [com.example.xgglassapp.Indicator] helpers
             // used by the main page, so both pages always agree.
@@ -290,6 +307,10 @@ class SettingsActivity : AppCompatActivity() {
             settingsManager.setPerfMode(perfModeRaw(spPerfMode.selectedItem?.toString() ?: settingsManager.getPerfMode()))
             val sensitivity = 0.5f + (sbSensitivity.progress.coerceIn(0, 15) * 0.1f)
             settingsManager.setObstacleSensitivity(sensitivity)
+            settingsManager.setEnlargeFilter(
+                enlargeFilterRaw(spEnlargeFilter.selectedItem?.toString() ?: settingsManager.getEnlargeFilter())
+            )
+            settingsManager.setWakeWordEnabled(swWakeWord.isChecked)
             runCatching {
                 renderDetectionBackend(tvBackend, tvBackendHint, savedDetection)
             }
@@ -365,6 +386,15 @@ class SettingsActivity : AppCompatActivity() {
         selected.contains("High Accuracy", ignoreCase = true) || selected.equals("high_accuracy", ignoreCase = true) -> "high_accuracy"
         selected.startsWith("Fast", ignoreCase = true) || selected.equals("fast_depth", ignoreCase = true) || selected.equals("fast", ignoreCase = true) -> "fast_depth"
         else -> "balanced"
+    }
+
+    private fun enlargeFilterRaw(selected: String): String = when (selected) {
+        "Sharpen (Enhanced Upscale)", "sharpen" -> "sharpen"
+        "Normal", "normal" -> "normal"
+        "High Contrast", "high_contrast" -> "high_contrast"
+        "Invert Colors", "invert" -> "invert"
+        "Yellow on Black (Low Vision)", "yellow_on_black" -> "yellow_on_black"
+        else -> "sharpen"
     }
 
     override fun onResume() {

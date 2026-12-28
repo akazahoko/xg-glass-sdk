@@ -241,6 +241,57 @@
             android:textColor="#555555"
             android:textSize="12sp" />
 
+        <!-- Enlarge view filter / upscale -->
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:paddingBottom="6dp"
+            android:text="ENLARGE VIEW FILTER / UPSCALE"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+
+        <Spinner
+            android:id="@+id/spEnlargeFilter"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingTop="2dp"
+            android:text="Sharpen boosts detail; High Contrast / Invert / Yellow on Black aid low-vision reading."
+            android:textColor="#555555"
+            android:textSize="12sp" />
+
+        <!-- Hands-free wake word -->
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:paddingBottom="4dp"
+            android:text="HANDS-FREE WAKE WORD"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+
+        <Switch
+            android:id="@+id/swWakeWord"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingTop="4dp"
+            android:paddingBottom="4dp"
+            android:text="Listen for &quot;Hey Glass&quot; / &quot;你好眼鏡&quot;"
+            android:textSize="14sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingTop="2dp"
+            android:text="Automatically listens for wake phrase when connected and pauses while speaking."
+            android:textColor="#555555"
+            android:textSize="12sp" />
+
         <!-- Backend indicator: shows which object-detection backend is actually in use -->
         <TextView
             android:layout_width="match_parent"

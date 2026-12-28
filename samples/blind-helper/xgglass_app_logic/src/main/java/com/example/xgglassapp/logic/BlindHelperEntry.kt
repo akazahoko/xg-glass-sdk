@@ -28,6 +28,7 @@ import com.xgglass.core.HorizontalZone
 import com.xgglass.core.ImageEncoding
 import com.xgglass.core.ImageScaleMode
 import com.xgglass.core.IntentParser
+import com.xgglass.core.LowVisionFilter
 import com.xgglass.core.OcrModel
 import com.xgglass.core.OcrOptions
 import com.xgglass.core.PhotoQuality
@@ -39,6 +40,8 @@ import com.xgglass.core.SttOptions
 import com.xgglass.core.VideoFrameRateTier
 import com.xgglass.core.VideoStreamOptions
 import com.xgglass.core.VideoStreamSession
+import com.xgglass.core.WakeWordConfig
+import com.xgglass.core.parseLowVisionFilter
 import com.xgglass.core.runWithRetryPrompt
 import com.xgglass.core.android.AndroidHaptics
 import com.xgglass.core.android.AndroidImageProcessor
@@ -47,6 +50,7 @@ import com.xgglass.core.android.AndroidObjectDetector
 import com.xgglass.core.android.AndroidObjectLocator
 import com.xgglass.core.android.AndroidSpatialAudioPlayer
 import com.xgglass.core.android.AndroidSpeechRecognizer
+import com.xgglass.core.android.AndroidWakeWordListener
 import com.xgglass.core.android.VisionAiClient
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -104,6 +108,62 @@ class BlindHelperEntry : UniversalAppEntrySimple {
     /** Most recent frame-synced on-device detections for live preview bounding-box overlay. */
     val latestDetections = AtomicReference<Pair<Long, List<DetectedItem>>>(0L to emptyList())
 
+    /** Optional callback invoked when a command updates a persisted setting. */
+    @Volatile
+    var onSettingUpdated: ((key: String, value: String) -> Unit)? = null
+
+    /** Optional provider returning a fresh [UniversalAppContext] for background callbacks. */
+    @Volatile
+    var contextProvider: (() -> UniversalAppContext?)? = null
+
+    private val runtimeSensitivityOverride = AtomicReference<Float?>(null)
+
+    private sealed class LastAction {
+        data object DescribeScene : LastAction()
+        data object ReadText : LastAction()
+        data class EnlargeView(val targetObject: String?) : LastAction()
+        data class AskQa(val question: String) : LastAction()
+    }
+
+    @Volatile
+    private var lastAction: LastAction? = null
+
+    fun clearRuntimeSensitivityOverride() {
+        runtimeSensitivityOverride.set(null)
+    }
+
+    fun isWakeWordRunning(): Boolean = AndroidWakeWordListener.isRunning()
+
+    fun startWakeWord(ctx: UniversalAppContext) {
+        val runScope = ctx.scope ?: CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val langTag = LanguageHelper.recognitionLanguage(modelLanguage(ctx.settings))
+        AndroidWakeWordListener.start(
+            scope = runScope,
+            config = WakeWordConfig(languageTag = langTag),
+            isPaused = {
+                activeSpeechCount.get() > 0 || synchronized(speechLock) { activeSpeakJob?.isActive == true }
+            },
+            onWake = { match ->
+                val freshCtx = contextProvider?.invoke() ?: ctx
+                if (freshCtx.client.capabilities.canTriggerHaptics) {
+                    freshCtx.client.triggerHaptic(HapticPattern.SHORT_TAP)
+                } else {
+                    AndroidHaptics.trigger(HapticPattern.SHORT_TAP)
+                }
+                freshCtx.log("Wake word \"${match.wakePhrase}\" detected")
+                val trailing = match.trailingCommand
+                if (!trailing.isNullOrBlank()) {
+                    handleVoiceQuery(freshCtx, trailing)
+                } else {
+                    askVoiceCommand().run(freshCtx)
+                }
+            },
+            onLog = { msg -> (contextProvider?.invoke() ?: ctx).log(msg) },
+        )
+    }
+
+    fun stopWakeWord() = AndroidWakeWordListener.stop()
+
     override fun userSettings(): List<UserSettingField> {
         return AIApiSettings.fields(
             defaultBaseUrl = "https://hkust.azure-api.net/hkust-genai/v1/",
@@ -137,6 +197,20 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 defaultValue = "1.0",
                 inputType = UserSettingInputType.TEXT,
             ),
+            UserSettingField(
+                key = KEY_ENLARGE_FILTER,
+                label = "Enlarge View Filter",
+                hint = "sharpen, normal, high_contrast, invert, or yellow_on_black",
+                defaultValue = "sharpen",
+                inputType = UserSettingInputType.TEXT,
+            ),
+            UserSettingField(
+                key = KEY_WAKE_WORD_ENABLED,
+                label = "Hands-Free Wake Word",
+                hint = "true or false (listen for Hey Glass / 你好眼鏡)",
+                defaultValue = "false",
+                inputType = UserSettingInputType.TEXT,
+            ),
         )
     }
 
@@ -147,6 +221,8 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             readTextCommand(),
             enlargeViewCommand(),
             askVoiceCommand(),
+            retryLastCommand(),
+            toggleWakeWordCommand(),
             startObstacleModeCommand(),
             stopObstacleModeCommand(),
             stopAudioCommand(),
@@ -466,6 +542,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         override val title: String = "Describe Scene"
 
         override suspend fun run(ctx: UniversalAppContext): Result<Unit> {
+            lastAction = LastAction.DescribeScene
             if (!ctx.client.capabilities.canCapturePhoto) {
                 return Result.failure(IllegalStateException("describe_scene: selected device cannot capture photos"))
             }
@@ -574,6 +651,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         override val title: String = "Read Text"
 
         override suspend fun run(ctx: UniversalAppContext): Result<Unit> {
+            lastAction = LastAction.ReadText
             if (!ctx.client.capabilities.canCapturePhoto) {
                 return Result.failure(IllegalStateException("read_text: selected device cannot capture photos"))
             }
@@ -672,6 +750,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
     }
 
     private suspend fun runEnlargeView(ctx: UniversalAppContext, targetObject: String?): Result<Unit> {
+        lastAction = LastAction.EnlargeView(targetObject)
         if (!ctx.client.capabilities.canCapturePhoto) {
             return Result.failure(IllegalStateException("enlarge_view: selected device cannot capture photos"))
         }
@@ -723,14 +802,17 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             }
         }
 
+        val filter = parseLowVisionFilter(ctx.settings[KEY_ENLARGE_FILTER] ?: "sharpen")
         val enlargedBytes = AndroidImageProcessor.cropAndUpscale(
             image.jpegBytes,
             CropUpscaleOptions(
                 box = located?.box,
                 fallbackCenterFraction = 0.45f,
-                targetWidth = 640,
-                jpegQuality = 88,
+                targetWidth = 800,
+                jpegQuality = 90,
                 enhanceContrast = true,
+                filter = filter,
+                superResSharpen = true,
             ),
         ) ?: return Result.failure(IllegalStateException("enlarge_view: failed to decode image"))
 
@@ -745,7 +827,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         } else {
             "2.2x center crop"
         }
-        ctx.log("enlarge_view: displayed $cropDesc (${enlargedBytes.size / 1024} KB)")
+        ctx.log("enlarge_view: displayed $cropDesc (filter=$filter, ${enlargedBytes.size / 1024} KB)")
 
         if (config.apiKey.isBlank()) {
             val msg = if (located != null) {
@@ -785,10 +867,28 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 "This is a 2.2x enlarged crop of the center view. Describe the key details or any visible text."
         }
 
+        // Keep natural colors when sending to the VLM so inverted/monochrome display filters never confuse it.
+        val aiBytes = if (filter == LowVisionFilter.INVERT || filter == LowVisionFilter.YELLOW_ON_BLACK) {
+            AndroidImageProcessor.cropAndUpscale(
+                image.jpegBytes,
+                CropUpscaleOptions(
+                    box = located?.box,
+                    fallbackCenterFraction = 0.45f,
+                    targetWidth = 800,
+                    jpegQuality = 90,
+                    enhanceContrast = true,
+                    filter = LowVisionFilter.SHARPEN,
+                    superResSharpen = true,
+                ),
+            ) ?: enlargedBytes
+        } else {
+            enlargedBytes
+        }
+
         ctx.log("enlarge_view: calling AI...")
         val result = VisionAiClient.analyzeImage(
             config = config,
-            jpegBytes = enlargedBytes,
+            jpegBytes = aiBytes,
             systemPrompt = systemPrompt,
             userPrompt = userPrompt,
             maxTokens = 1024,
@@ -811,6 +911,65 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 Result.success(Unit)
             },
         )
+    }
+
+    private fun retryLastCommand(): UniversalCommand = object : UniversalCommand {
+        override val id: String = "retry_last"
+        override val title: String = "Retry / Retake"
+
+        override suspend fun run(ctx: UniversalAppContext): Result<Unit> {
+            val cantonese = LanguageHelper.isCantoneseModelLanguage(modelLanguage(ctx.settings))
+            val action = lastAction
+            if (action == null) {
+                val msg = if (cantonese) {
+                    "暫時未有上一個動作可以重試。"
+                } else {
+                    "Nothing to retry yet."
+                }
+                announce(ctx, msg)
+                return Result.success(Unit)
+            }
+            ctx.log("retry_last: re-running $action")
+            announce(ctx, if (cantonese) "再試一次。" else "Retrying.")
+            return when (action) {
+                LastAction.DescribeScene -> describeSceneCommand().run(ctx)
+                LastAction.ReadText -> readTextCommand().run(ctx)
+                is LastAction.EnlargeView -> runEnlargeView(ctx, action.targetObject)
+                is LastAction.AskQa -> runAskQa(ctx, action.question)
+            }
+        }
+    }
+
+    private fun toggleWakeWordCommand(): UniversalCommand = object : UniversalCommand {
+        override val id: String = "toggle_wake_word"
+        override val title: String = "Toggle Wake Word"
+
+        override suspend fun run(ctx: UniversalAppContext): Result<Unit> {
+            val cantonese = LanguageHelper.isCantoneseModelLanguage(modelLanguage(ctx.settings))
+            val nowEnabled = if (AndroidWakeWordListener.isRunning()) {
+                AndroidWakeWordListener.stop()
+                false
+            } else {
+                startWakeWord(ctx)
+                true
+            }
+            onSettingUpdated?.invoke(KEY_WAKE_WORD_ENABLED, nowEnabled.toString())
+            val msg = if (nowEnabled) {
+                if (cantonese) {
+                    "語音喚醒已開啟，請講「你好眼鏡」。"
+                } else {
+                    "Hands-free wake word on. Say Hey Glass."
+                }
+            } else {
+                if (cantonese) {
+                    "語音喚醒已關閉。"
+                } else {
+                    "Wake word off."
+                }
+            }
+            announce(ctx, msg)
+            return Result.success(Unit)
+        }
     }
 
     private fun askVoiceCommand(): UniversalCommand = object : UniversalCommand {
@@ -844,78 +1003,107 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 ctx.client.display(heardMsg, DisplayOptions())
             }
 
-            val parsedIntent = IntentParser.parse(question, langTag)
-            ctx.log("ask_voice: intent=${parsedIntent.mode}, target=${parsedIntent.targetObject ?: "-"}")
-            when (parsedIntent.mode) {
-                AssistMode.OBSTACLE_STOP -> return stopObstacleModeCommand().run(ctx)
-                AssistMode.OBSTACLE_START -> return startObstacleModeCommand().run(ctx)
-                AssistMode.ENLARGE -> return runEnlargeView(ctx, targetObject = parsedIntent.targetObject)
-                AssistMode.OCR -> return readTextCommand().run(ctx)
-                AssistMode.DESCRIBE_SCENE -> return describeSceneCommand().run(ctx)
-                AssistMode.ASK_QA, AssistMode.UNKNOWN -> Unit
-            }
-
-            if (!ctx.client.capabilities.canCapturePhoto) {
-                return Result.failure(IllegalStateException("ask_voice: selected device cannot capture photos"))
-            }
-
-            ctx.log("ask_voice: capturing photo for Q&A")
-            val image = captureOrTestPhoto(ctx).getOrElse { error ->
-                return handleCaptureError(ctx, "ask_voice", error)
-            }
-            ctx.onCapturedImage?.invoke(image)
-
-            val config = buildAiConfig(ctx.settings)
-            if (config.apiKey.isBlank()) {
-                val demoMsg = if (cantonese) {
-                    "我聽到：$question。示範模式：請喺 AI 設定輸入金鑰以啟用 AI 回答。"
-                } else {
-                    "I heard: $question. Demo mode: add an API key in AI Settings for AI answers."
-                }
-                announce(ctx, demoMsg)
-                return Result.success(Unit)
-            }
-
-            val systemPrompt = if (cantonese) {
-                "你係一對智能眼鏡入面嘅視障輔助助手。請根據相機影到嘅畫面，用自然香港廣東話（繁體中文）簡潔清晰咁回答用戶嘅問題，唔好用 markdown 符號，限一至兩句。"
-            } else {
-                "You are an assistive guide inside smart glasses for a blind user. Answer the user's question about the camera image concisely in 1 to 2 sentences. Do not use markdown symbols."
-            }
-            val userPrompt = if (cantonese) {
-                "用戶問：「$question」請根據呢張相回答。"
-            } else {
-                "The user asks: \"$question\". Answer concisely based on this image."
-            }
-
-            ctx.log("ask_voice: calling AI...")
-            val result = VisionAiClient.analyzeImage(
-                config = config,
-                jpegBytes = image.jpegBytes,
-                systemPrompt = systemPrompt,
-                userPrompt = userPrompt,
-                maxTokens = 1024,
-                detail = "high",
-            )
-            return result.fold(
-                onSuccess = { res ->
-                    ctx.log(
-                        "ask_voice: AI ${res.latencyMs} ms (${res.resolvedModel}, ${res.compressedBytes / 1024} KB)"
-                    )
-                    announce(ctx, res.text)
-                    Result.success(Unit)
-                },
-                onFailure = { error ->
-                    ctx.log("ask_voice: AI failed: ${error.message ?: error::class.simpleName}")
-                    val errText = if (cantonese) {
-                        "唔好意思，AI 連線失敗，請檢查網絡或者 API 設定。"
-                    } else {
-                        "Sorry, AI request failed. Please check your internet or API settings."
-                    }
-                    announce(ctx, errText)
-                    Result.failure(error)
-                },
-            )
+            return handleVoiceQuery(ctx, question)
         }
+    }
+
+    private suspend fun handleVoiceQuery(ctx: UniversalAppContext, question: String): Result<Unit> {
+        val language = modelLanguage(ctx.settings)
+        val cantonese = LanguageHelper.isCantoneseModelLanguage(language)
+        val langTag = LanguageHelper.recognitionLanguage(language)
+        val parsedIntent = IntentParser.parse(question, langTag)
+        ctx.log(
+            "ask_voice: intent=${parsedIntent.mode}, target=${parsedIntent.targetObject ?: "-"}, sensitivity=${parsedIntent.sensitivity ?: "-"}"
+        )
+        return when (parsedIntent.mode) {
+            AssistMode.OBSTACLE_STOP -> stopObstacleModeCommand().run(ctx)
+            AssistMode.OBSTACLE_START -> startObstacleModeCommand().run(ctx)
+            AssistMode.ENLARGE -> runEnlargeView(ctx, targetObject = parsedIntent.targetObject)
+            AssistMode.OCR -> readTextCommand().run(ctx)
+            AssistMode.DESCRIBE_SCENE -> describeSceneCommand().run(ctx)
+            AssistMode.RETRY -> retryLastCommand().run(ctx)
+            AssistMode.SET_SENSITIVITY -> {
+                val newVal = (parsedIntent.sensitivity ?: 1.0f).coerceIn(0.5f, 2.0f)
+                runtimeSensitivityOverride.set(newVal)
+                val formatted = "%.1f".format(newVal)
+                onSettingUpdated?.invoke(KEY_OBSTACLE_SENSITIVITY, formatted)
+                val msg = if (cantonese) {
+                    "障礙靈敏度已調校至 $formatted 倍。"
+                } else {
+                    "Obstacle sensitivity set to ${formatted}x."
+                }
+                announce(ctx, msg)
+                Result.success(Unit)
+            }
+            AssistMode.ASK_QA, AssistMode.UNKNOWN -> runAskQa(ctx, question)
+        }
+    }
+
+    private suspend fun runAskQa(ctx: UniversalAppContext, question: String): Result<Unit> {
+        lastAction = LastAction.AskQa(question)
+        val language = modelLanguage(ctx.settings)
+        val cantonese = LanguageHelper.isCantoneseModelLanguage(language)
+
+        if (!ctx.client.capabilities.canCapturePhoto) {
+            return Result.failure(IllegalStateException("ask_voice: selected device cannot capture photos"))
+        }
+
+        ctx.log("ask_voice: capturing photo for Q&A")
+        val image = captureOrTestPhoto(ctx).getOrElse { error ->
+            return handleCaptureError(ctx, "ask_voice", error)
+        }
+        ctx.onCapturedImage?.invoke(image)
+
+        val config = buildAiConfig(ctx.settings)
+        if (config.apiKey.isBlank()) {
+            val demoMsg = if (cantonese) {
+                "我聽到：$question。示範模式：請喺 AI 設定輸入金鑰以啟用 AI 回答。"
+            } else {
+                "I heard: $question. Demo mode: add an API key in AI Settings for AI answers."
+            }
+            announce(ctx, demoMsg)
+            return Result.success(Unit)
+        }
+
+        val systemPrompt = if (cantonese) {
+            "你係一對智能眼鏡入面嘅視障輔助助手。請根據相機影到嘅畫面，用自然香港廣東話（繁體中文）簡潔清晰咁回答用戶嘅問題，唔好用 markdown 符號，限一至兩句。"
+        } else {
+            "You are an assistive guide inside smart glasses for a blind user. Answer the user's question about the camera image concisely in 1 to 2 sentences. Do not use markdown symbols."
+        }
+        val userPrompt = if (cantonese) {
+            "用戶問：「$question」請根據呢張相回答。"
+        } else {
+            "The user asks: \"$question\". Answer concisely based on this image."
+        }
+
+        ctx.log("ask_voice: calling AI...")
+        val result = VisionAiClient.analyzeImage(
+            config = config,
+            jpegBytes = image.jpegBytes,
+            systemPrompt = systemPrompt,
+            userPrompt = userPrompt,
+            maxTokens = 1024,
+            detail = "high",
+        )
+        return result.fold(
+            onSuccess = { res ->
+                ctx.log(
+                    "ask_voice: AI ${res.latencyMs} ms (${res.resolvedModel}, ${res.compressedBytes / 1024} KB)"
+                )
+                announce(ctx, res.text)
+                Result.success(Unit)
+            },
+            onFailure = { error ->
+                ctx.log("ask_voice: AI failed: ${error.message ?: error::class.simpleName}")
+                val errText = if (cantonese) {
+                    "唔好意思，AI 連線失敗，請檢查網絡或者 API 設定。"
+                } else {
+                    "Sorry, AI request failed. Please check your internet or API settings."
+                }
+                announce(ctx, errText)
+                Result.failure(error)
+            },
+        )
     }
 
     private fun startObstacleModeCommand(): UniversalCommand = object : UniversalCommand {
@@ -941,8 +1129,10 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 "high_accuracy", "high", "oiv7", "ov" -> "high_accuracy"
                 else -> "balanced"
             }
-            val obstacleSensitivity = (ctx.settings[KEY_OBSTACLE_SENSITIVITY]?.toFloatOrNull() ?: 1.0f)
-                .coerceIn(0.5f, 2.0f)
+            val obstacleSensitivity = (
+                runtimeSensitivityOverride.get()
+                    ?: (ctx.settings[KEY_OBSTACLE_SENSITIVITY]?.toFloatOrNull() ?: 1.0f)
+                ).coerceIn(0.5f, 2.0f)
             val depthIntervalMs = if (perfMode == "fast_depth") 900L else 800L
             val enableDepth = selectedDetectionModel != DetectionModel.VISION_AI
             val isOfflineOnly = config.apiKey.isBlank() ||
@@ -1781,5 +1971,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         const val KEY_DETECTION_MODEL = "blind_helper_detection_model"
         const val KEY_PERF_MODE = "blind_helper_perf_mode"
         const val KEY_OBSTACLE_SENSITIVITY = "blind_helper_obstacle_sensitivity"
+        const val KEY_ENLARGE_FILTER = "blind_helper_enlarge_filter"
+        const val KEY_WAKE_WORD_ENABLED = "blind_helper_wake_word"
     }
 }

@@ -8,6 +8,8 @@ import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import com.xgglass.core.CaptureQuality
 import com.xgglass.core.CropUpscaleOptions
+import com.xgglass.core.ImageFilterMath
+import com.xgglass.core.LowVisionFilter
 import com.xgglass.core.classifyCaptureQuality
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.Dispatchers
@@ -45,32 +47,71 @@ object AndroidImageProcessor {
             try {
                 val outW = options.targetWidth.coerceAtLeast(1)
                 val outH = (cropH * (outW.toFloat() / cropW)).toInt().coerceAtLeast(1)
-                var scaled = Bitmap.createScaledBitmap(cropped, outW, outH, true)
-                try {
-                    if (options.enhanceContrast) {
-                        val enhanced = Bitmap.createBitmap(
-                            scaled.width,
-                            scaled.height,
-                            scaled.config ?: Bitmap.Config.ARGB_8888,
-                        )
-                        val canvas = Canvas(enhanced)
-                        val matrix = ColorMatrix().apply {
-                            setSaturation(1.05f)
-                            val contrast = 1.25f
-                            val offset = (1f - contrast) * 128f
-                            postConcat(ColorMatrix(floatArrayOf(
-                                contrast, 0f, 0f, 0f, offset,
-                                0f, contrast, 0f, 0f, offset,
-                                0f, 0f, contrast, 0f, offset,
-                                0f, 0f, 0f, 1f, 0f,
-                            )))
-                        }
-                        canvas.drawBitmap(scaled, 0f, 0f, Paint().apply {
-                            colorFilter = ColorMatrixColorFilter(matrix)
-                        })
-                        scaled.recycle()
-                        scaled = enhanced
+                var scaled = if ((options.superResSharpen || options.filter == LowVisionFilter.SHARPEN) && outW > cropW * 1.8f) {
+                    val midW = ((cropW + outW) / 2).coerceAtLeast(1)
+                    val midH = ((cropH + outH) / 2).coerceAtLeast(1)
+                    val mid = Bitmap.createScaledBitmap(cropped, midW, midH, true)
+                    try {
+                        Bitmap.createScaledBitmap(mid, outW, outH, true)
+                    } finally {
+                        if (mid !== cropped && mid !== original) mid.recycle()
                     }
+                } else {
+                    Bitmap.createScaledBitmap(cropped, outW, outH, true)
+                }
+                try {
+                    fun swap(next: Bitmap) {
+                        if (next !== scaled) {
+                            if (scaled !== cropped && scaled !== original) scaled.recycle()
+                            scaled = next
+                        }
+                    }
+
+                    when (options.filter) {
+                        LowVisionFilter.NORMAL -> {
+                            if (options.enhanceContrast) {
+                                swap(applyColorMatrix(scaled, contrastMatrix(contrast = 1.25f, saturation = 1.05f)))
+                            }
+                            if (options.superResSharpen) {
+                                swap(applyPixelFilter(scaled) { pixels, w, h ->
+                                    ImageFilterMath.applyUnsharpMask(pixels, w, h, amount = 0.55f)
+                                })
+                            }
+                        }
+
+                        LowVisionFilter.SHARPEN -> {
+                            swap(applyColorMatrix(scaled, contrastMatrix(contrast = 1.15f, saturation = 1.0f)))
+                            swap(applyPixelFilter(scaled) { pixels, w, h ->
+                                ImageFilterMath.applyUnsharpMask(pixels, w, h, amount = 0.85f)
+                            })
+                        }
+
+                        LowVisionFilter.HIGH_CONTRAST -> {
+                            swap(applyColorMatrix(scaled, contrastMatrix(contrast = 1.75f, saturation = 1.0f)))
+                            swap(applyPixelFilter(scaled) { pixels, w, h ->
+                                ImageFilterMath.applyUnsharpMask(pixels, w, h, amount = 0.65f)
+                            })
+                        }
+
+                        LowVisionFilter.INVERT -> {
+                            val invert = ColorMatrix(floatArrayOf(
+                                -1f, 0f, 0f, 0f, 255f,
+                                0f, -1f, 0f, 0f, 255f,
+                                0f, 0f, -1f, 0f, 255f,
+                                0f, 0f, 0f, 1f, 0f,
+                            )).apply {
+                                postConcat(contrastMatrix(contrast = 1.2f, saturation = 1.0f))
+                            }
+                            swap(applyColorMatrix(scaled, invert))
+                        }
+
+                        LowVisionFilter.YELLOW_ON_BLACK -> {
+                            swap(applyPixelFilter(scaled) { pixels, _, _ ->
+                                ImageFilterMath.applyYellowOnBlack(pixels)
+                            })
+                        }
+                    }
+
                     ByteArrayOutputStream().use {
                         scaled.compress(
                             Bitmap.CompressFormat.JPEG,
@@ -80,7 +121,7 @@ object AndroidImageProcessor {
                         it.toByteArray()
                     }
                 } finally {
-                    scaled.recycle()
+                    if (scaled !== cropped && scaled !== original) scaled.recycle()
                 }
             } finally {
                 if (cropped !== original) cropped.recycle()
@@ -142,5 +183,43 @@ object AndroidImageProcessor {
         } finally {
             bitmap.recycle()
         }
+    }
+
+    private fun contrastMatrix(contrast: Float, saturation: Float): ColorMatrix = ColorMatrix().apply {
+        setSaturation(saturation)
+        val offset = (1f - contrast) * 128f
+        postConcat(ColorMatrix(floatArrayOf(
+            contrast, 0f, 0f, 0f, offset,
+            0f, contrast, 0f, 0f, offset,
+            0f, 0f, contrast, 0f, offset,
+            0f, 0f, 0f, 1f, 0f,
+        )))
+    }
+
+    private fun applyColorMatrix(src: Bitmap, matrix: ColorMatrix): Bitmap {
+        val out = Bitmap.createBitmap(
+            src.width,
+            src.height,
+            Bitmap.Config.ARGB_8888,
+        )
+        val canvas = Canvas(out)
+        canvas.drawBitmap(src, 0f, 0f, Paint().apply {
+            colorFilter = ColorMatrixColorFilter(matrix)
+        })
+        return out
+    }
+
+    private fun applyPixelFilter(
+        src: Bitmap,
+        transform: (IntArray, Int, Int) -> IntArray,
+    ): Bitmap {
+        val w = src.width
+        val h = src.height
+        val pixels = IntArray(w * h)
+        src.getPixels(pixels, 0, w, 0, 0, w, h)
+        val transformed = transform(pixels, w, h)
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        out.setPixels(transformed, 0, w, 0, 0, w, h)
+        return out
     }
 }

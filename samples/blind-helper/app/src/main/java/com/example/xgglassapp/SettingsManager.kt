@@ -118,6 +118,24 @@ class SettingsManager(private val context: Context) {
         sharedPreferences.edit().putString(OBSTACLE_SENSITIVITY, "%.1f".format(clamped)).apply()
     }
 
+    fun getEnlargeFilter(): String {
+        return sharedPreferences.getString(ENLARGE_FILTER, DEFAULT_ENLARGE_FILTER)
+            ?: DEFAULT_ENLARGE_FILTER
+    }
+
+    fun setEnlargeFilter(filter: String) {
+        sharedPreferences.edit().putString(ENLARGE_FILTER, filter).apply()
+    }
+
+    fun getWakeWordEnabled(): Boolean {
+        return sharedPreferences.getString(WAKE_WORD_ENABLED, DEFAULT_WAKE_WORD_ENABLED)
+            ?.equals("true", ignoreCase = true) == true
+    }
+
+    fun setWakeWordEnabled(enabled: Boolean) {
+        sharedPreferences.edit().putString(WAKE_WORD_ENABLED, if (enabled) "true" else "false").apply()
+    }
+
     // ---------------------------------------------------------------------
     // Device / misc settings (app-local)
     // ---------------------------------------------------------------------
@@ -159,6 +177,8 @@ class SettingsManager(private val context: Context) {
         const val DETECTION_MODEL = "blind_helper_detection_model"
         const val PERF_MODE = "blind_helper_perf_mode"
         const val OBSTACLE_SENSITIVITY = "blind_helper_obstacle_sensitivity"
+        const val ENLARGE_FILTER = "blind_helper_enlarge_filter"
+        const val WAKE_WORD_ENABLED = "blind_helper_wake_word"
 
         /** Default values - these match [com.example.xgglassapp.logic.BlindHelperEntry.userSettings]. */
         const val DEFAULT_AI_BASE_URL = "https://hkust.azure-api.net/hkust-genai/v1/"
@@ -169,6 +189,8 @@ class SettingsManager(private val context: Context) {
         const val DEFAULT_DETECTION_MODEL = "hybrid"
         const val DEFAULT_PERF_MODE = "balanced"
         const val DEFAULT_OBSTACLE_SENSITIVITY = "1.0"
+        const val DEFAULT_ENLARGE_FILTER = "sharpen"
+        const val DEFAULT_WAKE_WORD_ENABLED = "false"
     }
 
     // ---------------------------------------------------------------------
@@ -190,6 +212,8 @@ class SettingsManager(private val context: Context) {
         settings[DETECTION_MODEL] = getDetectionModel()
         settings[PERF_MODE] = getPerfMode()
         settings[OBSTACLE_SENSITIVITY] = "%.1f".format(getObstacleSensitivity())
+        settings[ENLARGE_FILTER] = getEnlargeFilter()
+        settings[WAKE_WORD_ENABLED] = getWakeWordEnabled().toString()
 
         settings["selected_device"] = getSelectedDevice()
         settings["ray_neo_ip"] = getRayNeoIp()
@@ -212,6 +236,8 @@ class SettingsManager(private val context: Context) {
                 DETECTION_MODEL -> editor.putString(DETECTION_MODEL, value)
                 PERF_MODE -> editor.putString(PERF_MODE, value)
                 OBSTACLE_SENSITIVITY -> editor.putString(OBSTACLE_SENSITIVITY, value)
+                ENLARGE_FILTER -> editor.putString(ENLARGE_FILTER, value)
+                WAKE_WORD_ENABLED -> editor.putString(WAKE_WORD_ENABLED, value)
                 "selected_device" -> editor.putString("selected_device", value)
                 "ray_neo_ip" -> editor.putString("ray_neo_ip", value)
                 "rokid_secret" -> editor.putString("rokid_secret", value)

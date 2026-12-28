@@ -41,6 +41,7 @@ import com.xgglass.core.android.AndroidHaptics
 import com.xgglass.core.android.AndroidMultilingualTts
 import com.xgglass.core.android.AndroidObjectDetector
 import com.xgglass.core.android.AndroidSpeechRecognizer
+import com.xgglass.core.android.AndroidWakeWordListener
 import com.xgglass.device.sim.SimulatorGlassesClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -125,6 +126,7 @@ class MainActivity : AppCompatActivity() {
         AndroidSpeechRecognizer.init(applicationContext)
         AndroidObjectDetector.init(applicationContext)
         AndroidHaptics.init(applicationContext)
+        AndroidWakeWordListener.init(applicationContext)
         TestPhotoStore.init(applicationContext)
 
         tvStatus = findViewById(R.id.tvStatus)
@@ -172,6 +174,12 @@ class MainActivity : AppCompatActivity() {
         // Initialize settings manager - this is the single source of truth for all settings
         settingsManager = SettingsManager(this)
 
+        entry.onSettingUpdated = { key, value ->
+            settingsManager?.saveAllSettings(mapOf(key to value))
+            runOnUiThread { renderStatusBadges() }
+        }
+        entry.contextProvider = { client?.let { buildAppContext(it) } }
+
         renderStatusBadges()
 
         btnConnect.setOnClickListener { requestPermissionsThenConnect() }
@@ -185,6 +193,16 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        entry.clearRuntimeSensitivityOverride()
+        val activeClient = client
+        if (activeClient != null) {
+            val enabled = settingsManager?.getWakeWordEnabled() == true
+            if (enabled && !entry.isWakeWordRunning()) {
+                entry.startWakeWord(buildAppContext(activeClient))
+            } else if (!enabled && entry.isWakeWordRunning()) {
+                entry.stopWakeWord()
+            }
+        }
         // Rebuild the command list when returning from SettingsActivity (settings may have changed)
         if (::llCommands.isInitialized) renderCommands(connected = client != null)
         // Re-render the status badges so they always match the persisted settings.
@@ -192,6 +210,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        entry.stopWakeWord()
         val activeClient = client
         client = null
         scope.cancel()
@@ -256,6 +275,9 @@ class MainActivity : AppCompatActivity() {
                     TestPhotoStore.loadBytesOrNull()?.let { bytes ->
                         BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let(::showPreview)
                     }
+                    if (settingsManager?.getWakeWordEnabled() == true) {
+                        entry.startWakeWord(buildAppContext(simulator))
+                    }
                 } else {
                     appendLog("Simulator connection failed: ${result.exceptionOrNull()?.message ?: "unknown error"}")
                     simulator.disconnect()
@@ -281,6 +303,7 @@ class MainActivity : AppCompatActivity() {
         btnDisconnect.isEnabled = false
         scope.launch {
             try {
+                entry.stopWakeWord()
                 entry.stopObstacleMode(buildAppContext(activeClient))
                 eventsJob?.cancel()
                 stateJob?.cancel()

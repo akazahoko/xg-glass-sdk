@@ -28,86 +28,91 @@ object AndroidSpeechRecognizer {
 
     suspend fun listenOnce(options: SttOptions): Result<SttResult> =
         listenMutex.withLock {
-            val ctx = appContext
-                ?: return@withLock Result.failure(
-                    IllegalStateException("AndroidSpeechRecognizer.init(context) was not called.")
-                )
-            val available = withContext(Dispatchers.Main) {
-                SpeechRecognizer.isRecognitionAvailable(ctx)
-            }
-            if (!available) {
-                return@withLock Result.failure(
-                    IllegalStateException("Speech recognition is not available on this device.")
-                )
-            }
-
-            val startedAt = System.currentTimeMillis()
-            val done = CompletableDeferred<Result<String>>()
-            var recognizer: SpeechRecognizer? = null
             try {
-                withContext(Dispatchers.Main) {
-                    val sr = SpeechRecognizer.createSpeechRecognizer(ctx)
-                    recognizer = sr
-                    sr.setRecognitionListener(object : RecognitionListener {
-                        override fun onReadyForSpeech(params: Bundle?) {}
-                        override fun onBeginningOfSpeech() {}
-                        override fun onRmsChanged(rmsdB: Float) {}
-                        override fun onBufferReceived(buffer: ByteArray?) {}
-                        override fun onEndOfSpeech() {}
-                        override fun onPartialResults(partialResults: Bundle?) {}
-                        override fun onEvent(eventType: Int, params: Bundle?) {}
-                        override fun onError(error: Int) {
-                            if (!done.isCompleted) {
-                                done.complete(Result.failure(IllegalStateException(errorMessage(error))))
+                AndroidWakeWordListener.pauseForStt()
+                val ctx = appContext
+                    ?: return@withLock Result.failure(
+                        IllegalStateException("AndroidSpeechRecognizer.init(context) was not called.")
+                    )
+                val available = withContext(Dispatchers.Main) {
+                    SpeechRecognizer.isRecognitionAvailable(ctx)
+                }
+                if (!available) {
+                    return@withLock Result.failure(
+                        IllegalStateException("Speech recognition is not available on this device.")
+                    )
+                }
+
+                val startedAt = System.currentTimeMillis()
+                val done = CompletableDeferred<Result<String>>()
+                var recognizer: SpeechRecognizer? = null
+                try {
+                    withContext(Dispatchers.Main) {
+                        val sr = SpeechRecognizer.createSpeechRecognizer(ctx)
+                        recognizer = sr
+                        sr.setRecognitionListener(object : RecognitionListener {
+                            override fun onReadyForSpeech(params: Bundle?) {}
+                            override fun onBeginningOfSpeech() {}
+                            override fun onRmsChanged(rmsdB: Float) {}
+                            override fun onBufferReceived(buffer: ByteArray?) {}
+                            override fun onEndOfSpeech() {}
+                            override fun onPartialResults(partialResults: Bundle?) {}
+                            override fun onEvent(eventType: Int, params: Bundle?) {}
+                            override fun onError(error: Int) {
+                                if (!done.isCompleted) {
+                                    done.complete(Result.failure(IllegalStateException(errorMessage(error))))
+                                }
                             }
+                            override fun onResults(results: Bundle?) {
+                                if (done.isCompleted) return
+                                val text = results
+                                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                                    .orEmpty()
+                                    .firstOrNull { it.isNotBlank() }
+                                    ?.trim()
+                                    .orEmpty()
+                                done.complete(
+                                    if (text.isNotEmpty()) Result.success(text)
+                                    else Result.failure(IllegalStateException("No speech recognized"))
+                                )
+                            }
+                        })
+                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, options.languageTag)
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, options.languageTag)
+                            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
                         }
-                        override fun onResults(results: Bundle?) {
-                            if (done.isCompleted) return
-                            val text = results
-                                ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                                .orEmpty()
-                                .firstOrNull { it.isNotBlank() }
-                                ?.trim()
-                                .orEmpty()
-                            done.complete(
-                                if (text.isNotEmpty()) Result.success(text)
-                                else Result.failure(IllegalStateException("No speech recognized"))
-                            )
-                        }
-                    })
-                    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                        putExtra(RecognizerIntent.EXTRA_LANGUAGE, options.languageTag)
-                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, options.languageTag)
-                        putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                        sr.startListening(intent)
                     }
-                    sr.startListening(intent)
-                }
-                val textResult = withTimeoutOrNull(options.timeoutMs) { done.await() }
-                    ?: Result.failure(IllegalStateException("Speech recognition timed out"))
-                textResult.fold(
-                    onSuccess = { text ->
-                        Result.success(
-                            SttResult(
-                                text = text,
-                                languageTag = options.languageTag,
-                                latencyMs = System.currentTimeMillis() - startedAt,
+                    val textResult = withTimeoutOrNull(options.timeoutMs) { done.await() }
+                        ?: Result.failure(IllegalStateException("Speech recognition timed out"))
+                    textResult.fold(
+                        onSuccess = { text ->
+                            Result.success(
+                                SttResult(
+                                    text = text,
+                                    languageTag = options.languageTag,
+                                    latencyMs = System.currentTimeMillis() - startedAt,
+                                )
                             )
-                        )
-                    },
-                    onFailure = { Result.failure(it) },
-                )
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (e: Exception) {
-                Result.failure(e)
+                        },
+                        onFailure = { Result.failure(it) },
+                    )
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    Result.failure(e)
+                } finally {
+                    recognizer?.let { sr ->
+                        withContext(NonCancellable + Dispatchers.Main) {
+                            runCatching { sr.cancel() }
+                            runCatching { sr.destroy() }
+                        }
+                    }
+                }
             } finally {
-                recognizer?.let { sr ->
-                    withContext(NonCancellable + Dispatchers.Main) {
-                        runCatching { sr.cancel() }
-                        runCatching { sr.destroy() }
-                    }
-                }
+                AndroidWakeWordListener.resumeAfterStt()
             }
         }
 
