@@ -1,7 +1,7 @@
 # Blind Helper (`xg-glass-sdk`) — Project Summary Snapshot
 
 > **Snapshot date:** 2026-12-28  
-> **Git `HEAD`:** `a01a31a` on `main` *(includes OV70 tensor-layout fix + refreshed 3-video benchmark)*  
+> **Git `HEAD`:** `202d051` on `main` *(includes OV70 tensor-layout fix, refreshed 3-video benchmark, report/poster/pitch & 2026-12-28 guide docs, 3 warning fixes, and 9 new unit tests)*  
 > **Purpose:** Complete, self-contained reference to reload project context cleanly after `/compact` or share progress with teammates. *(Contains zero API keys or secrets.)*
 
 ---
@@ -158,6 +158,7 @@
 
 | Commit | Summary |
 |---|---|
+| `202d051` | Fix YOLO/OV70 output tensor classification (`classifyOutputShape`/`selectDetectionTensor`) and refresh 3-video OV70 benchmarks (`0` → `14` urgent + `18` side beacons, `2.13 FPS`) |
 | `a01a31a` | Sync docs & API ref (`PROGRESS.md`, `TEAM_GUIDE.md`, `ocr.md`, new `docs/vision-assist-sdk-api.md`), fix CLI `buildConfigField` duplication bug + 4 regression tests, add 3-video Part A2 obstacle benchmarks, and fix `BlindHelperEntry.kt` ART 65K `invokeSuspend` / TFLite `SIGSEGV` stop bugs |
 | `2e96dd7` | Add Group C HK & daily modes: Find-Object Radar, crosswalk, currency/Octopus, expiry (**14 commands**) |
 | `b1703a2` | Implement Group B high-value safety & power upgrades (`ApproachTracker` TTC alerts, drop-off/step-down detection, stillness power-saver, auto-offline fallback, `SAFETY & POWER` toggles) |
@@ -227,7 +228,7 @@
 2. **Custom HKUST Campus Dataset:** Record 20–30 s `.mp4` clips & photos (stairs, escalators, curbs, blocked walkways, closed doors, glass doors, signs, menus) and run `run_model_benchmark.py` across campus obstacle/sign photos.
 3. **Sync Docs:** ✅ Completed (#52/#54) — updated `samples/blind-helper/PROGRESS.md`, `samples/blind-helper/TEAM_GUIDE.md`, and `devices/device-simulator/docs/ocr.md`, and created [`docs/vision-assist-sdk-api.md`](../../docs/vision-assist-sdk-api.md) (Objective 4, Task 4.1).
 4. **CLI Tooling Fix:** ✅ Completed (#51) — fixed `xg-glass run --sim --local_video` `buildConfigField` duplication in `tools/xg_glass_cli/scaffold.py` (`_set_build_config_field` using `re.subn` match count + duplicate collapsing) with 4 regression tests in `tools/tests/test_scaffold.py`.
-5. **Report & Poster Draft:** Pull tables/charts from `benchmark_summary.md`, `obstacle_benchmark_summary.md`, and `PROGRESS.md` for the **13 Jan** submission & **27 Jan** pitch.
+5. **Report & Poster Draft:** ✅ Completed — drafted [`docs/PROGRESS_REPORT_DRAFT.md`](docs/PROGRESS_REPORT_DRAFT.md) (13 Jan report), [`docs/MIDTERM_POSTER_AND_PITCH.md`](docs/MIDTERM_POSTER_AND_PITCH.md) (A1/A0 poster, 5-min pitch, 8 Q&As), and [`docs/CHANGELOG_2026-12-28_GUIDE.md`](docs/CHANGELOG_2026-12-28_GUIDE.md) (full instruction guide for today's 10 commits); ready for final review & real-phone screenshots.
 
 ### Phase B (Core items implemented — pending real-phone testing)
 - **`AndroidObjectLocator` + `ObjectLocatorParser`:** ✅ Completed (local-first 70-class EN/Cantonese alias match + Vision AI JSON bbox fallback, wired into voice-targeted `enlarge_view`).
@@ -236,11 +237,11 @@
 - **Retake / retry prompt flow (`CaptureQuality` + `RetryPolicy`):** ✅ Completed (`AndroidImageProcessor.assessCaptureQuality` checks dark/overexposed/blurry live frames; `runWithRetryPrompt` prompts & retries once automatically).
 - **Safety disclaimer:** ✅ Completed (high-contrast amber notice on both `MainActivity` and `SettingsActivity`).
 
-### Verification Snapshot (OV70 Fix + Refreshed Benchmark, 2026-12-28)
+### Verification Snapshot (Docs, Zero-Warning Polish & Extra Tests, 2026-12-28)
 - **CLI tests (`tools/`):** `python -m pytest -v` → **132 passed, 2 skipped** *(unchanged at `a01a31a`; note: bare `pytest` lacks `tools/` on `sys.path` in this env)*.
-- **Root SDK unit tests (JDK 21):** `.\gradlew.bat :core:testAndroidHostTest :core-android:testDebugUnitTest` → `BUILD SUCCESSFUL` (**71** core + **14** core-android = **85 tests passed**, 0 failures/errors/skipped).
-- **Blind Helper app (`samples\blind-helper`, JDK 21):** `:xgglass_app_logic:compileDebugKotlin :app:assembleDebug` → `BUILD SUCCESSFUL in 30s`.
-- **Clean state & secrets:** `git diff -- samples/blind-helper/app/build.gradle.kts` is empty; `0` `.mp4` files inside repo; secret scan clean.
+- **Unit tests (JDK 21):** **94/94 passed** (`71` `:core` + `19` `:core-android` incl. `AndroidMotionMonitorTest` 5/5 + `4` `:xgglass_app_logic` `LanguageHelperTest` 4/4, 0 failures/errors/skipped).
+- **Blind Helper app (`samples\blind-helper`, JDK 21):** `:xgglass_app_logic:testDebugUnitTest :xgglass_app_logic:compileDebugKotlin :app:compileDebugKotlin :app:assembleDebug` → `BUILD SUCCESSFUL`; **0 Kotlin warnings** in `MainActivity.kt`, `SettingsActivity.kt`, `BlindHelperEntry.kt`, and `AndroidMotionMonitor.kt` (`--rerun-tasks` verified).
+- **Docs & hygiene:** All 3 new docs (`PROGRESS_REPORT_DRAFT.md`, `MIDTERM_POSTER_AND_PITCH.md`, `CHANGELOG_2026-12-28_GUIDE.md`) verified for exact benchmark alignment, valid Mermaid syntax, and zero API keys/secrets or phone brand/model names. `git diff -- samples/blind-helper/app/build.gradle.kts` is empty; `0` `.mp4` files inside repo.
 - **Emulator (`emulator-5554`):** Refreshed `high_accuracy` (`OV70`) benchmark passed 3/3 (`summary=True`, `engine=OV70`, `errs=0`, 14 urgent / 18 side beacons); clean debug APK (`XG_SIM_VIDEO_PATH=""`) rebuilt and reinstalled; `blind_helper_settings.xml` restored to original keys.
 
 ### Proposal Audit (MZ02 Fig. 1 & Table 1 — Functional Gaps Implemented in `6b8a8cc`)

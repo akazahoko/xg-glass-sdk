@@ -1603,13 +1603,11 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                     if (elapsedMs >= maxScanMs) break
 
                     val remainingMs = (maxScanMs - elapsedMs).coerceAtLeast(100L)
-                    val frameSample = withTimeoutOrNull(minOf(1_000L, remainingMs)) {
-                        frameChannel.receiveCatching().getOrNull()
-                    }
-                    if (frameSample == null) {
-                        if (frameChannel.isClosedForReceive) break
-                        continue
-                    }
+                    val receiveResult = withTimeoutOrNull(minOf(1_000L, remainingMs)) {
+                        frameChannel.receiveCatching()
+                    } ?: continue
+                    if (receiveResult.isClosed) break
+                    val frameSample = receiveResult.getOrNull() ?: continue
                     if (System.currentTimeMillis() - frameSample.first > 1_200L) {
                         continue
                     }

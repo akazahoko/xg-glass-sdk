@@ -21,18 +21,24 @@ object AndroidMotionMonitor {
     @Volatile
     private var registered = false
 
+    internal var clockMs: () -> Long = { SystemClock.elapsedRealtime() }
+
     private val listener = object : SensorEventListener {
         override fun onSensorChanged(event: SensorEvent?) {
             if (event == null || event.sensor.type != Sensor.TYPE_ACCELEROMETER || event.values.size < 3) {
                 return
             }
-            val nowMs = SystemClock.elapsedRealtime()
-            synchronized(lock) {
-                detector.onAcceleration(event.values[0], event.values[1], event.values[2], nowMs)
-            }
+            onAcceleration(event.values[0], event.values[1], event.values[2])
         }
 
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+    }
+
+    internal fun onAcceleration(ax: Float, ay: Float, az: Float) {
+        val nowMs = clockMs()
+        synchronized(lock) {
+            detector.onAcceleration(ax, ay, az, nowMs)
+        }
     }
 
     fun init(context: Context) {
@@ -63,7 +69,7 @@ object AndroidMotionMonitor {
     }
 
     fun isStationary(): Boolean {
-        val nowMs = SystemClock.elapsedRealtime()
+        val nowMs = clockMs()
         synchronized(lock) {
             if (!registered) return false
             return detector.isStationary(nowMs)

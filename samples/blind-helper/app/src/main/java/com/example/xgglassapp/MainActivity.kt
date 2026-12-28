@@ -371,7 +371,7 @@ class MainActivity : AppCompatActivity() {
                     launch {
                         entry.announceConnected(buildAppContext(simulator))
                     }
-                    tvStatus.announceForAccessibility("Blind Helper connected and ready")
+                    tvStatus.contentDescription = "Blind Helper connected and ready"
                 } else {
                     appendLog("Simulator connection failed: ${result.exceptionOrNull()?.message ?: "unknown error"}")
                     simulator.disconnect()

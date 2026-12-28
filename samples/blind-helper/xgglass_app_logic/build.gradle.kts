@@ -26,4 +26,6 @@ dependencies {
     implementation("com.aallam.openai:openai-client")
     // Http engine for Ktor (required at runtime on JVM/Android)
     implementation("io.ktor:ktor-client-okhttp")
+
+    testImplementation("junit:junit:4.13.2")
 }
