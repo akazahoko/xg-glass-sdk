@@ -52,6 +52,8 @@ data class DepthEstimate(
     val blockingClockHour: Int? = null,
     val blockingDirection: DirectionSector? = null,
     val sectorDistancesM: List<Float>? = null,
+    val hasDropOffAhead: Boolean = false,
+    val dropOffConfidence: Float = 0f,
 )
 
 /** Haptic feedback patterns for Android vibration */

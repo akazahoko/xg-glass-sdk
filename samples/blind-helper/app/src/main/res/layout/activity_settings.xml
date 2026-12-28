@@ -385,6 +385,39 @@
             android:text="Hardware button shortcuts (Volume Up: Voice, Volume Down: Describe, Long-press: Obstacle)"
             android:textSize="14sp" />
 
+        <!-- Safety & power -->
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:accessibilityHeading="true"
+            android:paddingBottom="4dp"
+            android:text="SAFETY &amp; POWER"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+
+        <Switch
+            android:id="@+id/swOfflineFallback"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:contentDescription="Toggle automatic offline fallback"
+            android:paddingTop="4dp"
+            android:paddingBottom="4dp"
+            android:text="Auto-offline fallback (use on-device detection and OCR if network drops)"
+            android:textSize="14sp" />
+
+        <Switch
+            android:id="@+id/swPowerSaver"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:contentDescription="Toggle stillness power saver"
+            android:paddingTop="4dp"
+            android:paddingBottom="4dp"
+            android:text="Stillness power-saver (reduce check rate while standing still)"
+            android:textSize="14sp" />
+
         <!-- Backend indicator: shows which object-detection backend is actually in use -->
         <TextView
             android:layout_width="match_parent"

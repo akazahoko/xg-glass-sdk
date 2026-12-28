@@ -804,4 +804,113 @@ class VisionAssistCoreTest {
         assertEquals(ResponseVerbosity.NORMAL, parseResponseVerbosity(null))
         assertEquals(ResponseVerbosity.NORMAL, parseResponseVerbosity("unknown"))
     }
+
+    @Test
+    fun `approach tracker detects fast closing object at 200ms and 30fps intervals`() {
+        val tracker = ApproachTracker()
+        fun personAt(distM: Float, id: Int = 1) = DetectedItem(
+            label = "person",
+            confidence = 0.9f,
+            box = BoundingBoxNorm(0.40f, 0.25f, 0.60f, 0.85f),
+            trackingId = id,
+            estimatedDistanceM = distM,
+        )
+
+        // 200ms+ interval: 3.0m -> 2.0m in 400ms => 2.5 m/s, TTC = 0.8s (imminent)
+        assertNull(tracker.update(listOf(personAt(3.0f)), nowMs = 1_000L))
+        val risk200 = assertNotNull(tracker.update(listOf(personAt(2.0f)), nowMs = 1_400L))
+        assertEquals("person", risk200.label)
+        assertEquals(DirectionSector.FRONT, risk200.direction)
+        assertEquals(2.5f, risk200.closingSpeedMps, 0.01f)
+        assertEquals(0.8f, risk200.ttcSeconds, 0.01f)
+        assertTrue(risk200.isImminent)
+
+        // 30 FPS (~33ms) interval: baseline must hold until >= 200ms elapses
+        tracker.clear()
+        val steps = 7 // 7 * 33ms = 231ms
+        var risk30fps: ApproachRisk? = null
+        for (i in 0..steps) {
+            val t = 2_000L + i * 33L
+            val dist = 2.8f - i * 0.1f // 2.8m -> 2.1m over 231ms (~3.03 m/s, TTC ~0.69s)
+            val res = tracker.update(listOf(personAt(dist, id = 2)), nowMs = t)
+            if (i < 7) {
+                assertNull(res)
+            } else {
+                risk30fps = res
+            }
+        }
+        val imminent = assertNotNull(risk30fps)
+        assertTrue(imminent.isImminent)
+        assertTrue(imminent.closingSpeedMps > 2.0f)
+
+        // Stationary object returns null
+        tracker.clear()
+        assertNull(tracker.update(listOf(personAt(2.5f, id = 3)), nowMs = 5_000L))
+        assertNull(tracker.update(listOf(personAt(2.5f, id = 3)), nowMs = 5_400L))
+
+        // Receding object returns null
+        tracker.clear()
+        assertNull(tracker.update(listOf(personAt(1.8f, id = 4)), nowMs = 6_000L))
+        assertNull(tracker.update(listOf(personAt(2.8f, id = 4)), nowMs = 6_400L))
+    }
+
+    @Test
+    fun `depth analyzer detects sharp drop-off ahead and rejects flat wall and hallway`() {
+        val w = 30
+        val h = 30
+        val dropMap = FloatArray(w * h) { idx ->
+            val y = idx / w
+            if (y >= 23) 900f else 250f
+        }
+        val dropEst = DepthAnalyzer.analyzeInverseDepth(dropMap, w, h, latencyMs = 35L)
+        assertFalse(dropEst.isFlatCloseSurface)
+        assertNull(dropEst.blockingZone)
+        assertTrue(dropEst.hasDropOffAhead)
+        assertTrue(dropEst.dropOffConfidence > 0.5f)
+        val alert = assertNotNull(DepthAnalyzer.toSpatialAlert(dropEst))
+        assertEquals("drop_off", alert.label)
+        assertEquals(HorizontalZone.CENTER, alert.zone)
+        assertEquals(DirectionSector.FRONT, alert.direction)
+        assertEquals(12, alert.clockHour)
+        assertEquals(DistanceLevel.CLOSE, alert.distanceLevel)
+        assertTrue(alert.isUrgent)
+
+        val flatWall = DepthAnalyzer.analyzeInverseDepth(FloatArray(w * h) { 1150f }, w, h, latencyMs = 30L)
+        assertTrue(flatWall.isFlatCloseSurface)
+        assertFalse(flatWall.hasDropOffAhead)
+        assertEquals(0f, flatWall.dropOffConfidence)
+
+        val hallway = DepthAnalyzer.analyzeInverseDepth(
+            FloatArray(w * h) { idx -> 260f + ((idx / w) * 11f) },
+            w,
+            h,
+            latencyMs = 30L,
+        )
+        assertFalse(hallway.hasDropOffAhead)
+        assertEquals(0f, hallway.dropOffConfidence)
+    }
+
+    @Test
+    fun `stillness detector marks steady gravity stationary after delay and resets on spike`() {
+        val detector = StillnessDetector()
+        assertFalse(detector.isStationary(0L))
+
+        // First sample initializes baseline and marks motion timestamp
+        assertFalse(detector.onAcceleration(0f, 0f, 9.81f, nowMs = 1_000L))
+        assertFalse(detector.onAcceleration(0f, 0f, 9.81f, nowMs = 5_999L))
+        assertFalse(detector.isStationary(5_999L))
+
+        // Reaches stillness delay at 1_000 + 5_000 = 6_000ms
+        assertTrue(detector.onAcceleration(0f, 0f, 9.81f, nowMs = 6_000L))
+        assertTrue(detector.isStationary(6_500L))
+
+        // Movement spike resets immediately (mag=10.594, delta~0.706 >= 0.45f)
+        assertFalse(detector.onAcceleration(0f, 4.0f, 9.81f, nowMs = 7_000L))
+        assertFalse(detector.isStationary(7_000L))
+        assertFalse(detector.isStationary(11_999L))
+        assertTrue(detector.isStationary(12_000L))
+
+        detector.reset()
+        assertFalse(detector.isStationary(20_000L))
+    }
 }

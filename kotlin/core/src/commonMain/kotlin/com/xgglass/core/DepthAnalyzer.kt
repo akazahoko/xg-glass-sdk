@@ -165,6 +165,26 @@ object DepthAnalyzer {
             }
         }
 
+        val nearFloorInv = meanInvInRegion(depthMap, width, height, 0.30f, 0.70f, 0.78f, 0.94f)
+        val aheadFloorInv = meanInvInRegion(depthMap, width, height, 0.30f, 0.70f, 0.60f, 0.76f)
+        val midFloorInv = meanInvInRegion(depthMap, width, height, 0.30f, 0.70f, 0.45f, 0.60f)
+
+        val nearFloorNorm = (nearFloorInv - minInv) / range
+        val ratio = if (nearFloorInv > 0f) aheadFloorInv / nearFloorInv else Float.POSITIVE_INFINITY
+        val maxRatio = (0.48f * sensitivity.coerceIn(0.5f, 2.0f)).coerceIn(0.36f, 0.58f)
+        val hasDropOffAhead = !isFlatCloseSurface &&
+            nearFloorInv > 0f &&
+            aheadFloorInv > 0f &&
+            nearFloorNorm >= 0.45f &&
+            ratio <= maxRatio &&
+            (nearFloorInv - aheadFloorInv) / range >= 0.35f &&
+            (nearFloorInv - aheadFloorInv) > (aheadFloorInv - midFloorInv) * 1.6f + 0.05f * range
+        val dropOffConfidence = if (hasDropOffAhead) {
+            ((0.60f - ratio) / 0.40f).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+
         return DepthEstimate(
             grid = grid,
             centerDistanceM = centerDistM,
@@ -176,6 +196,8 @@ object DepthAnalyzer {
             blockingClockHour = blockingClockHour,
             blockingDirection = blockingDirection,
             sectorDistancesM = sectorDists,
+            hasDropOffAhead = hasDropOffAhead,
+            dropOffConfidence = dropOffConfidence,
         )
     }
 
@@ -191,7 +213,21 @@ object DepthAnalyzer {
     }
 
     fun toSpatialAlert(estimate: DepthEstimate): SpatialAlert? {
-        val zone = estimate.blockingZone ?: return null
+        val zone = estimate.blockingZone ?: return if (estimate.hasDropOffAhead) {
+            SpatialAlert(
+                label = "drop_off",
+                zone = HorizontalZone.CENTER,
+                azimuthDeg = 0f,
+                distanceLevel = DistanceLevel.CLOSE,
+                distanceM = 1.0f,
+                pan = 0f,
+                isUrgent = true,
+                clockHour = 12,
+                direction = DirectionSector.FRONT,
+            )
+        } else {
+            null
+        }
         val direction = estimate.blockingDirection ?: when (estimate.blockingClockHour) {
             10 -> DirectionSector.LEFT
             11 -> DirectionSector.FRONT_LEFT
@@ -246,6 +282,34 @@ object DepthAnalyzer {
             clockHour = clockHour,
             direction = direction,
         )
+    }
+
+    private fun meanInvInRegion(
+        depthMap: FloatArray,
+        width: Int,
+        height: Int,
+        xStartFrac: Float,
+        xEndFrac: Float,
+        yStartFrac: Float,
+        yEndFrac: Float,
+    ): Float {
+        val xs = (width * xStartFrac).toInt().coerceIn(0, width - 1)
+        val xe = (width * xEndFrac).toInt().coerceIn(xs + 1, width)
+        val ys = (height * yStartFrac).toInt().coerceIn(0, height - 1)
+        val ye = (height * yEndFrac).toInt().coerceIn(ys + 1, height)
+        var sum = 0.0
+        var count = 0
+        for (y in ys until ye) {
+            val rowOffset = y * width
+            for (x in xs until xe) {
+                val v = depthMap[rowOffset + x]
+                if (v.isFinite()) {
+                    sum += v
+                    count += 1
+                }
+            }
+        }
+        return if (count > 0) (sum / count).toFloat() else 0f
     }
 
     private fun percentile75(values: ArrayList<Float>): Float {

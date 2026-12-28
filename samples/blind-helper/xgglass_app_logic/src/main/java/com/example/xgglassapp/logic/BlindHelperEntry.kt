@@ -6,6 +6,8 @@ import com.xgglass.appcontract.UniversalAppEntrySimple
 import com.xgglass.appcontract.UniversalCommand
 import com.xgglass.appcontract.UserSettingField
 import com.xgglass.appcontract.UserSettingInputType
+import com.xgglass.core.ApproachRisk
+import com.xgglass.core.ApproachTracker
 import com.xgglass.core.AssistMode
 import com.xgglass.core.AudioSource
 import com.xgglass.core.CaptureIssue
@@ -48,6 +50,7 @@ import com.xgglass.core.parseResponseVerbosity
 import com.xgglass.core.runWithRetryPrompt
 import com.xgglass.core.android.AndroidHaptics
 import com.xgglass.core.android.AndroidImageProcessor
+import com.xgglass.core.android.AndroidMotionMonitor
 import com.xgglass.core.android.AndroidMultilingualTts
 import com.xgglass.core.android.AndroidObjectDetector
 import com.xgglass.core.android.AndroidObjectLocator
@@ -55,6 +58,7 @@ import com.xgglass.core.android.AndroidSpatialAudioPlayer
 import com.xgglass.core.android.AndroidSpeechRecognizer
 import com.xgglass.core.android.AndroidWakeWordListener
 import com.xgglass.core.android.VisionAiClient
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
@@ -243,6 +247,20 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 defaultValue = "true",
                 inputType = UserSettingInputType.TEXT,
             ),
+            UserSettingField(
+                key = KEY_OFFLINE_FALLBACK,
+                label = "Auto-Offline Fallback",
+                hint = "true or false (use on-device detection and OCR if network drops)",
+                defaultValue = "true",
+                inputType = UserSettingInputType.TEXT,
+            ),
+            UserSettingField(
+                key = KEY_POWER_SAVER,
+                label = "Stillness Power-Saver",
+                hint = "true or false (reduce check rate while standing still)",
+                defaultValue = "true",
+                inputType = UserSettingInputType.TEXT,
+            ),
         )
     }
 
@@ -292,6 +310,12 @@ class BlindHelperEntry : UniversalAppEntrySimple {
 
     private fun earconsEnabled(settings: Map<String, String>): Boolean =
         !settings[KEY_EARCONS_ENABLED].equals("false", ignoreCase = true)
+
+    private fun offlineFallbackEnabled(settings: Map<String, String>): Boolean =
+        !settings[KEY_OFFLINE_FALLBACK].equals("false", ignoreCase = true)
+
+    private fun powerSaverEnabled(settings: Map<String, String>): Boolean =
+        !settings[KEY_POWER_SAVER].equals("false", ignoreCase = true)
 
     private fun playEarconAsync(ctx: UniversalAppContext, type: EarconType) {
         if (!earconsEnabled(ctx.settings)) return
@@ -645,6 +669,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             val kb = (image.jpegBytes.size + 1023) / 1024
             val language = modelLanguage(ctx.settings)
             val cantonese = LanguageHelper.isCantoneseModelLanguage(language)
+            val useOfflineFallback = offlineFallbackEnabled(ctx.settings)
             val config = buildAiConfig(ctx.settings)
             if (config.apiKey.isBlank()) {
                 val demoMessage = if (cantonese) {
@@ -688,8 +713,21 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                     Result.success(Unit)
                 },
                 onFailure = { error ->
-                    playEarconAsync(ctx, EarconType.ERROR)
                     ctx.log("describe_scene: AI failed: ${error.message ?: error::class.simpleName}")
+                    if (useOfflineFallback) {
+                        val offlineSummary = runOfflineSceneFallback(
+                            ctx = ctx,
+                            jpegBytes = image.jpegBytes,
+                            cantonese = cantonese,
+                            includeOcr = false,
+                        )
+                        if (offlineSummary != null) {
+                            ctx.log("describe_scene: offline fallback succeeded")
+                            announce(ctx, offlineSummary)
+                            return@fold Result.success(Unit)
+                        }
+                    }
+                    playEarconAsync(ctx, EarconType.ERROR)
                     val errText = if (cantonese) {
                         "唔好意思，AI 連線失敗，請檢查網絡或者 API 設定。"
                     } else {
@@ -739,6 +777,81 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         )
     }
 
+    private suspend fun runOfflineSceneFallback(
+        ctx: UniversalAppContext,
+        jpegBytes: ByteArray,
+        cantonese: Boolean,
+        includeOcr: Boolean,
+    ): String? {
+        val languageHint = LanguageHelper.ocrLanguageHint(modelLanguage(ctx.settings))
+        val detResult = ctx.client.detectorExtraction(
+            jpegBytes,
+            DetectionOptions(
+                model = DetectionModel.YOLO_OPEN_VOCAB,
+                languageHint = languageHint,
+            ),
+        )
+        val topItems = detResult.getOrNull()?.items
+            .orEmpty()
+            .sortedByDescending { item ->
+                ((item.box.right - item.box.left).coerceAtLeast(0f)) *
+                    ((item.box.bottom - item.box.top).coerceAtLeast(0f))
+            }
+            .take(3)
+
+        val objectParts = topItems.map { item ->
+            val cx = (item.box.left + item.box.right) * 0.5f
+            val dir = directionPhrase(SpatialMath.toDirection(cx), cantonese)
+            val noun = localizedObstacleNoun(item.label, cantonese)
+            if (cantonese) "${dir}有$noun" else "$noun $dir"
+        }
+
+        val ocrSnippet = if (includeOcr) {
+            ctx.client.ocrExtract(
+                jpegBytes,
+                OcrOptions(
+                    model = OcrModel.MLKIT_CHINESE,
+                    languageHint = languageHint,
+                    maxSummaryChars = 80,
+                ),
+            ).getOrNull()?.text
+                ?.replace(Regex("\\s+"), " ")
+                ?.trim()
+                ?.take(80)
+                ?.takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+
+        if (objectParts.isEmpty() && ocrSnippet == null) return null
+
+        return if (cantonese) {
+            buildString {
+                append("離線模式：")
+                if (objectParts.isNotEmpty()) {
+                    append(objectParts.joinToString("，"))
+                }
+                if (ocrSnippet != null) {
+                    if (objectParts.isNotEmpty()) append("。")
+                    append("文字：")
+                    append(ocrSnippet)
+                }
+            }
+        } else {
+            buildString {
+                append("Offline mode: ")
+                if (objectParts.isNotEmpty()) {
+                    append(objectParts.joinToString(", "))
+                }
+                if (ocrSnippet != null) {
+                    if (objectParts.isNotEmpty()) append(". ")
+                    append("Text: ")
+                    append(ocrSnippet)
+                }
+            }
+        }
+    }
+
     private fun readTextCommand(): UniversalCommand = object : UniversalCommand {
         override val id: String = "read_text"
         override val title: String = "Read Text"
@@ -759,6 +872,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             val kb = (image.jpegBytes.size + 1023) / 1024
             val language = modelLanguage(ctx.settings)
             val cantonese = LanguageHelper.isCantoneseModelLanguage(language)
+            val useOfflineFallback = offlineFallbackEnabled(ctx.settings)
             val config = buildAiConfig(ctx.settings)
             val selectedOcrModel = resolveOcrModel(ctx.settings)
             val ocrOptions = OcrOptions(
@@ -815,8 +929,30 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                     Result.success(Unit)
                 },
                 onFailure = { error ->
-                    playEarconAsync(ctx, EarconType.ERROR)
                     ctx.log("read_text: OCR failed ($selectedOcrModel): ${error.message ?: error::class.simpleName}")
+                    if (useOfflineFallback &&
+                        (selectedOcrModel == OcrModel.VISION_AI || selectedOcrModel == OcrModel.HYBRID)
+                    ) {
+                        ctx.log("read_text: retrying offline with MLKIT_CHINESE")
+                        val fallbackOcr = ctx.client.ocrExtract(
+                            image.jpegBytes,
+                            ocrOptions.copy(model = OcrModel.MLKIT_CHINESE),
+                        ).getOrNull()
+                        if (fallbackOcr != null && fallbackOcr.text.isNotBlank()) {
+                            val fallbackMsg = if (cantonese) {
+                                "離線讀字：${fallbackOcr.text}"
+                            } else {
+                                "Offline OCR: ${fallbackOcr.text}"
+                            }
+                            ctx.log("read_text: offline OCR succeeded (${fallbackOcr.text.length} chars)")
+                            if (ctx.client.capabilities.canDisplayText) {
+                                ctx.client.display(fallbackMsg, DisplayOptions())
+                            }
+                            speakOnly(ctx, fallbackMsg)
+                            return@fold Result.success(Unit)
+                        }
+                    }
+                    playEarconAsync(ctx, EarconType.ERROR)
                     val errText = if (cantonese) {
                         if (selectedOcrModel == OcrModel.VISION_AI && config.apiKey.isBlank()) {
                             "你揀咗 Vision AI 模式，但未輸入 API 金鑰。請喺 AI 設定輸入金鑰，或者改用 hybrid / mlkit-zh。"
@@ -1146,6 +1282,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         lastAction = LastAction.AskQa(question)
         val language = modelLanguage(ctx.settings)
         val cantonese = LanguageHelper.isCantoneseModelLanguage(language)
+        val useOfflineFallback = offlineFallbackEnabled(ctx.settings)
 
         if (!ctx.client.capabilities.canCapturePhoto) {
             return Result.failure(IllegalStateException("ask_voice: selected device cannot capture photos"))
@@ -1201,8 +1338,21 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 Result.success(Unit)
             },
             onFailure = { error ->
-                playEarconAsync(ctx, EarconType.ERROR)
                 ctx.log("ask_voice: AI failed: ${error.message ?: error::class.simpleName}")
+                if (useOfflineFallback) {
+                    val offlineSummary = runOfflineSceneFallback(
+                        ctx = ctx,
+                        jpegBytes = image.jpegBytes,
+                        cantonese = cantonese,
+                        includeOcr = true,
+                    )
+                    if (offlineSummary != null) {
+                        ctx.log("ask_voice: offline fallback succeeded")
+                        announce(ctx, offlineSummary)
+                        return@fold Result.success(Unit)
+                    }
+                }
+                playEarconAsync(ctx, EarconType.ERROR)
                 val errText = if (cantonese) {
                     "唔好意思，AI 連線失敗，請檢查網絡或者 API 設定。"
                 } else {
@@ -1229,6 +1379,8 @@ class BlindHelperEntry : UniversalAppEntrySimple {
 
             val language = modelLanguage(ctx.settings)
             val cantonese = LanguageHelper.isCantoneseModelLanguage(language)
+            val useOfflineFallback = offlineFallbackEnabled(ctx.settings)
+            val usePowerSaver = powerSaverEnabled(ctx.settings)
             val config = buildAiConfig(ctx.settings)
             val obstacleOptions = buildObstacleOptions(ctx.settings)
             val selectedDetectionModel = obstacleOptions.model
@@ -1360,9 +1512,15 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                         }
 
                         obstacleState = ObstacleModeState.RUNNING
+                        if (usePowerSaver) AndroidMotionMonitor.start()
 
                 val modeStartMs = System.currentTimeMillis()
                 var loopStartMs = modeStartMs
+                val approachTracker = ApproachTracker()
+                val lastApproachAlertAtMsRef = AtomicReference(0L)
+                val consecutiveCloudErrors = AtomicInteger(0)
+                val runtimeFallbackToOffline = AtomicBoolean(false)
+                var wasStationary = false
                 var depthJob: Job? = null
                 var cloudJob: Job? = null
                 var localCheckCount = 0
@@ -1439,15 +1597,31 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                         val frameBytes = frameSample.second
 
                         val loopStart = System.currentTimeMillis()
+                        val isStill = usePowerSaver &&
+                            AndroidMotionMonitor.isStationary() &&
+                            (loopStart - lastLocalAlertAtMsRef.get()) >= 3_000L
+                        if (isStill != wasStationary) {
+                            wasStationary = isStill
+                            if (isStill) {
+                                ctx.log("Power saver: stationary, reducing obstacle check rate")
+                            } else {
+                                ctx.log("Power saver: movement detected, resuming full rate")
+                            }
+                        }
+                        val effectiveDepthIntervalMs = if (isStill) depthIntervalMs * 2L else depthIntervalMs
+                        val fallbackOfflineActive = runtimeFallbackToOffline.get()
+                        val useLocalNow = selectedDetectionModel != DetectionModel.VISION_AI || fallbackOfflineActive
+                        val effectiveEnableDepth = enableDepth || fallbackOfflineActive
 
                         // 1) Fast on-device SDK Object Detection + SpatialMath (Lite0 / Lite2 / 70-class Open-Vocab 320px / ML Kit)
-                        if (selectedDetectionModel == DetectionModel.VISION_AI) {
+                        if (!useLocalNow) {
                             latestDetections.set(0L to emptyList())
                             ctx.onCapturedImage?.invoke(
                                 CapturedImage(jpegBytes = frameBytes, sourceModel = ctx.environment.model)
                             )
                         } else {
                             val localBackendModel = when {
+                                fallbackOfflineActive -> DetectionModel.BALANCED_LITE2
                                 selectedDetectionModel == DetectionModel.MLKIT -> DetectionModel.MLKIT
                                 perfMode == "fast_depth" -> DetectionModel.FAST_LITE
                                 perfMode == "high_accuracy" -> DetectionModel.YOLO_OPEN_VOCAB
@@ -1488,6 +1662,53 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                                 ctx.onCapturedImage?.invoke(
                                     CapturedImage(jpegBytes = frameBytes, sourceModel = ctx.environment.model)
                                 )
+                                var approachAlertFired = false
+                                val approachRisk: ApproachRisk? = approachTracker.update(
+                                    enrichedItems,
+                                    System.currentTimeMillis(),
+                                    obstacleSensitivity,
+                                )
+                                if (approachRisk != null && approachRisk.isImminent) {
+                                    val nowApproach = System.currentTimeMillis()
+                                    if (nowApproach - lastApproachAlertAtMsRef.get() >= 1_400L) {
+                                        val dir = directionPhrase(approachRisk.direction, cantonese)
+                                        val noun = localizedObstacleNoun(approachRisk.label, cantonese)
+                                        val approachMsg = if (cantonese) {
+                                            "${dir}有${noun}快速靠近"
+                                        } else {
+                                            "Fast approaching $noun $dir"
+                                        }
+                                        val dirTag = formatDirectionTag(approachRisk.direction, cantonese)
+                                        val dispatched = dispatchSpeech(
+                                            scope = this,
+                                            ctx = ctx,
+                                            text = approachMsg,
+                                            priority = SpeechPriority.URGENT,
+                                            displayText = "$engineTag TTC=${"%.1f".format(approachRisk.ttcSeconds)}s ($dirTag, v=${"%.1f".format(approachRisk.closingSpeedMps)}m/s): $approachMsg",
+                                            speechRate = 1.25f,
+                                        )
+                                        if (dispatched) {
+                                            approachAlertFired = true
+                                            lastApproachAlertAtMsRef.set(nowApproach)
+                                            lastLocalAlertAtMsRef.set(nowApproach)
+                                            hadObstacleOrJustStartedRef.set(true)
+                                            launch {
+                                                AndroidSpatialAudioPlayer.playDirectionalBeep(
+                                                    pan = approachRisk.pan,
+                                                    urgent = true,
+                                                )
+                                            }
+                                            if (ctx.client.capabilities.canTriggerHaptics) {
+                                                ctx.client.triggerHaptic(HapticPattern.URGENT_DOUBLE)
+                                            } else {
+                                                AndroidHaptics.trigger(HapticPattern.URGENT_DOUBLE)
+                                            }
+                                            ctx.log(
+                                                "$engineTag approach alert (TTC=${"%.1f".format(approachRisk.ttcSeconds)}s, v=${"%.1f".format(approachRisk.closingSpeedMps)}m/s, dir=${approachRisk.direction}, pan=${"%.2f".format(approachRisk.pan)}, ${approachRisk.label}): $approachMsg"
+                                            )
+                                        }
+                                    }
+                                }
                                 val allSpatial = enrichedItems.mapNotNull { item ->
                                     SpatialMath.toSpatialAlert(
                                         item,
@@ -1506,7 +1727,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                                     topSpatial?.second,
                                     topSpatial?.first?.trackingId,
                                 )
-                                if (stabilized != null) {
+                                if (!approachAlertFired && stabilized != null) {
                                     localUrgentCount += 1
                                     val message = formatSpatialWarning(stabilized, cantonese)
                                     val now = System.currentTimeMillis()
@@ -1545,7 +1766,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                                             )
                                         }
                                     }
-                                } else if (isOfflineOnly) {
+                                } else if (!approachAlertFired && (isOfflineOnly || fallbackOfflineActive)) {
                                     val statusText = if (cantonese) {
                                         "前方安全 ($engineTag $detLatencyMs ms, ${enrichedItems.size} 物件)"
                                     } else {
@@ -1593,9 +1814,9 @@ class BlindHelperEntry : UniversalAppEntrySimple {
 
                         // 1b) Async Monocular Depth check (MiDaS-small) — never blocks object detection/stream
                         val nowForDepth = System.currentTimeMillis()
-                        if (enableDepth &&
+                        if (effectiveEnableDepth &&
                             depthJob?.isActive != true &&
-                            (nowForDepth - lastDepthCheckAtMs) >= depthIntervalMs
+                            (nowForDepth - lastDepthCheckAtMs) >= effectiveDepthIntervalMs
                         ) {
                             lastDepthCheckAtMs = nowForDepth
                             depthJob = launch {
@@ -1675,6 +1896,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                                 )
                                 result.fold(
                                     onSuccess = { res ->
+                                        consecutiveCloudErrors.set(0)
                                         cloudCheckCount += 1
                                         cloudLatencyTotalMs += res.latencyMs
                                         val answer = res.text.trim()
@@ -1717,10 +1939,31 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                                     },
                                     onFailure = { err ->
                                         ctx.log("Cloud VLM error: ${err.message ?: err::class.simpleName}")
+                                        val errCount = consecutiveCloudErrors.incrementAndGet()
+                                        if (selectedDetectionModel == DetectionModel.VISION_AI &&
+                                            useOfflineFallback &&
+                                            errCount >= 2 &&
+                                            runtimeFallbackToOffline.compareAndSet(false, true)
+                                        ) {
+                                            val fallbackMsg = if (cantonese) {
+                                                "網絡中斷，已自動切換至離線障礙偵測。"
+                                            } else {
+                                                "Network lost, switched to offline obstacle mode."
+                                            }
+                                            ctx.log("Obstacle mode: switching to offline fallback after $errCount cloud errors")
+                                            dispatchSpeech(
+                                                scope = this,
+                                                ctx = ctx,
+                                                text = fallbackMsg,
+                                                priority = SpeechPriority.URGENT,
+                                                displayText = fallbackMsg,
+                                            )
+                                        }
                                     },
                                 )
                             }
                         }
+                        if (isStill) delay(380L)
                     }
                 } catch (ce: CancellationException) {
                     throw ce
@@ -1736,6 +1979,8 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                     withContext(NonCancellable) {
                         session?.let { runCatching { it.stop() } }
                     }
+                    AndroidMotionMonitor.stop()
+                    approachTracker.clear()
                     AndroidObjectDetector.close()
                     latestDetections.set(0L to emptyList())
                     synchronized(spatialTracks) { spatialTracks.clear() }
@@ -1893,178 +2138,191 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         }
     }
 
+    private fun directionPhrase(direction: DirectionSector, cantonese: Boolean): String = if (cantonese) {
+        when (direction) {
+            DirectionSector.LEFT -> "左邊"
+            DirectionSector.FRONT_LEFT -> "左前"
+            DirectionSector.FRONT -> "正前"
+            DirectionSector.FRONT_RIGHT -> "右前"
+            DirectionSector.RIGHT -> "右邊"
+        }
+    } else {
+        when (direction) {
+            DirectionSector.LEFT -> "left"
+            DirectionSector.FRONT_LEFT -> "front left"
+            DirectionSector.FRONT -> "front"
+            DirectionSector.FRONT_RIGHT -> "front right"
+            DirectionSector.RIGHT -> "right"
+        }
+    }
+
+    private fun localizedObstacleNoun(label: String, cantonese: Boolean): String = if (cantonese) {
+        when (label.lowercase()) {
+            "plant", "potted plant" -> "盆栽"
+            "person" -> "人"
+            "bicycle", "bike" -> "單車"
+            "motorcycle" -> "電單車"
+            "car", "vehicle", "bus", "truck", "taxi", "van" -> "車"
+            "chair" -> "椅"
+            "stool" -> "凳"
+            "couch" -> "梳化"
+            "bed" -> "床"
+            "bench" -> "長凳"
+            "table", "dining table" -> "檯"
+            "desk" -> "書檯"
+            "bag", "backpack", "handbag" -> "袋"
+            "luggage", "suitcase" -> "行李"
+            "tv", "laptop" -> "電腦"
+            "monitor", "computer monitor" -> "電腦螢幕"
+            "dog" -> "狗"
+            "cat" -> "貓"
+            "umbrella" -> "雨遮"
+            "refrigerator" -> "雪櫃"
+            "fire hydrant" -> "消防栓"
+            "stop sign" -> "停車牌"
+            "traffic light" -> "交通燈"
+            "wall_or_door" -> "牆或門"
+            "close_surface" -> "近距離障礙物"
+            "door", "closed door" -> "門"
+            "glass door" -> "玻璃門"
+            "elevator" -> "升降機"
+            "stairs" -> "樓梯"
+            "escalator" -> "扶手電梯"
+            "curb" -> "路緣"
+            "railing" -> "欄杆"
+            "pillar" -> "柱"
+            "pole" -> "柱"
+            "bollard" -> "防撞柱"
+            "turnstile" -> "閘機"
+            "gate" -> "大閘"
+            "fence" -> "圍欄"
+            "barrier" -> "路障"
+            "traffic cone" -> "雪糕筒"
+            "wet floor sign" -> "小心地滑牌"
+            "shelf" -> "架"
+            "cabinet" -> "櫃"
+            "wardrobe" -> "衣櫃"
+            "counter" -> "櫃檯"
+            "trash can" -> "垃圾桶"
+            "cart", "shopping cart", "luggage cart" -> "手推車"
+            "wheelchair" -> "輪椅"
+            "stroller" -> "BB車"
+            "scooter" -> "滑板車"
+            "ladder" -> "梯"
+            "tree" -> "樹"
+            "street lamp" -> "街燈柱"
+            "mailbox" -> "郵筒"
+            "traffic sign" -> "路牌"
+            "vending machine" -> "自動販賣機"
+            "box", "cardboard box", "crate" -> "紙箱"
+            "bucket" -> "水桶"
+            "puddle" -> "積水"
+            "mirror" -> "鏡"
+            "fan" -> "風扇"
+            "fountain" -> "噴水池"
+            "washing machine" -> "洗衣機"
+            "printer" -> "打印機"
+            "piano" -> "鋼琴"
+            "treadmill" -> "跑步機"
+            "tripod" -> "三腳架"
+            "sink" -> "洗手盆"
+            "toilet" -> "馬桶"
+            else -> "障礙物"
+        }
+    } else {
+        when (label.lowercase()) {
+            "plant", "potted plant" -> "Plant"
+            "person" -> "Person"
+            "bicycle", "bike" -> "Bike"
+            "motorcycle" -> "Motorcycle"
+            "car", "vehicle", "taxi", "van" -> "Car"
+            "bus" -> "Bus"
+            "truck" -> "Truck"
+            "chair" -> "Chair"
+            "stool" -> "Stool"
+            "couch" -> "Couch"
+            "bed" -> "Bed"
+            "bench" -> "Bench"
+            "table", "dining table" -> "Table"
+            "desk" -> "Desk"
+            "backpack" -> "Backpack"
+            "handbag" -> "Bag"
+            "bag", "luggage", "suitcase" -> "Suitcase"
+            "tv" -> "TV"
+            "laptop" -> "Laptop"
+            "monitor", "computer monitor" -> "Monitor"
+            "dog" -> "Dog"
+            "cat" -> "Cat"
+            "umbrella" -> "Umbrella"
+            "refrigerator" -> "Fridge"
+            "fire hydrant" -> "Fire hydrant"
+            "stop sign" -> "Stop sign"
+            "traffic light" -> "Traffic light"
+            "wall_or_door" -> "Wall or door"
+            "close_surface" -> "Close obstacle"
+            "door", "closed door" -> "Door"
+            "glass door" -> "Glass door"
+            "elevator" -> "Elevator"
+            "stairs" -> "Stairs"
+            "escalator" -> "Escalator"
+            "curb" -> "Curb"
+            "railing" -> "Railing"
+            "pillar" -> "Pillar"
+            "pole" -> "Pole"
+            "bollard" -> "Bollard"
+            "turnstile" -> "Turnstile"
+            "gate" -> "Gate"
+            "fence" -> "Fence"
+            "barrier" -> "Barrier"
+            "traffic cone" -> "Traffic cone"
+            "wet floor sign" -> "Wet floor sign"
+            "shelf" -> "Shelf"
+            "cabinet" -> "Cabinet"
+            "wardrobe" -> "Wardrobe"
+            "counter" -> "Counter"
+            "trash can" -> "Trash can"
+            "cart", "shopping cart", "luggage cart" -> "Cart"
+            "wheelchair" -> "Wheelchair"
+            "stroller" -> "Stroller"
+            "scooter" -> "Scooter"
+            "ladder" -> "Ladder"
+            "tree" -> "Tree"
+            "street lamp" -> "Street lamp"
+            "mailbox" -> "Mailbox"
+            "traffic sign" -> "Traffic sign"
+            "vending machine" -> "Vending machine"
+            "box", "cardboard box", "crate" -> "Box"
+            "bucket" -> "Bucket"
+            "puddle" -> "Puddle"
+            "mirror" -> "Mirror"
+            "fan" -> "Fan"
+            "fountain" -> "Fountain"
+            "washing machine" -> "Washing machine"
+            "printer" -> "Printer"
+            "piano" -> "Piano"
+            "treadmill" -> "Treadmill"
+            "tripod" -> "Tripod"
+            "sink" -> "Sink"
+            "toilet" -> "Toilet"
+            else -> label.replaceFirstChar { it.uppercase() }.ifBlank { "Obstacle" }
+        }
+    }
+
     private fun formatSpatialWarning(alert: SpatialAlert, cantonese: Boolean): String {
+        if (alert.label.equals("drop_off", ignoreCase = true)) {
+            return if (cantonese) "小心，正前有落差或落樓梯" else "Caution, step down or stairs ahead"
+        }
         val isVeryClose = alert.distanceLevel == DistanceLevel.CLOSE
         val distStr = formatApproxDistance(alert.distanceM, cantonese)
+        val dir = directionPhrase(alert.direction, cantonese)
+        val noun = localizedObstacleNoun(alert.label, cantonese)
         return if (cantonese) {
-            val dir = when (alert.direction) {
-                DirectionSector.LEFT -> "左邊"
-                DirectionSector.FRONT_LEFT -> "左前"
-                DirectionSector.FRONT -> "正前"
-                DirectionSector.FRONT_RIGHT -> "右前"
-                DirectionSector.RIGHT -> "右邊"
-            }
-            val noun = when (alert.label.lowercase()) {
-                "plant", "potted plant" -> "盆栽"
-                "person" -> "人"
-                "bicycle", "bike" -> "單車"
-                "motorcycle" -> "電單車"
-                "car", "vehicle", "bus", "truck", "taxi", "van" -> "車"
-                "chair" -> "椅"
-                "stool" -> "凳"
-                "couch" -> "梳化"
-                "bed" -> "床"
-                "bench" -> "長凳"
-                "table", "dining table" -> "檯"
-                "desk" -> "書檯"
-                "bag", "backpack", "handbag" -> "袋"
-                "luggage", "suitcase" -> "行李"
-                "tv", "laptop" -> "電腦"
-                "monitor", "computer monitor" -> "電腦螢幕"
-                "dog" -> "狗"
-                "cat" -> "貓"
-                "umbrella" -> "雨遮"
-                "refrigerator" -> "雪櫃"
-                "fire hydrant" -> "消防栓"
-                "stop sign" -> "停車牌"
-                "traffic light" -> "交通燈"
-                "wall_or_door" -> "牆或門"
-                "close_surface" -> "近距離障礙物"
-                "door", "closed door" -> "門"
-                "glass door" -> "玻璃門"
-                "elevator" -> "升降機"
-                "stairs" -> "樓梯"
-                "escalator" -> "扶手電梯"
-                "curb" -> "路緣"
-                "railing" -> "欄杆"
-                "pillar" -> "柱"
-                "pole" -> "柱"
-                "bollard" -> "防撞柱"
-                "turnstile" -> "閘機"
-                "gate" -> "大閘"
-                "fence" -> "圍欄"
-                "barrier" -> "路障"
-                "traffic cone" -> "雪糕筒"
-                "wet floor sign" -> "小心地滑牌"
-                "shelf" -> "架"
-                "cabinet" -> "櫃"
-                "wardrobe" -> "衣櫃"
-                "counter" -> "櫃檯"
-                "trash can" -> "垃圾桶"
-                "cart", "shopping cart", "luggage cart" -> "手推車"
-                "wheelchair" -> "輪椅"
-                "stroller" -> "BB車"
-                "scooter" -> "滑板車"
-                "ladder" -> "梯"
-                "tree" -> "樹"
-                "street lamp" -> "街燈柱"
-                "mailbox" -> "郵筒"
-                "traffic sign" -> "路牌"
-                "vending machine" -> "自動販賣機"
-                "box", "cardboard box", "crate" -> "紙箱"
-                "bucket" -> "水桶"
-                "puddle" -> "積水"
-                "mirror" -> "鏡"
-                "fan" -> "風扇"
-                "fountain" -> "噴水池"
-                "washing machine" -> "洗衣機"
-                "printer" -> "打印機"
-                "piano" -> "鋼琴"
-                "treadmill" -> "跑步機"
-                "tripod" -> "三腳架"
-                "sink" -> "洗手盆"
-                "toilet" -> "馬桶"
-                else -> "障礙物"
-            }
             when {
                 distStr != null -> "${dir}${distStr}有$noun"
                 isVeryClose -> "${dir}好近有$noun"
                 else -> "${dir}有$noun"
             }
         } else {
-            val dir = when (alert.direction) {
-                DirectionSector.LEFT -> "left"
-                DirectionSector.FRONT_LEFT -> "front left"
-                DirectionSector.FRONT -> "front"
-                DirectionSector.FRONT_RIGHT -> "front right"
-                DirectionSector.RIGHT -> "right"
-            }
-            val noun = when (alert.label.lowercase()) {
-                "plant", "potted plant" -> "Plant"
-                "person" -> "Person"
-                "bicycle", "bike" -> "Bike"
-                "motorcycle" -> "Motorcycle"
-                "car", "vehicle", "taxi", "van" -> "Car"
-                "bus" -> "Bus"
-                "truck" -> "Truck"
-                "chair" -> "Chair"
-                "stool" -> "Stool"
-                "couch" -> "Couch"
-                "bed" -> "Bed"
-                "bench" -> "Bench"
-                "table", "dining table" -> "Table"
-                "desk" -> "Desk"
-                "backpack" -> "Backpack"
-                "handbag" -> "Bag"
-                "bag", "luggage", "suitcase" -> "Suitcase"
-                "tv" -> "TV"
-                "laptop" -> "Laptop"
-                "monitor", "computer monitor" -> "Monitor"
-                "dog" -> "Dog"
-                "cat" -> "Cat"
-                "umbrella" -> "Umbrella"
-                "refrigerator" -> "Fridge"
-                "fire hydrant" -> "Fire hydrant"
-                "stop sign" -> "Stop sign"
-                "traffic light" -> "Traffic light"
-                "wall_or_door" -> "Wall or door"
-                "close_surface" -> "Close obstacle"
-                "door", "closed door" -> "Door"
-                "glass door" -> "Glass door"
-                "elevator" -> "Elevator"
-                "stairs" -> "Stairs"
-                "escalator" -> "Escalator"
-                "curb" -> "Curb"
-                "railing" -> "Railing"
-                "pillar" -> "Pillar"
-                "pole" -> "Pole"
-                "bollard" -> "Bollard"
-                "turnstile" -> "Turnstile"
-                "gate" -> "Gate"
-                "fence" -> "Fence"
-                "barrier" -> "Barrier"
-                "traffic cone" -> "Traffic cone"
-                "wet floor sign" -> "Wet floor sign"
-                "shelf" -> "Shelf"
-                "cabinet" -> "Cabinet"
-                "wardrobe" -> "Wardrobe"
-                "counter" -> "Counter"
-                "trash can" -> "Trash can"
-                "cart", "shopping cart", "luggage cart" -> "Cart"
-                "wheelchair" -> "Wheelchair"
-                "stroller" -> "Stroller"
-                "scooter" -> "Scooter"
-                "ladder" -> "Ladder"
-                "tree" -> "Tree"
-                "street lamp" -> "Street lamp"
-                "mailbox" -> "Mailbox"
-                "traffic sign" -> "Traffic sign"
-                "vending machine" -> "Vending machine"
-                "box", "cardboard box", "crate" -> "Box"
-                "bucket" -> "Bucket"
-                "puddle" -> "Puddle"
-                "mirror" -> "Mirror"
-                "fan" -> "Fan"
-                "fountain" -> "Fountain"
-                "washing machine" -> "Washing machine"
-                "printer" -> "Printer"
-                "piano" -> "Piano"
-                "treadmill" -> "Treadmill"
-                "tripod" -> "Tripod"
-                "sink" -> "Sink"
-                "toilet" -> "Toilet"
-                else -> alert.label.replaceFirstChar { it.uppercase() }.ifBlank { "Obstacle" }
-            }
             when {
                 distStr != null -> "$noun $dir, $distStr"
                 isVeryClose -> "Close $noun $dir"
@@ -2085,5 +2343,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         const val KEY_VERBOSITY = "blind_helper_verbosity"
         const val KEY_EARCONS_ENABLED = "blind_helper_earcons"
         const val KEY_VOLUME_SHORTCUTS = "blind_helper_volume_shortcuts"
+        const val KEY_OFFLINE_FALLBACK = "blind_helper_offline_fallback"
+        const val KEY_POWER_SAVER = "blind_helper_power_saver"
     }
 }

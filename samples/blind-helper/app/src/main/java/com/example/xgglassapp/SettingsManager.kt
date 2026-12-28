@@ -176,6 +176,24 @@ class SettingsManager(private val context: Context) {
         sharedPreferences.edit().putString(VOLUME_SHORTCUTS, if (enabled) "true" else "false").apply()
     }
 
+    fun getOfflineFallbackEnabled(): Boolean {
+        return sharedPreferences.getString(OFFLINE_FALLBACK, DEFAULT_OFFLINE_FALLBACK)
+            ?.equals("true", ignoreCase = true) ?: true
+    }
+
+    fun setOfflineFallbackEnabled(enabled: Boolean) {
+        sharedPreferences.edit().putString(OFFLINE_FALLBACK, if (enabled) "true" else "false").apply()
+    }
+
+    fun getPowerSaverEnabled(): Boolean {
+        return sharedPreferences.getString(POWER_SAVER, DEFAULT_POWER_SAVER)
+            ?.equals("true", ignoreCase = true) ?: true
+    }
+
+    fun setPowerSaverEnabled(enabled: Boolean) {
+        sharedPreferences.edit().putString(POWER_SAVER, if (enabled) "true" else "false").apply()
+    }
+
     // ---------------------------------------------------------------------
     // Device / misc settings (app-local)
     // ---------------------------------------------------------------------
@@ -223,6 +241,8 @@ class SettingsManager(private val context: Context) {
         const val VERBOSITY = "blind_helper_verbosity"
         const val EARCONS_ENABLED = "blind_helper_earcons"
         const val VOLUME_SHORTCUTS = "blind_helper_volume_shortcuts"
+        const val OFFLINE_FALLBACK = "blind_helper_offline_fallback"
+        const val POWER_SAVER = "blind_helper_power_saver"
 
         /** Default values - these match [com.example.xgglassapp.logic.BlindHelperEntry.userSettings]. */
         const val DEFAULT_AI_BASE_URL = "https://hkust.azure-api.net/hkust-genai/v1/"
@@ -239,6 +259,8 @@ class SettingsManager(private val context: Context) {
         const val DEFAULT_VERBOSITY = "normal"
         const val DEFAULT_EARCONS_ENABLED = "true"
         const val DEFAULT_VOLUME_SHORTCUTS = "true"
+        const val DEFAULT_OFFLINE_FALLBACK = "true"
+        const val DEFAULT_POWER_SAVER = "true"
     }
 
     // ---------------------------------------------------------------------
@@ -266,6 +288,8 @@ class SettingsManager(private val context: Context) {
         settings[VERBOSITY] = getVerbosity()
         settings[EARCONS_ENABLED] = getEarconsEnabled().toString()
         settings[VOLUME_SHORTCUTS] = getVolumeShortcutsEnabled().toString()
+        settings[OFFLINE_FALLBACK] = getOfflineFallbackEnabled().toString()
+        settings[POWER_SAVER] = getPowerSaverEnabled().toString()
 
         settings["selected_device"] = getSelectedDevice()
         settings["ray_neo_ip"] = getRayNeoIp()
@@ -294,6 +318,8 @@ class SettingsManager(private val context: Context) {
                 VERBOSITY -> editor.putString(VERBOSITY, value)
                 EARCONS_ENABLED -> editor.putString(EARCONS_ENABLED, value)
                 VOLUME_SHORTCUTS -> editor.putString(VOLUME_SHORTCUTS, value)
+                OFFLINE_FALLBACK -> editor.putString(OFFLINE_FALLBACK, value)
+                POWER_SAVER -> editor.putString(POWER_SAVER, value)
                 "selected_device" -> editor.putString("selected_device", value)
                 "ray_neo_ip" -> editor.putString("ray_neo_ip", value)
                 "rokid_secret" -> editor.putString("rokid_secret", value)

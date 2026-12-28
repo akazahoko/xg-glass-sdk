@@ -40,6 +40,7 @@ import com.xgglass.core.GlassesModel
 import com.xgglass.core.HapticPattern
 import com.xgglass.core.ImageScaleMode
 import com.xgglass.core.android.AndroidHaptics
+import com.xgglass.core.android.AndroidMotionMonitor
 import com.xgglass.core.android.AndroidMultilingualTts
 import com.xgglass.core.android.AndroidObjectDetector
 import com.xgglass.core.android.AndroidSpeechRecognizer
@@ -129,6 +130,7 @@ class MainActivity : AppCompatActivity() {
         AndroidSpeechRecognizer.init(applicationContext)
         AndroidObjectDetector.init(applicationContext)
         AndroidHaptics.init(applicationContext)
+        AndroidMotionMonitor.init(applicationContext)
         AndroidWakeWordListener.init(applicationContext)
         TestPhotoStore.init(applicationContext)
 
@@ -214,6 +216,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         entry.stopWakeWord()
+        AndroidMotionMonitor.stop()
         val activeClient = client
         client = null
         scope.cancel()
