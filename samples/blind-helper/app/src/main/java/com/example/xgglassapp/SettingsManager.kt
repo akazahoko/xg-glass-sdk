@@ -194,6 +194,33 @@ class SettingsManager(private val context: Context) {
         sharedPreferences.edit().putString(POWER_SAVER, if (enabled) "true" else "false").apply()
     }
 
+    fun getAutoConnectEnabled(): Boolean {
+        return sharedPreferences.getString(AUTO_CONNECT, DEFAULT_AUTO_CONNECT)
+            ?.equals("true", ignoreCase = true) == true
+    }
+
+    fun setAutoConnectEnabled(enabled: Boolean) {
+        sharedPreferences.edit().putString(AUTO_CONNECT, if (enabled) "true" else "false").apply()
+    }
+
+    fun getQuietObstacleEnabled(): Boolean {
+        return sharedPreferences.getString(QUIET_OBSTACLE, DEFAULT_QUIET_OBSTACLE)
+            ?.equals("true", ignoreCase = true) == true
+    }
+
+    fun setQuietObstacleEnabled(enabled: Boolean) {
+        sharedPreferences.edit().putString(QUIET_OBSTACLE, if (enabled) "true" else "false").apply()
+    }
+
+    fun getDocFramingEnabled(): Boolean {
+        return sharedPreferences.getString(DOC_FRAMING, DEFAULT_DOC_FRAMING)
+            ?.equals("true", ignoreCase = true) == true
+    }
+
+    fun setDocFramingEnabled(enabled: Boolean) {
+        sharedPreferences.edit().putString(DOC_FRAMING, if (enabled) "true" else "false").apply()
+    }
+
     // ---------------------------------------------------------------------
     // Device / misc settings (app-local)
     // ---------------------------------------------------------------------
@@ -243,6 +270,9 @@ class SettingsManager(private val context: Context) {
         const val VOLUME_SHORTCUTS = "blind_helper_volume_shortcuts"
         const val OFFLINE_FALLBACK = "blind_helper_offline_fallback"
         const val POWER_SAVER = "blind_helper_power_saver"
+        const val AUTO_CONNECT = "blind_helper_auto_connect"
+        const val QUIET_OBSTACLE = "blind_helper_quiet_obstacle"
+        const val DOC_FRAMING = "blind_helper_doc_framing"
 
         /** Default values - these match [com.example.xgglassapp.logic.BlindHelperEntry.userSettings]. */
         const val DEFAULT_AI_BASE_URL = "https://hkust.azure-api.net/hkust-genai/v1/"
@@ -261,6 +291,9 @@ class SettingsManager(private val context: Context) {
         const val DEFAULT_VOLUME_SHORTCUTS = "true"
         const val DEFAULT_OFFLINE_FALLBACK = "true"
         const val DEFAULT_POWER_SAVER = "true"
+        const val DEFAULT_AUTO_CONNECT = "false"
+        const val DEFAULT_QUIET_OBSTACLE = "false"
+        const val DEFAULT_DOC_FRAMING = "false"
     }
 
     // ---------------------------------------------------------------------
@@ -290,6 +323,9 @@ class SettingsManager(private val context: Context) {
         settings[VOLUME_SHORTCUTS] = getVolumeShortcutsEnabled().toString()
         settings[OFFLINE_FALLBACK] = getOfflineFallbackEnabled().toString()
         settings[POWER_SAVER] = getPowerSaverEnabled().toString()
+        settings[AUTO_CONNECT] = getAutoConnectEnabled().toString()
+        settings[QUIET_OBSTACLE] = getQuietObstacleEnabled().toString()
+        settings[DOC_FRAMING] = getDocFramingEnabled().toString()
 
         settings["selected_device"] = getSelectedDevice()
         settings["ray_neo_ip"] = getRayNeoIp()
@@ -320,6 +356,9 @@ class SettingsManager(private val context: Context) {
                 VOLUME_SHORTCUTS -> editor.putString(VOLUME_SHORTCUTS, value)
                 OFFLINE_FALLBACK -> editor.putString(OFFLINE_FALLBACK, value)
                 POWER_SAVER -> editor.putString(POWER_SAVER, value)
+                AUTO_CONNECT -> editor.putString(AUTO_CONNECT, value)
+                QUIET_OBSTACLE -> editor.putString(QUIET_OBSTACLE, value)
+                DOC_FRAMING -> editor.putString(DOC_FRAMING, value)
                 "selected_device" -> editor.putString("selected_device", value)
                 "ray_neo_ip" -> editor.putString("ray_neo_ip", value)
                 "rokid_secret" -> editor.putString("rokid_secret", value)

@@ -20,10 +20,15 @@ enum class AssistMode {
     CHECK_CROSSWALK,
     CHECK_CURRENCY,
     CHECK_EXPIRY,
+    IDENTIFY_ITEM,
     OBSTACLE_START,
     OBSTACLE_STOP,
     RETRY,
+    REPEAT_LAST,
+    FOLLOW_UP,
+    HELP,
     SET_SENSITIVITY,
+    SET_QUIET_MODE,
     ASK_QA,
     UNKNOWN,
 }
@@ -34,6 +39,7 @@ data class ParsedIntent(
     val sensitivity: Float? = null,
     val maxDistanceM: Float? = null,
     val rawQuery: String,
+    val quietMode: Boolean? = null,
 )
 
 object IntentParser {
@@ -41,12 +47,14 @@ object IntentParser {
         val text = utterance.trim()
         val lower = text.lowercase()
         val sensitivity = parseSensitivity(text, lower)
+        val quietMode = parseQuietMode(text, lower)
         val mode = when {
             lower.contains("stop obstacle") || lower.contains("stop warning") ||
                 text.contains("停止障礙") || text.contains("停障礙") ||
                 text.contains("關閉障礙") -> AssistMode.OBSTACLE_STOP
             lower.contains("start obstacle") || lower.contains("obstacle mode") ||
                 text.contains("開障礙") || text.contains("障礙物偵測") -> AssistMode.OBSTACLE_START
+            quietMode != null -> AssistMode.SET_QUIET_MODE
             lower.contains("read text") || lower.contains("read this") ||
                 lower.contains("read sign") || text.contains("讀字") ||
                 text.contains("讀文字") || text.contains("讀出") -> AssistMode.OCR
@@ -54,6 +62,7 @@ object IntentParser {
                 lower.contains("what am i pointing") || lower.contains("what is this i'm pointing") ||
                 text.contains("放大") || text.contains("指住") ||
                 text.contains("我指緊") || text.contains("我指") -> AssistMode.ENLARGE
+            isIdentifyItemQuery(text, lower) -> AssistMode.IDENTIFY_ITEM
             lower.contains("describe") || lower.contains("what is in front") ||
                 lower.contains("what's in front") || text.contains("描述") ||
                 text.contains("前面有咩") -> AssistMode.DESCRIBE_SCENE
@@ -83,7 +92,10 @@ object IntentParser {
                 lower.contains("search for ") || lower.contains("look for ") ||
                 text.contains("幫我搵") || text.contains("邊度有") ||
                 text.contains("搵") -> AssistMode.FIND_OBJECT
+            isHelpQuery(text, lower) -> AssistMode.HELP
             isRetryQuery(text, lower) -> AssistMode.RETRY
+            isRepeatLastQuery(text, lower) -> AssistMode.REPEAT_LAST
+            isFollowUpQuery(text, lower) -> AssistMode.FOLLOW_UP
             sensitivity != null -> AssistMode.SET_SENSITIVITY
             text.isNotBlank() -> AssistMode.ASK_QA
             else -> AssistMode.UNKNOWN
@@ -91,9 +103,94 @@ object IntentParser {
         val target = when (mode) {
             AssistMode.ENLARGE -> extractEnlargeTarget(text, lower)
             AssistMode.FIND_OBJECT -> extractFindTarget(text, lower)
+            AssistMode.FOLLOW_UP -> extractFollowUpTarget(text, lower)
             else -> null
         }
-        return ParsedIntent(mode, target, sensitivity, null, text)
+        return ParsedIntent(
+            mode = mode,
+            targetObject = target,
+            sensitivity = sensitivity,
+            maxDistanceM = null,
+            rawQuery = text,
+            quietMode = quietMode,
+        )
+    }
+
+    private fun parseQuietMode(text: String, lower: String): Boolean? = when {
+        lower.contains("voice alerts") || lower.contains("unmute obstacle") ||
+            lower.contains("normal audio") || lower.contains("loud mode") ||
+            text.contains("開返語音") || text.contains("取消靜音") -> false
+        lower.contains("quiet mode") || lower.contains("silent mode") ||
+            lower.contains("haptic only") || lower.contains("mute obstacle") ||
+            text.contains("靜音模式") || text.contains("震動模式") -> true
+        else -> null
+    }
+
+    private fun isIdentifyItemQuery(text: String, lower: String): Boolean =
+        lower.contains("what color") ||
+            lower.contains("what colour") ||
+            lower.contains("what am i holding") ||
+            lower.contains("identify this") ||
+            lower.contains("identify item") ||
+            text.contains("咩色") ||
+            text.contains("咩顏色") ||
+            text.contains("我揸住咩") ||
+            text.contains("呢個係咩")
+
+    private fun isHelpQuery(text: String, lower: String): Boolean =
+        lower.contains("what can you do") ||
+            lower.contains("what can i say") ||
+            lower.contains("voice commands") ||
+            lower.contains("help") ||
+            text.contains("有咩功能") ||
+            text.contains("點用") ||
+            text.contains("功能清單")
+
+    private fun isRepeatLastQuery(text: String, lower: String): Boolean {
+        val exactNormalized = lower.trimEnd('.', '?', '!', '。', '？', '！', ',', '，').trim()
+        return exactNormalized == "repeat" ||
+            exactNormalized == "repeat please" ||
+            exactNormalized == "repeat, please" ||
+            lower.contains("repeat last") ||
+            lower.contains("repeat answer") ||
+            lower.contains("say that again") ||
+            lower.contains("what did you say") ||
+            text.contains("講多次") ||
+            text.contains("再講一次") ||
+            text.contains("重讀")
+    }
+
+    private fun isFollowUpQuery(text: String, lower: String): Boolean =
+        lower.contains("ask follow up") ||
+            lower.contains("follow up") ||
+            lower.contains("follow-up") ||
+            lower.contains("more about that") ||
+            text.contains("繼續問") ||
+            text.contains("追問") ||
+            text.contains("再問")
+
+    private fun extractFollowUpTarget(text: String, lower: String): String? {
+        val enPrefixes = listOf("ask follow up", "follow-up", "follow up", "more about that")
+        val yuePrefixes = listOf("繼續問", "追問", "再問")
+        val raw = when {
+            yuePrefixes.any { text.contains(it) } -> {
+                val hit = yuePrefixes.first { text.contains(it) }
+                text.substringAfter(hit, missingDelimiterValue = "")
+            }
+            else -> {
+                val hit = enPrefixes.firstOrNull { lower.contains(it) }
+                if (hit != null) {
+                    val idx = lower.indexOf(hit)
+                    if (idx >= 0) text.substring(idx + hit.length) else ""
+                } else {
+                    ""
+                }
+            }
+        }
+        return raw.trim()
+            .trimStart(':', ',', '.', '-', '—', '。', '，')
+            .trim()
+            .ifBlank { null }
     }
 
     private fun parseSensitivity(text: String, lower: String): Float? = when {

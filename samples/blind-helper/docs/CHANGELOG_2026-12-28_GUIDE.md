@@ -1,8 +1,8 @@
 # Blind Helper — 2026-12-28 User & Teammate Instruction Guide
 
 > **Date:** 2026-12-28  
-> **Commits covered:** `f19ca27` through `202d051` (10 commits on `main`)  
-> **App:** `samples/blind-helper/` (**14 commands**, 7 even 2-column rows)  
+> **Commits covered:** `f19ca27` through `202d051` + 5 eyes-free UX upgrades (uncommitted working tree)  
+> **App:** `samples/blind-helper/` (**16 commands**, 8 even 2-column rows)  
 > **Safety notice:** *Blind Helper is an assistive aid only and does not replace a white cane, guide dog, or personal awareness.*
 
 This guide explains every feature, fix, setting, voice phrase, hardware shortcut, and tooling update landed on **2026-12-28**, verified directly against the source code.
@@ -43,9 +43,12 @@ All settings are stored in SharedPreferences `blind_helper_settings` via `Settin
 | `blind_helper_volume_shortcuts` | `ACCESSIBILITY & AUDIO` → Hardware button shortcuts | `true` / `false` | `true` |
 | `blind_helper_offline_fallback` | `SAFETY & POWER` → Auto-offline fallback | `true` / `false` | `true` |
 | `blind_helper_power_saver` | `SAFETY & POWER` → Stillness power-saver | `true` / `false` | `true` |
+| `blind_helper_auto_connect` | `ACCESSIBILITY & AUDIO` → Auto-connect on launch | `true` / `false` | `false` |
+| `blind_helper_quiet_obstacle` | `SAFETY & POWER` → Quiet / haptic-only obstacle alerts | `true` / `false` | `false` |
+| `blind_helper_doc_framing` | `ACCESSIBILITY & AUDIO` → Audio document framing guide | `true` / `false` | `false` |
 
-> **All 14 Main-Screen Command Buttons** (displayed after tapping **Connect**):  
-> `Speak Welcome (Test TTS)` · `Describe Scene` · `Read Text` · `Enlarge View (2.2x)` · `Find Object (Radar)` · `Ask Question (Voice)` · `Traffic Light / Crosswalk` · `Banknote / Price Tag` · `Expiry / Medicine Label` · `Retry / Retake` · `Toggle Wake Word` · `Start Obstacle Mode` · `Stop Obstacle Mode` · `Stop Speaking`
+> **All 16 Main-Screen Command Buttons** (displayed after tapping **Connect**):  
+> `Speak Welcome (Test TTS)` · `Describe Scene` · `Read Text` · `Enlarge View (2.2x)` · `Find Object (Radar)` · `Identify Item / Color` · `Ask Question (Voice)` · `Repeat Last Answer` · `Traffic Light / Crosswalk` · `Banknote / Price Tag` · `Expiry / Medicine Label` · `Retry / Retake` · `Toggle Wake Word` · `Start Obstacle Mode` · `Stop Obstacle Mode` · `Stop Speaking`
 
 ---
 
@@ -416,3 +419,87 @@ All settings are stored in SharedPreferences `blind_helper_settings` via `Settin
   $env:JAVA_HOME = "$env:USERPROFILE\.xg-glass\jdk\jdk-21.0.13.1+2"
   python samples\blind-helper\benchmarks\run_obstacle_benchmark.py --device emulator-5554 --modes all --run-seconds 18
   ```
+
+---
+
+## 6. Eyes-Free UX Upgrades (Follow-Up, Auto-Connect/Help, Quiet Mode, Doc Framing & Item/Color ID)
+
+These five eyes-free UX upgrades expand Blind Helper from **14 to 16 commands** (`8` even 2-column rows) while keeping all three new Settings toggles **default `false`** to preserve existing benchmark and regression behavior.
+
+### 6.1 Multi-Turn Follow-Up Q&A & Repeat Last Answer
+- **What it does:**
+  - **Multi-turn Follow-Up Q&A (`ConversationContext`):** Stores the most recent captured photo and up to **`3` conversation turns** for **`60 s`** (`ttlMs = 60_000L`). When you ask a follow-up question, `VisionAiClient.analyzeImage(..., history = ...)` sends the active image on turn 1 plus prior Q&A turns so you can ask about details without retaking the photo. Changing the image or letting the session expire cleanly resets turns (and falls back to `runAskQa` if expired or missing).
+  - **Repeat Last Answer (`repeat_last`):** Saves the last spoken reply (`lastSpokenResponse`) across `Describe Scene`, `Read Text`, `Crosswalk`, `Banknote / Price Tag`, `Expiry / Medicine Label`, `Identify Item / Color`, `Ask Question (Voice)`, and Follow-Up Q&A, allowing instant replay with one tap or voice phrase.
+- **How to turn on / trigger:**
+  - **UI button:** `Repeat Last Answer` (`repeat_last`) for replay; `Ask Question (Voice)` for follow-up queries.
+  - **Voice — Follow-Up (`AssistMode.FOLLOW_UP`, EN):** `"follow up"`, `"follow-up"`, `"ask follow up"`, `"more about that"` *(any trailing text becomes the follow-up question)*.
+  - **Voice — Follow-Up (Cantonese):** `"繼續問"`, `"追問"`, `"再問"`.
+  - **Voice — Repeat Last (`AssistMode.REPEAT_LAST`, EN):** `"repeat last"`, `"repeat answer"`, `"say that again"`, `"what did you say"`, exact `"repeat"`, `"repeat please"`. *(Note: `"repeat that"` intentionally remains mapped to `RETRY` so retake behavior is unchanged.)*
+  - **Voice — Repeat Last (Cantonese):** `"講多次"`, `"再講一次"`, `"重讀"`.
+- **Settings & defaults:** Always enabled in memory (no toggle; `maxTurns = 3`, `ttlMs = 60_000L`).
+- **What you'll hear / feel / see:**
+  - **Follow-Up:** `THINKING` earcon (when online) → context-aware spoken reply referencing the previous capture; falls back to capturing a fresh frame if the 60 s session has expired.
+  - **Repeat Last:** Replays the exact previous spoken response (or announces there is nothing to repeat yet).
+- **How to test it quickly:**
+  1. Run **Describe Scene** or **Read Text** on a test photo.
+  2. Within 60 s, tap **Ask Question (Voice)** and say `"follow up what color is it"` (or `"追問入面寫咗啲咩"`) — verify it answers using the prior photo without retaking.
+  3. Tap **Repeat Last Answer** (or say `"say that again"` / `"講多次"`) — verify the exact last answer is replayed.
+
+### 6.2 Auto-Connect on Launch & Voice Help
+- **What it does:**
+  - **Auto-Connect on Launch (`swAutoConnect`):** When enabled, `MainActivity.onCreate()` automatically invokes `connectSimulator()` once via `btnConnect.post { ... }` after views, `BlindHelperEntry`, and `SettingsManager` finish initializing — letting low-vision users skip hunting for the Connect button.
+  - **Voice Help (`AssistMode.HELP`):** Speaks a concise ~10 s EN/Cantonese cheat sheet covering tap/long-press gestures, hardware Volume shortcuts, wake phrases, and top commands (`read text`, `find object`, `identify color`, `follow up`, `quiet mode`, `repeat`).
+- **How to turn on / trigger:**
+  - **Auto-Connect Settings UI:** **Settings → `ACCESSIBILITY & AUDIO` → `Auto-connect on launch (skip tapping Connect)`** (`swAutoConnect`) → **Save Settings**.
+  - **Voice Help (EN):** `"help"`, `"what can you do"`, `"what can i say"`, `"voice commands"`.
+  - **Voice Help (Cantonese):** `"有咩功能"`, `"點用"`, `"功能清單"`.
+- **Settings & defaults:** Key `blind_helper_auto_connect` · boolean · default **`false`**.
+- **What you'll hear / feel / see:**
+  - **Auto-Connect:** App launches directly into connection → `READY` chime + spoken `"Blind Helper connected and ready."` / `"Blind Helper 已連線，準備好。"`.
+  - **Voice Help:** Concise spoken walkthrough of gestures, shortcuts, wake phrases, and key commands (interrupted anytime by tap / `Stop Speaking`).
+- **How to test it quickly:**
+  1. Enable **Auto-connect on launch** in Settings, save, force-close and relaunch the app — confirm it connects automatically without tapping **Connect**.
+  2. Trigger **Ask Question (Voice)** and say `"what can you do"` (or `"有咩功能"`) to hear the spoken command guide.
+
+### 6.3 Quiet / Haptic-Only Obstacle Mode
+- **What it does:** Suppresses spoken obstacle, clear-path, depth/drop-off, and TTC TTS announcements during Obstacle Mode, replacing speech with directional stereo `"bib-bib"` beeps and distinct haptic pulses while still updating the live display text and logs. Useful in meetings, libraries, quiet MTR carriages, or alongside a conversation.
+- **How to turn on / trigger:**
+  - **Settings UI:** **Settings → `SAFETY & POWER` → `Quiet / haptic-only obstacle alerts (beeps & vibration, no speech)`** (`swQuietObstacle`) → **Save Settings**.
+  - **Voice — Enable Quiet Mode (`quietMode = true`, EN):** `"quiet mode"`, `"silent mode"`, `"haptic only"`, `"mute obstacle"`.
+  - **Voice — Enable Quiet Mode (Cantonese):** `"靜音模式"`, `"震動模式"`.
+  - **Voice — Restore Speech (`quietMode = false`, EN):** `"voice alerts"`, `"unmute obstacle"`, `"normal audio"`, `"loud mode"`.
+  - **Voice — Restore Speech (Cantonese):** `"開返語音"`, `"取消靜音"`.
+- **Settings & defaults:** Key `blind_helper_quiet_obstacle` · boolean · default **`false`**. Voice changes update `runtimeQuietOverride` immediately and persist via `onSettingUpdated`; returning from Settings clears `runtimeQuietOverride` so the saved switch always wins.
+- **What you'll hear / feel / see:**
+  - Voice toggle plays a brief EN/Cantonese confirmation.
+  - Inside Obstacle Mode (quiet on): **zero obstacle/clear/depth/TTC TTS**; instead plays directional stereo `"bib-bib"` beep (`AndroidSpatialAudioPlayer.playDirectionalBeep`) plus **`HapticPattern.URGENT_DOUBLE`** (for TTC / `CLOSE` / drop-off alerts) or **`HapticPattern.WARNING`** (for `NEAR` alerts). Display and `Logs:` continue updating normally.
+- **How to test it quickly:**
+  1. Say `"quiet mode"` (or toggle `swQuietObstacle` in Settings and save).
+  2. Start **Obstacle Mode** in front of a person/chair — verify green boxes and log lines appear, directional beeps and vibrations fire, and no obstacle speech is spoken.
+  3. Say `"voice alerts"` (or `"開返語音"`) to confirm spoken warnings return immediately.
+
+### 6.4 Audio Document-Framing Guide
+- **What it does:** Before capturing for **Read Text**, **Banknote / Price Tag**, or **Expiry / Medicine Label**, opens a temporary `MEDIUM` (`640×480`) stream for up to **`3.5 s`**, detects text block bounds via `AndroidOcrEngine.detectTextBoxes()` + sharpness via `AndroidImageProcessor.assessCaptureQuality()`, and runs pure-Kotlin `DocumentFramingMath.assess(boxes, sharpness)` to guide the user until the document is centered and sharp (`NO_TEXT`, `MOVE_LEFT`, `MOVE_RIGHT`, `MOVE_UP`, `MOVE_DOWN`, `MOVE_BACK`, `MOVE_CLOSER`, `HOLD_STEADY`, or `READY`). Immediately falls back to `captureOrTestPhoto()` when a static test photo is loaded, when streaming is unavailable, or when the toggle is off.
+- **How to turn on / trigger:**
+  - **Settings UI:** **Settings → `ACCESSIBILITY & AUDIO` → `Audio document framing guide (before Read Text, Banknote, Expiry)`** (`swDocFraming`) → **Save Settings**.
+  - Runs automatically inside **`Read Text`**, **`Banknote / Price Tag`**, and **`Expiry / Medicine Label`**.
+- **Settings & defaults:** Key `blind_helper_doc_framing` · boolean · default **`false`**. Coaching cadence capped at **1 cue every `1.1 s`**; stops stream cleanly inside `NonCancellable` and returns the ready frame (or best frame seen on `3.5 s` timeout).
+- **What you'll hear / feel / see:**
+  - Brief EN/Cantonese alignment prompts (e.g., move left/right/up/down, move back if cut off at edges, move closer if text is tiny, hold steady if blurry) before capture proceeds.
+- **How to test it quickly:**
+  1. Enable **Audio document framing guide** in Settings and save (ensure no static test photo is loaded).
+  2. Hold a printed page slightly off-center, tap **Read Text**, listen for directional framing cues, center the page, and confirm OCR proceeds once centered.
+
+### 6.5 Close-Up Color / Item Identifier (`identify_item`)
+- **What it does:** Crops the center **`55% × 55%`** of the camera frame (`AndroidImageProcessor.cropCenterForItem`, max `800 px`, JPEG `85`), computes an offline dominant center color across **`12` everyday EN/Cantonese colors** (`ColorIdentifierMath.identifyFromArgbPixels` — center `36% × 36%` RGB → HSV: black/`黑色`, white/`白色`, gray/`灰色`, red/`紅色`, orange/`橙色`, yellow/`黃色`, green/`綠色`, cyan/`淺藍色`, blue/`藍色`, purple/`紫色`, pink/`粉紅色`, brown/`啡色`), and queries Vision AI (`detail = "high"`) to identify the held/centered item, color/pattern, and any visible text or condition. Falls back offline to dominant color + `YOLO_OPEN_VOCAB` when disconnected or on cloud error.
+- **How to turn on / trigger:**
+  - **UI button:** `Identify Item / Color` (`identify_item`).
+  - **Voice (`AssistMode.IDENTIFY_ITEM`, EN):** `"what color"`, `"what colour"`, `"what am i holding"`, `"identify this"`, `"identify item"`. *(Checked after the `ENLARGE` pointing check so `"what am I pointing at"` continues to trigger Enlarge View.)*
+  - **Voice (Cantonese):** `"咩色"`, `"咩顏色"`, `"我揸住咩"`, `"呢個係咩"`.
+- **Settings & defaults:** Uses configured AI API key (`detail = "high"`), `blind_helper_verbosity`, and `blind_helper_offline_fallback` (default `true`). Supports `Retry / Retake` (`LastAction.IdentifyItem`), `Follow-Up Q&A`, and `Repeat Last Answer`.
+- **What you'll hear / feel / see:**
+  - `CAPTURE` earcon → cropped close-up displayed in `ivDisplayImage` → `THINKING` earcon (when online) → concise item + color/pattern + visible text description (or offline dominant color + detected label when offline).
+- **How to test it quickly:**
+  1. Hold a colored bottle, clothing item, or product box in the center of the camera (or pick a test photo).
+  2. Tap **Identify Item / Color** (or say `"what color"` / `"我揸住咩"`).
+  3. Repeat in airplane mode (or without an API key) to verify the offline dominant color + label fallback works instantaneously.

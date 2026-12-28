@@ -103,6 +103,7 @@ object VisionAiClient {
         maxWidth: Int = 640,
         quality: Int = 75,
         skipIfUnderBytes: Int = 120_000,
+        history: List<Pair<String, String>> = emptyList(),
     ): Result<VisionAiResponse> = withContext(Dispatchers.IO) {
         val baseUrl = config.baseUrl.trim()
         val apiKey = config.apiKey.trim()
@@ -123,6 +124,7 @@ object VisionAiClient {
         )
         val base64Image = Base64.encodeToString(compressed, Base64.NO_WRAP)
 
+        val firstUserText = if (history.isEmpty()) userPrompt else history[0].first
         val payload = JSONObject().apply {
             put("model", resolvedModel)
             put("max_tokens", maxTokens)
@@ -145,7 +147,7 @@ object VisionAiClient {
                                     put(
                                         JSONObject().apply {
                                             put("type", "text")
-                                            put("text", userPrompt)
+                                            put("text", firstUserText)
                                         }
                                     )
                                     put(
@@ -164,6 +166,34 @@ object VisionAiClient {
                             )
                         }
                     )
+                    if (history.isNotEmpty()) {
+                        put(
+                            JSONObject().apply {
+                                put("role", "assistant")
+                                put("content", history[0].second)
+                            }
+                        )
+                        for (i in 1 until history.size) {
+                            put(
+                                JSONObject().apply {
+                                    put("role", "user")
+                                    put("content", history[i].first)
+                                }
+                            )
+                            put(
+                                JSONObject().apply {
+                                    put("role", "assistant")
+                                    put("content", history[i].second)
+                                }
+                            )
+                        }
+                        put(
+                            JSONObject().apply {
+                                put("role", "user")
+                                put("content", userPrompt)
+                            }
+                        )
+                    }
                 }
             )
         }

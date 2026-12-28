@@ -5,12 +5,18 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
+import android.graphics.Matrix
 import android.graphics.Paint
+import android.media.ExifInterface
+import android.os.Build
 import com.xgglass.core.CaptureQuality
+import com.xgglass.core.ColorIdentifierMath
+import com.xgglass.core.ColorResult
 import com.xgglass.core.CropUpscaleOptions
 import com.xgglass.core.ImageFilterMath
 import com.xgglass.core.LowVisionFilter
 import com.xgglass.core.classifyCaptureQuality
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -183,6 +189,125 @@ object AndroidImageProcessor {
         } finally {
             bitmap.recycle()
         }
+    }
+
+    fun identifyCenterColor(jpegBytes: ByteArray): ColorResult? {
+        if (jpegBytes.isEmpty()) return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (bounds.outWidth / sample > 128 || bounds.outHeight / sample > 128) {
+            sample *= 2
+        }
+        val decoded = BitmapFactory.decodeByteArray(
+            jpegBytes,
+            0,
+            jpegBytes.size,
+            BitmapFactory.Options().apply { inSampleSize = sample },
+        ) ?: return null
+        val rotationDeg = readExifRotationDegrees(jpegBytes)
+        val upright = if (rotationDeg != 0) {
+            val matrix = Matrix().apply { postRotate(rotationDeg.toFloat()) }
+            Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+        } else {
+            decoded
+        }
+        return try {
+            val w = upright.width
+            val h = upright.height
+            if (w <= 0 || h <= 0) return null
+            val pixels = IntArray(w * h)
+            upright.getPixels(pixels, 0, w, 0, 0, w, h)
+            ColorIdentifierMath.identifyFromArgbPixels(pixels, w, h)
+        } finally {
+            if (upright !== decoded) upright.recycle()
+            decoded.recycle()
+        }
+    }
+
+    fun cropCenterForItem(jpegBytes: ByteArray): ByteArray {
+        if (jpegBytes.isEmpty()) return jpegBytes
+        val original = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size)
+            ?: return jpegBytes
+        val rotationDeg = readExifRotationDegrees(jpegBytes)
+        val upright = if (rotationDeg != 0) {
+            val matrix = Matrix().apply { postRotate(rotationDeg.toFloat()) }
+            Bitmap.createBitmap(original, 0, 0, original.width, original.height, matrix, true)
+        } else {
+            original
+        }
+        return try {
+            val cropW = (upright.width * 0.55f).toInt().coerceIn(1, upright.width)
+            val cropH = (upright.height * 0.55f).toInt().coerceIn(1, upright.height)
+            val startX = ((upright.width - cropW) / 2).coerceAtLeast(0)
+            val startY = ((upright.height - cropH) / 2).coerceAtLeast(0)
+            val cropped = Bitmap.createBitmap(upright, startX, startY, cropW, cropH)
+            try {
+                val maxDim = maxOf(cropped.width, cropped.height)
+                val scaled = if (maxDim > 800) {
+                    val scale = 800f / maxDim.toFloat()
+                    val targetW = (cropped.width * scale).toInt().coerceIn(1, 800)
+                    val targetH = (cropped.height * scale).toInt().coerceIn(1, 800)
+                    Bitmap.createScaledBitmap(cropped, targetW, targetH, true)
+                } else {
+                    cropped
+                }
+                try {
+                    val encoded = ByteArrayOutputStream().use { out ->
+                        scaled.compress(Bitmap.CompressFormat.JPEG, 85, out)
+                        out.toByteArray()
+                    }
+                    if (encoded.isNotEmpty()) encoded else jpegBytes
+                } finally {
+                    if (scaled !== cropped && scaled !== upright && scaled !== original) {
+                        scaled.recycle()
+                    }
+                }
+            } finally {
+                if (cropped !== upright && cropped !== original) cropped.recycle()
+            }
+        } finally {
+            if (upright !== original) upright.recycle()
+            original.recycle()
+        }
+    }
+
+    internal fun readExifRotationDegrees(jpegBytes: ByteArray): Int {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return 0
+        if (!hasExifApp1(jpegBytes)) return 0
+        return runCatching {
+            val exif = ExifInterface(ByteArrayInputStream(jpegBytes))
+            when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                ExifInterface.ORIENTATION_ROTATE_90 -> 90
+                ExifInterface.ORIENTATION_ROTATE_180 -> 180
+                ExifInterface.ORIENTATION_ROTATE_270 -> 270
+                else -> 0
+            }
+        }.getOrDefault(0)
+    }
+
+    private fun hasExifApp1(jpegBytes: ByteArray): Boolean {
+        if (jpegBytes.size < 4 || (jpegBytes[0].toInt() and 0xFF) != 0xFF || (jpegBytes[1].toInt() and 0xFF) != 0xD8) {
+            return false
+        }
+        val limit = minOf(jpegBytes.size - 1, 128)
+        var i = 2
+        while (i < limit) {
+            if ((jpegBytes[i].toInt() and 0xFF) != 0xFF) break
+            val marker = jpegBytes[i + 1].toInt() and 0xFF
+            if (marker == 0xFF) {
+                i += 1
+                continue
+            }
+            if (marker == 0xE1) return true
+            if (marker == 0xDA || marker == 0xD9) return false
+            if (i + 3 >= jpegBytes.size) return false
+            val segLen = ((jpegBytes[i + 2].toInt() and 0xFF) shl 8) or (jpegBytes[i + 3].toInt() and 0xFF)
+            if (segLen < 2) return false
+            i += 2 + segLen
+        }
+        return false
     }
 
     private fun contrastMatrix(contrast: Float, saturation: Float): ColorMatrix = ColorMatrix().apply {

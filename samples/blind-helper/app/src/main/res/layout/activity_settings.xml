@@ -385,6 +385,28 @@
             android:text="Hardware button shortcuts (Volume Up: Voice, Volume Down: Describe, Long-press: Obstacle)"
             android:textSize="14sp" />
 
+        <Switch
+            android:id="@+id/swAutoConnect"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:contentDescription="Toggle auto-connect to simulator on app launch"
+            android:paddingTop="4dp"
+            android:paddingBottom="4dp"
+            android:text="Auto-connect on launch (skip tapping Connect)"
+            android:textSize="14sp" />
+
+        <Switch
+            android:id="@+id/swDocFraming"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:contentDescription="Toggle audio document framing guide before Read Text, Banknote, and Expiry"
+            android:paddingTop="4dp"
+            android:paddingBottom="4dp"
+            android:text="Audio document framing guide (before Read Text, Banknote, Expiry)"
+            android:textSize="14sp" />
+
         <!-- Safety & power -->
         <TextView
             android:layout_width="match_parent"
@@ -416,6 +438,17 @@
             android:paddingTop="4dp"
             android:paddingBottom="4dp"
             android:text="Stillness power-saver (reduce check rate while standing still)"
+            android:textSize="14sp" />
+
+        <Switch
+            android:id="@+id/swQuietObstacle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:contentDescription="Toggle quiet haptic-only obstacle alerts with beeps and vibration and no speech"
+            android:paddingTop="4dp"
+            android:paddingBottom="4dp"
+            android:text="Quiet / haptic-only obstacle alerts (beeps &amp; vibration, no speech)"
             android:textSize="14sp" />
 
         <!-- Backend indicator: shows which object-detection backend is actually in use -->

@@ -46,8 +46,11 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var spVerbosity: Spinner
     private lateinit var swEarcons: Switch
     private lateinit var swVolumeShortcuts: Switch
+    private lateinit var swAutoConnect: Switch
+    private lateinit var swDocFraming: Switch
     private lateinit var swOfflineFallback: Switch
     private lateinit var swPowerSaver: Switch
+    private lateinit var swQuietObstacle: Switch
     private lateinit var tvBackend: TextView
     private lateinit var tvBackendHint: TextView
     private lateinit var btnSaveSettings: Button
@@ -115,8 +118,11 @@ class SettingsActivity : AppCompatActivity() {
             spVerbosity = findViewById(R.id.spVerbosity)
             swEarcons = findViewById(R.id.swEarcons)
             swVolumeShortcuts = findViewById(R.id.swVolumeShortcuts)
+            swAutoConnect = findViewById(R.id.swAutoConnect)
+            swDocFraming = findViewById(R.id.swDocFraming)
             swOfflineFallback = findViewById(R.id.swOfflineFallback)
             swPowerSaver = findViewById(R.id.swPowerSaver)
+            swQuietObstacle = findViewById(R.id.swQuietObstacle)
             tvBackend = findViewById(R.id.tvBackend)
             tvBackendHint = findViewById(R.id.tvBackendHint)
             btnSaveSettings = findViewById(R.id.btnSaveSettings)
@@ -284,10 +290,13 @@ class SettingsActivity : AppCompatActivity() {
             // Load audio earcons & hardware button shortcut toggles
             swEarcons.isChecked = settingsManager.getEarconsEnabled()
             swVolumeShortcuts.isChecked = settingsManager.getVolumeShortcutsEnabled()
+            swAutoConnect.isChecked = settingsManager.getAutoConnectEnabled()
+            swDocFraming.isChecked = settingsManager.getDocFramingEnabled()
 
             // Load safety & power toggles
             swOfflineFallback.isChecked = settingsManager.getOfflineFallbackEnabled()
             swPowerSaver.isChecked = settingsManager.getPowerSaverEnabled()
+            swQuietObstacle.isChecked = settingsManager.getQuietObstacleEnabled()
 
             // Render the backend indicator from the effective detection model.
             // Read-only reflection of the shared [com.example.xgglassapp.Indicator] helpers
@@ -363,8 +372,11 @@ class SettingsActivity : AppCompatActivity() {
             )
             settingsManager.setEarconsEnabled(swEarcons.isChecked)
             settingsManager.setVolumeShortcutsEnabled(swVolumeShortcuts.isChecked)
+            settingsManager.setAutoConnectEnabled(swAutoConnect.isChecked)
+            settingsManager.setDocFramingEnabled(swDocFraming.isChecked)
             settingsManager.setOfflineFallbackEnabled(swOfflineFallback.isChecked)
             settingsManager.setPowerSaverEnabled(swPowerSaver.isChecked)
+            settingsManager.setQuietObstacleEnabled(swQuietObstacle.isChecked)
             runCatching {
                 renderDetectionBackend(tvBackend, tvBackendHint, savedDetection)
             }

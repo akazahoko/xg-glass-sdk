@@ -1038,4 +1038,253 @@ class VisionAssistCoreTest {
 
         assertEquals(AssistMode.ASK_QA, IntentParser.parse("what is the price of set A?").mode)
     }
+
+    @Test
+    fun `intent parser handles repeat last, follow up, help, quiet mode, and identify item`() {
+        // REPEAT_LAST
+        assertEquals(AssistMode.REPEAT_LAST, IntentParser.parse("repeat last").mode)
+        assertEquals(AssistMode.REPEAT_LAST, IntentParser.parse("repeat answer").mode)
+        assertEquals(AssistMode.REPEAT_LAST, IntentParser.parse("say that again").mode)
+        assertEquals(AssistMode.REPEAT_LAST, IntentParser.parse("what did you say").mode)
+        assertEquals(AssistMode.REPEAT_LAST, IntentParser.parse("repeat").mode)
+        assertEquals(AssistMode.REPEAT_LAST, IntentParser.parse("Repeat please.").mode)
+        assertEquals(AssistMode.REPEAT_LAST, IntentParser.parse("講多次").mode)
+        assertEquals(AssistMode.REPEAT_LAST, IntentParser.parse("再講一次").mode)
+        assertEquals(AssistMode.REPEAT_LAST, IntentParser.parse("重讀").mode)
+        // Existing RETRY behavior preserved
+        assertEquals(AssistMode.RETRY, IntentParser.parse("repeat that").mode)
+        assertEquals(AssistMode.RETRY, IntentParser.parse("try again").mode)
+        assertEquals(AssistMode.RETRY, IntentParser.parse("wrong answer, retake").mode)
+
+        // FOLLOW_UP
+        val fuEn = IntentParser.parse("follow up: is it spicy?")
+        assertEquals(AssistMode.FOLLOW_UP, fuEn.mode)
+        assertEquals("is it spicy?", fuEn.targetObject)
+
+        val fuHyphen = IntentParser.parse("follow-up what is the calorie count")
+        assertEquals(AssistMode.FOLLOW_UP, fuHyphen.mode)
+        assertEquals("what is the calorie count", fuHyphen.targetObject)
+
+        val fuAsk = IntentParser.parse("ask follow up")
+        assertEquals(AssistMode.FOLLOW_UP, fuAsk.mode)
+        assertNull(fuAsk.targetObject)
+
+        val fuMore = IntentParser.parse("more about that")
+        assertEquals(AssistMode.FOLLOW_UP, fuMore.mode)
+        assertNull(fuMore.targetObject)
+
+        val fuYue = IntentParser.parse("繼續問，有幾多卡路里？")
+        assertEquals(AssistMode.FOLLOW_UP, fuYue.mode)
+        assertEquals("有幾多卡路里？", fuYue.targetObject)
+
+        assertEquals(AssistMode.FOLLOW_UP, IntentParser.parse("追問").mode)
+        assertEquals(AssistMode.FOLLOW_UP, IntentParser.parse("再問").mode)
+
+        // HELP
+        assertEquals(AssistMode.HELP, IntentParser.parse("help").mode)
+        assertEquals(AssistMode.HELP, IntentParser.parse("what can you do?").mode)
+        assertEquals(AssistMode.HELP, IntentParser.parse("what can i say").mode)
+        assertEquals(AssistMode.HELP, IntentParser.parse("voice commands").mode)
+        assertEquals(AssistMode.HELP, IntentParser.parse("有咩功能").mode)
+        assertEquals(AssistMode.HELP, IntentParser.parse("點用").mode)
+        assertEquals(AssistMode.HELP, IntentParser.parse("功能清單").mode)
+        // "help me find ..." still routes to FIND_OBJECT
+        assertEquals(AssistMode.FIND_OBJECT, IntentParser.parse("help me find keys").mode)
+
+        // SET_QUIET_MODE
+        for (phrase in listOf("quiet mode", "silent mode", "haptic only", "mute obstacle", "靜音模式", "震動模式")) {
+            val parsed = IntentParser.parse(phrase)
+            assertEquals(AssistMode.SET_QUIET_MODE, parsed.mode, "Expected SET_QUIET_MODE for '$phrase'")
+            assertEquals(true, parsed.quietMode, "Expected quietMode=true for '$phrase'")
+        }
+        for (phrase in listOf("voice alerts", "unmute obstacle", "normal audio", "loud mode", "開返語音", "取消靜音")) {
+            val parsed = IntentParser.parse(phrase)
+            assertEquals(AssistMode.SET_QUIET_MODE, parsed.mode, "Expected SET_QUIET_MODE for '$phrase'")
+            assertEquals(false, parsed.quietMode, "Expected quietMode=false for '$phrase'")
+        }
+
+        // IDENTIFY_ITEM
+        for (phrase in listOf("what color is this", "what colour is my shirt", "what am i holding", "identify this", "identify item", "咩色", "咩顏色", "我揸住咩", "呢個係咩")) {
+            assertEquals(AssistMode.IDENTIFY_ITEM, IntentParser.parse(phrase).mode, "Expected IDENTIFY_ITEM for '$phrase'")
+        }
+        // Pointing check stays ENLARGE (checked before IDENTIFY_ITEM)
+        assertEquals(AssistMode.ENLARGE, IntentParser.parse("what am i pointing at").mode)
+        // Default QA preserved
+        assertEquals(AssistMode.ASK_QA, IntentParser.parse("what is the price of set A?").mode)
+        assertNull(IntentParser.parse("what is the price of set A?").quietMode)
+    }
+
+    @Test
+    fun `conversation context handles defensive copies, image switch, turn cap, ttl, and clear`() {
+        val ctx = ConversationContext(maxTurns = 3, ttlMs = 60_000L)
+        assertFalse(ctx.hasActiveSession(0L))
+        assertNull(ctx.activeImageBytes(0L))
+        assertTrue(ctx.activeHistory(0L).isEmpty())
+
+        val img1 = byteArrayOf(1, 2, 3, 4)
+        ctx.record(img1, "q1", "a1", nowMs = 1_000L)
+        // Mutating caller array must not affect stored bytes
+        img1[0] = 99
+        assertTrue(ctx.hasActiveSession(1_000L))
+        assertEquals(1, assertNotNull(ctx.activeImageBytes(1_000L))[0].toInt())
+        assertEquals(listOf("q1" to "a1"), ctx.activeHistory(1_000L))
+
+        val img1Same = byteArrayOf(1, 2, 3, 4)
+        ctx.record(img1Same, "q2", "a2", nowMs = 20_000L)
+        ctx.record(img1Same, "q3", "a3", nowMs = 40_000L)
+        ctx.record(img1Same, "q4", "a4", nowMs = 50_000L)
+        // Capped at maxTurns = 3 (q1 evicted)
+        assertEquals(listOf("q2" to "a2", "q3" to "a3", "q4" to "a4"), ctx.activeHistory(50_000L))
+
+        // At t = 85_000: q2 (age 65_000 > 60_000) expires; q3 and q4 remain
+        assertTrue(ctx.hasActiveSession(85_000L))
+        assertEquals(listOf("q3" to "a3", "q4" to "a4"), ctx.activeHistory(85_000L))
+        assertNotNull(ctx.activeImageBytes(85_000L))
+
+        // Recording a different image resets turns
+        val img2 = byteArrayOf(5, 6, 7, 8)
+        ctx.record(img2, "newQ", "newA", nowMs = 90_000L)
+        assertEquals(listOf("newQ" to "newA"), ctx.activeHistory(90_000L))
+        assertEquals(5, assertNotNull(ctx.activeImageBytes(90_000L))[0].toInt())
+
+        // Exactly at TTL boundary (age == 60_000) still active; past TTL (60_001) expires completely
+        assertTrue(ctx.hasActiveSession(150_000L))
+        assertFalse(ctx.hasActiveSession(150_001L))
+        assertNull(ctx.activeImageBytes(150_001L))
+        assertTrue(ctx.activeHistory(150_001L).isEmpty())
+
+        // Manual clear
+        ctx.record(img2, "q", "a", nowMs = 200_000L)
+        assertTrue(ctx.hasActiveSession(200_000L))
+        ctx.clear()
+        assertFalse(ctx.hasActiveSession(200_000L))
+        assertNull(ctx.activeImageBytes(200_000L))
+        assertTrue(ctx.activeHistory(200_000L).isEmpty())
+    }
+
+    @Test
+    fun `document framing math classifies all directions and blur`() {
+        val noText = DocumentFramingMath.assess(emptyList())
+        assertEquals(FramingDirection.NO_TEXT, noText.direction)
+        assertFalse(noText.isReady)
+        assertEquals(0, noText.textBoxCount)
+        assertNull(noText.unionBox)
+
+        // Too wide (>= 0.94)
+        assertEquals(
+            FramingDirection.MOVE_BACK,
+            DocumentFramingMath.assess(listOf(BoundingBoxNorm(0.03f, 0.25f, 0.97f, 0.75f))).direction,
+        )
+        // Too tall (>= 0.94)
+        assertEquals(
+            FramingDirection.MOVE_BACK,
+            DocumentFramingMath.assess(listOf(BoundingBoxNorm(0.25f, 0.03f, 0.75f, 0.97f))).direction,
+        )
+        // Touching edge while spanning wide
+        assertEquals(
+            FramingDirection.MOVE_BACK,
+            DocumentFramingMath.assess(listOf(BoundingBoxNorm(0.01f, 0.30f, 0.75f, 0.70f))).direction,
+        )
+        // Too small (max(w, h) < 0.25)
+        assertEquals(
+            FramingDirection.MOVE_CLOSER,
+            DocumentFramingMath.assess(listOf(BoundingBoxNorm(0.42f, 0.42f, 0.58f, 0.58f))).direction,
+        )
+        // Off-center left (narrow box near edge should MOVE_LEFT, not MOVE_BACK)
+        assertEquals(
+            FramingDirection.MOVE_LEFT,
+            DocumentFramingMath.assess(listOf(BoundingBoxNorm(0.01f, 0.30f, 0.29f, 0.70f))).direction,
+        )
+        // Off-center right
+        assertEquals(
+            FramingDirection.MOVE_RIGHT,
+            DocumentFramingMath.assess(listOf(BoundingBoxNorm(0.70f, 0.30f, 0.95f, 0.70f))).direction,
+        )
+        // Off-center up
+        assertEquals(
+            FramingDirection.MOVE_UP,
+            DocumentFramingMath.assess(listOf(BoundingBoxNorm(0.30f, 0.05f, 0.70f, 0.35f))).direction,
+        )
+        // Off-center down
+        assertEquals(
+            FramingDirection.MOVE_DOWN,
+            DocumentFramingMath.assess(listOf(BoundingBoxNorm(0.30f, 0.65f, 0.70f, 0.95f))).direction,
+        )
+        // Centered but blurry
+        val blurry = DocumentFramingMath.assess(
+            listOf(BoundingBoxNorm(0.20f, 0.25f, 0.80f, 0.75f)),
+            sharpnessScore = 12f,
+        )
+        assertEquals(FramingDirection.HOLD_STEADY, blurry.direction)
+        assertFalse(blurry.isReady)
+
+        // Centered, crisp, multiple boxes -> union box computed and READY
+        val ready = DocumentFramingMath.assess(
+            listOf(
+                BoundingBoxNorm(0.22f, 0.25f, 0.55f, 0.45f),
+                BoundingBoxNorm(0.30f, 0.50f, 0.78f, 0.75f),
+            ),
+            sharpnessScore = 40f,
+        )
+        assertEquals(FramingDirection.READY, ready.direction)
+        assertTrue(ready.isReady)
+        assertEquals(2, ready.textBoxCount)
+        assertEquals(BoundingBoxNorm(0.22f, 0.25f, 0.78f, 0.75f), ready.unionBox)
+    }
+
+    @Test
+    fun `color identifier math maps 12 colors, ignores border and transparency, and guards inputs`() {
+        assertNull(ColorIdentifierMath.identifyFromArgbPixels(IntArray(0), 0, 0))
+        assertNull(ColorIdentifierMath.identifyFromArgbPixels(IntArray(4), 3, 3))
+        assertNull(ColorIdentifierMath.identifyFromArgbPixels(IntArray(100) { 0x00FF0000 }, 10, 10))
+
+        fun solidImage(argb: Int, w: Int = 10, h: Int = 10): IntArray = IntArray(w * h) { argb }
+
+        val cases = listOf(
+            Triple(0xFF000000.toInt(), "black", "黑色"),
+            Triple(0xFFFFFFFF.toInt(), "white", "白色"),
+            Triple(0xFF808080.toInt(), "gray", "灰色"),
+            Triple(0xFFFF0000.toInt(), "red", "紅色"),
+            Triple(0xFFFFA500.toInt(), "orange", "橙色"),
+            Triple(0xFFFFFF00.toInt(), "yellow", "黃色"),
+            Triple(0xFF00C800.toInt(), "green", "綠色"),
+            Triple(0xFF00FFFF.toInt(), "cyan", "淺藍色"),
+            Triple(0xFF0000FF.toInt(), "blue", "藍色"),
+            Triple(0xFF800080.toInt(), "purple", "紫色"),
+            Triple(0xFFFFC0CB.toInt(), "pink", "粉紅色"),
+            Triple(0xFF8B4513.toInt(), "brown", "啡色"),
+        )
+        for ((argb, en, yue) in cases) {
+            val res = assertNotNull(ColorIdentifierMath.identifyFromArgbPixels(solidImage(argb), 10, 10), "Null for $en")
+            assertEquals(en, res.englishName, "Expected $en for 0x${argb.toUInt().toString(16)}")
+            assertEquals(yue, res.cantoneseName, "Expected $yue for 0x${argb.toUInt().toString(16)}")
+            assertTrue(res.hexApprox.startsWith("#") && res.hexApprox.length == 7)
+        }
+
+        val black = assertNotNull(ColorIdentifierMath.identifyFromArgbPixels(solidImage(0xFF000000.toInt()), 10, 10))
+        assertTrue(black.isDark)
+        assertFalse(black.isLight)
+        assertEquals("#000000", black.hexApprox)
+
+        val white = assertNotNull(ColorIdentifierMath.identifyFromArgbPixels(solidImage(0xFFFFFFFF.toInt()), 10, 10))
+        assertFalse(white.isDark)
+        assertTrue(white.isLight)
+        assertEquals("#FFFFFF", white.hexApprox)
+
+        // Outer border is red, center 36%x36% is blue (with some transparent center pixels ignored)
+        val w = 10
+        val h = 10
+        val mixed = IntArray(w * h) { idx ->
+            val x = idx % w
+            val y = idx / w
+            when {
+                x in 3..6 && y in 3..6 && (x + y) % 2 == 0 -> 0x0000FF00 // transparent green
+                x in 3..6 && y in 3..6 -> 0xFF0000FF.toInt() // blue
+                else -> 0xFFFF0000.toInt() // red border
+            }
+        }
+        val mixedRes = assertNotNull(ColorIdentifierMath.identifyFromArgbPixels(mixed, w, h))
+        assertEquals("blue", mixedRes.englishName)
+        assertEquals("#0000FF", mixedRes.hexApprox)
+    }
 }

@@ -80,6 +80,7 @@ class MainActivity : AppCompatActivity() {
     private var stateJob: Job? = null
     private var eventsJob: Job? = null
     private var settingsManager: SettingsManager? = null
+    private var hasAutoConnected = false
     private var volumeDownLongPressed = false
     @Volatile
     private var lastPreviewAtMs: Long = 0L
@@ -194,11 +195,17 @@ class MainActivity : AppCompatActivity() {
         TestPhotoStore.loadBytesOrNull()?.let { bytes ->
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let(::showPreview)
         }
+
+        if (settingsManager?.getAutoConnectEnabled() == true && !hasAutoConnected) {
+            hasAutoConnected = true
+            btnConnect.post { if (client == null && !isFinishing) connectSimulator() }
+        }
     }
 
     override fun onResume() {
         super.onResume()
         entry.clearRuntimeSensitivityOverride()
+        entry.clearRuntimeQuietOverride()
         val activeClient = client
         if (activeClient != null) {
             val enabled = settingsManager?.getWakeWordEnabled() == true

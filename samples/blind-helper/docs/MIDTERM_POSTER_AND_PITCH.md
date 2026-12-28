@@ -3,7 +3,7 @@
 > **Project:** HKUST ECE Final Year Project (**MZ02**) — *xg.glass: Unified Smart Glasses Development SDK* (Reference App: **Blind Helper**)  
 > **Supervisor:** Prof. Zili Meng (`zilim@ust.hk`)  
 > **Team:** CHAU Sai Fung (`21065388`) · CHEUNG Chin Ho (`21065338`) · FONG Ka Po (`21057628`)  
-> **Data Snapshot:** 2026-12-28 (`main` @ `202d051`, refreshed `OV70` 3-video benchmark)  
+> **Data Snapshot:** 2026-12-28 (`main` @ `202d051` + 5 eyes-free UX upgrades, refreshed `OV70` 3-video benchmark)  
 > **Milestones:** **13 Jan 2027 (23:59)** upload progress report & poster (FYPMS) · **25 Jan 2027** poster stands ready (LTK/LTJ communal area) · **27 Jan 2027 (before 1:00 PM)** print & mount poster (up to HKD 200 reimbursed) · **27 Jan 2027 (1:45 PM reg · 2:00–5:30 PM, LTK)** ~5-minute pitch
 
 > **Privacy & Hygiene Note:** Contains zero API keys, secrets, or consumer phone brand/model names. All benchmark citations match [`benchmark_summary.md`](../benchmarks/results/benchmark_summary.md) and [`obstacle_benchmark_summary.md`](../benchmarks/results/obstacle_benchmark_summary.md) verbatim.
@@ -29,23 +29,22 @@
 |  HKUST ECE FYP MZ02  |  xg.glass: Unified Smart Glasses Development SDK     |
 |  Reference App: Blind Helper (Offline-First Assistive Vision)               |
 |  CHAU Sai Fung (21065388) · CHEUNG Chin Ho (21065338) · FONG Ka Po (21057628)|
-|  Supervisor: Prof. Zili Meng (zilim@ust.hk)  |  QR -> Repo / Demo Video     |
+|  Supervisor: Prof. Zili Meng (zilim@ust.hk)  |  QR -> GitHub Repo / Docs    |
 +-------------------------+-------------------------+-------------------------+
 |  COLUMN 1 (~32%)        |  COLUMN 2 (~34%)        |  COLUMN 3 (~34%)        |
 |                         |                         |                         |
 |  [1] PROBLEM &          |  [3] BLIND HELPER       |  [5] BENCHMARK          |
-|      MOTIVATION         |      14-COMMAND GRID    |      HIGHLIGHTS         |
-|  - Why unified SDK      |  - 7x2 even capability  |  - Table A: 6-Model     |
-|  - Why offline-first    |    grid (exact titles   |    Vision AI (60 calls) |
-|  - Why HK localized     |    + online/offline)    |  - Table B: 3-Video     |
-|                         |                         |    Offline Obstacle     |
-|  [2] UNIFIED SDK        |  [4] SAFETY & HK        |    (12/12 runs, 0 errs) |
-|      ARCHITECTURE       |      LOCALIZATION       |  - CALLOUT: OV70 Fix &  |
-|  - Mermaid flowchart TD |  - 3-tier barge-in TTS  |    Semantic Win vs COCO |
-|  - 4-adapter portability|  - TTC + drop-off       |  - Key eng. fixes       |
-|  - Bundled models       |  - Auto-offline fallback|                         |
-|    (7 assets, offline)  |  - Cantonese / HKD /    |  [6] REAL-PHONE SCREEN  |
-|                         |    Crosswalk / No VPN   |      PLACEHOLDERS (4x)  |
+|      MOTIVATION         |      16-COMMAND GRID    |      HIGHLIGHTS         |
+|  - Why unified SDK      |  - 16-row compact table |  - Table A: 6-Model     |
+|  - Why offline-first    |    + 5 UX upgrades      |    Vision AI (60 calls) |
+|  - Why HK localized     |                         |  - Table B: 3-Video     |
+|                         |  [4] SAFETY & HK        |    Offline Obstacle     |
+|  [2] UNIFIED SDK        |      LOCALIZATION       |    (12/12 runs, 0 errs) |
+|      ARCHITECTURE       |  - 3-tier barge-in TTS  |  - Before/After OV70    |
+|  - Mermaid flowchart TD |  - Quiet/haptic mode    |    Mini-Banner + Callout|
+|  - 4-adapter portability|  - TTC + drop-off       |                         |
+|  - Bundled models       |  - Cantonese / HKD /    |  [6] REAL-PHONE SCREEN  |
+|  - Obj 1-4 Progress     |    Crosswalk / No VPN   |      PLACEHOLDERS (4x)  |
 |                         |                         |                         |
 |                         |                         |  [7] NEXT STEPS         |
 |                         |                         |      (PHASE C ROADMAP)  |
@@ -65,7 +64,7 @@
 - **Subtitle:** *Write Once, Run Across Smart Glasses — Showcased with **Blind Helper**, an Offline-First Bilingual Assistive App*
 - **Authors:** `CHAU Sai Fung (21065388)  |  CHEUNG Chin Ho (21065338)  |  FONG Ka Po (21057628)`
 - **Supervisor:** `Prof. Zili Meng (zilim@ust.hk)`
-- **Corner Badge:** `[QR CODE PLACEHOLDER: Repo / Demo Reel]` *(label: "Scan for SDK Docs & Demo Video")*
+- **Corner Badge:** Real Navy `#003366` QR code (`figures/qr_repo.png`) → `https://github.com/akazahoko/xg-glass-sdk` *(label: "Scan: GitHub Repo & SDK Docs")*
 
 ---
 
@@ -80,7 +79,7 @@
 
 **Key Milestone Snapshot (At a Glance):**
 - **4** hardware/simulator adapters wired to one `GlassesClient` contract
-- **14** eyes-free Blind Helper commands (7 even rows)
+- **16** eyes-free Blind Helper commands (8 even rows)
 - **7** bundled offline AI assets (uncompressed `.tflite` + `.task` + labels)
 - **60/60** cloud Vision AI benchmark calls + **12/12** offline obstacle runs (`0` errors)
 
@@ -93,7 +92,7 @@
 ```mermaid
 flowchart TD
     subgraph APP["Reference App Layer (samples/blind-helper)"]
-        BH["BlindHelperEntry (14 Commands)"]
+        BH["BlindHelperEntry (16 Commands)"]
         UI["MainActivity + SettingsActivity (TalkBack & Green Overlay)"]
         SM["SettingsManager (SharedPreferences, No Hardcoded Keys)"]
     end
@@ -120,7 +119,7 @@ flowchart TD
         SP["SpatialMath + DepthAnalyzer + ApproachTracker"]
         PP["YoloPostProcessor + SsdPostProcessor"]
         FM["ObjectFinderMath + ObjectLocatorParser + HandPointerMath"]
-        UX["IntentParser + WakeWordMatcher + SpatialAudioPcm"]
+        UX["IntentParser + WakeWordMatcher + ConversationContext + DocumentFramingMath + ColorIdentifierMath"]
         IM["ImageFilterMath + CaptureQuality + StillnessDetector + RetryPolicy"]
     end
 
@@ -155,28 +154,30 @@ flowchart TD
 
 ---
 
-### 1.4 Column 2 — Blind Helper 14-Command Capability Grid
+### 1.4 Column 2 — Blind Helper 16-Command Capability Grid
 
-*(Matches exact 14 `UniversalCommand` entries in `BlindHelperEntry.kt`, rendered in a 7 × 2 visual card grid on the poster.)*
+*(Matches exact 16 `UniversalCommand` entries in `BlindHelperEntry.kt`, rendered in a compact 16-row table on the poster.)*
 
 | # | Command Title (`id`) | Mode / Execution | Concise Poster Description |
 |---:|---|---|---|
 | 1 | **Speak Welcome (Test TTS)** (`speak_welcome`) | Offline | EN / HK Cantonese voice & audio-path sanity check |
 | 2 | **Describe Scene** (`describe_scene`) | Cloud + Offline Fallback | Concise layout & obstacle summary; falls back to `OV70` top-3 objects |
-| 3 | **Read Text** (`read_text`) | Hybrid (Smart OCR) | Fast ML Kit `zh+en` offline; escalates dense (`>150 chars`) or suspicious prices to Vision AI |
+| 3 | **Read Text** (`read_text`) | Hybrid (Smart OCR) | Fast ML Kit `zh+en` offline (+ optional Doc Framing); escalates dense/price typos to Vision AI |
 | 4 | **Enlarge View (2.2x)** (`enlarge_view`) | Hybrid + Filters | Voice-targeted or MediaPipe finger-pointing crop + 5 low-vision filters & 2-step upscale |
 | 5 | **Find Object (Radar)** (`find_object`) | Offline + Cloud Fallback | Live `OV70` tracking + stereo `"bib-bib"` homing (`centeredHits >= 2` lock-on); cloud check after 6 s |
-| 6 | **Ask Question (Voice)** (`ask_voice`) | Hybrid (Voice Q&A) | EN/Cantonese STT + intent routing (incl. live sensitivity & retry) + scene Q&A |
+| 6 | **Ask Question (Voice)** (`ask_voice`) | Hybrid (Voice Q&A) | EN/Cantonese STT + intent routing (`FOLLOW_UP`, `HELP`, `SET_QUIET_MODE`, `RETRY`, sensitivity) + Q&A |
 | 7 | **Traffic Light / Crosswalk** (`check_crosswalk`) | Cloud + Offline Fallback | HK pedestrian signal & zebra-crossing check with mandatory safety reminder |
-| 8 | **Banknote / Price Tag** (`check_currency`) | Cloud + Offline OCR | HKD banknotes (`$10–$1,000`), Octopus screens & tags; never guesses blurry digits |
-| 9 | **Expiry / Medicine Label** (`check_expiry`) | Cloud + Offline OCR | Reads `EXP` / `Best Before` / `此日期前最佳` & dosage; offline OCR retry |
+| 8 | **Banknote / Price Tag** (`check_currency`) | Cloud + Offline OCR | HKD banknotes (`$10–$1,000`), Octopus screens & tags (+ optional Doc Framing); never guesses |
+| 9 | **Expiry / Medicine Label** (`check_expiry`) | Cloud + Offline OCR | Reads `EXP` / `Best Before` / `此日期前最佳` & dosage (+ optional Doc Framing); OCR retry |
 | 10 | **Retry / Retake** (`retry_last`) | Hybrid | Re-runs last capture/query (`LastAction`) on user request or bad capture |
 | 11 | **Toggle Wake Word** (`toggle_wake_word`) | On-Device | Hands-free `"Hey Glass"` / `"你好眼鏡"` (7 EN + 6 Cantonese phrases; pauses while speaking) |
-| 12 | **Start Obstacle Mode** (`obstacle_start`) | Offline-First + Depth | Real-time 5-way hazards, fused distance, TTC alerts, drop-off check & stereo beacons |
+| 12 | **Start Obstacle Mode** (`obstacle_start`) | Offline-First + Depth | Real-time 5-way hazards, fused distance, TTC, drop-off, beacons & Quiet/Haptic-Only toggle |
 | 13 | **Stop Obstacle Mode** (`obstacle_stop`) | Local Control | Cleanly stops stream, awaits async depth job, releases TFLite & logs run summary |
 | 14 | **Stop Speaking** (`stop_audio`) | Local Control | Instant barge-in cancellation across TTS and active Find-Object Radar |
+| 15 | **Identify Item / Color** (`identify_item`) | Hybrid (Close-Up) | Center `55%` crop + offline 12-color HSV ID + Vision AI item/color/text; offline fallback |
+| 16 | **Repeat Last Answer** (`repeat_last`) | Local Control | Replays last spoken reply on tap or voice (`"repeat last"`, `"講多次"`) |
 
-**Extra Hands-Free Controls:** Tap (interrupt TTS; 1× Describe, 2× Read Text) · Long-press (toggle Obstacle Mode) · Volume Up / Headset (Voice Ask) · Volume Down (Describe; long-press Obstacle).
+**Extra Hands-Free & Eyes-Free UX:** Follow-Up Q&A (`3` turns / `60 s`) · Auto-Connect on launch · Voice Help (`"what can you do"`) · Quiet/Haptic-Only Obstacle Mode · Audio Document-Framing Guide · Close-Up Color/Item ID · Tap / Long-Press / Volume shortcuts / TalkBack / Earcons.
 
 ---
 
@@ -225,6 +226,8 @@ flowchart TD
 
 *Note: Urgent total reflects per-trial logged urgent events; `emulator-5554` numbers reflect host-CPU `x86_64` debug execution without mobile NPU/GPU delegates. Re-run on a physical `arm64-v8a` phone before final FYP report latency claims.*
 
+> **Before vs. After OV70 Fix Mini-Banner:** `0 → 14 Urgent + 18 Beacons` · `1.80 → 2.13 FPS (472.7 → 404.7 ms)` · `Closed Door / Escalator` vs `Refrigerator / Surfboard`
+>
 > **🏆 CALLOUT BOX — OV70 Tensor Fix & Semantic Win vs COCO / ML Kit**
 >
 > **Root-Cause Bug Caught by Benchmarking:** Previously, `AndroidYoloDetector` checked the end-to-end layout before standard `4+C`, misrouting `blind_nav_ov.tflite` (`[1, 106, 2100]`) and `yolov8n_float16.tflite` (`[1, 84, 8400]`) to `decodeEndToEnd()` — silently emitting **0 detections across 117 frames**. Pure-Kotlin `YoloPostProcessor.classifyOutputShape()` + `selectDetectionTensor()` fixed both models and sped OV70 up from **1.80 FPS / 472.7 ms → 2.13 FPS / 404.7 ms**, raising alerts from **0 → 14 urgent (12 obs, 2 TTC) & 18 side beacons** with **0 errors**.
@@ -265,7 +268,7 @@ Capture all 4 screenshots at native portrait resolution (`≥1080 px` wide), usi
 2. **Physical `arm64-v8a` Phone Benchmarks:** Re-run `run_obstacle_benchmark.py` across all 4 modes on real mobile hardware (with CPU/GPU/NPU delegate profiling) to replace emulator `x86_64` latency numbers.
 3. **Custom HKUST Campus Dataset:** Capture 20–30 s clips & photos across campus stairs, escalators, curbs, glass doors, wet-floor signs, and bilingual menus; evaluate accuracy, drop-off recall, and TTC timing.
 4. **Volunteer & NGO User Evaluation:** Conduct supervised usability sessions with visually impaired/blindfolded volunteers measuring task completion time, latency CDF, false-alarm rate, Cantonese clarity, and System Usability Scale (SUS).
-5. **Final SDK Polish & Packaging:** Finalize [`docs/vision-assist-sdk-api.md`](../../../docs/vision-assist-sdk-api.md), integration templates, and regression tests (`85` SDK unit tests at `202d051`; **`94`** including uncommitted polish tests: `71` core + `19` core-android + `4` xgglass_app_logic; `132` CLI pytest passed, `2` skipped).
+5. **Final SDK Polish & Packaging:** Finalize [`docs/vision-assist-sdk-api.md`](../../../docs/vision-assist-sdk-api.md), integration templates, and regression tests (**`98`** unit tests passing: `75` core + `19` core-android + `4` xgglass_app_logic; `132` CLI pytest passed, `2` skipped).
 
 ---
 
@@ -298,7 +301,7 @@ Capture all 4 screenshots at native portrait resolution (`≥1080 px` wide), usi
 
 - **Stage Cue:** Stand next to Column 1. Point to **Header Banner** → **Problem & Motivation**.
 - **Script (~100 words):**
-  > "Good afternoon, judges. We are Team MZ02 — Sai Fung, Chin Ho, and Ka Po — supervised by Prof. Zili Meng. Smart glasses promise hands-free independence for visually impaired users, but developers hit three walls today: every headset vendor has a different SDK; cloud-only AI is too slow, offline-fragile, and can hallucinate critical prices; and most global demos ignore Hong Kong Cantonese and local access constraints. Our project, **xg.glass**, is a unified Kotlin SDK built to write assistive smart-glasses apps once and run them offline-first everywhere. To prove it works end-to-end, we built **Blind Helper** — a 14-command bilingual assistive companion."
+  > "Good afternoon, judges. We are Team MZ02 — Sai Fung, Chin Ho, and Ka Po — supervised by Prof. Zili Meng. Smart glasses promise hands-free independence for visually impaired users, but developers hit three walls today: every headset vendor has a different SDK; cloud-only AI is too slow, offline-fragile, and can hallucinate critical prices; and most global demos ignore Hong Kong Cantonese and local access constraints. Our project, **xg.glass**, is a unified Kotlin SDK built to write assistive smart-glasses apps once and run them offline-first everywhere. To prove it works end-to-end, we built **Blind Helper** — a 16-command bilingual assistive companion."
 
 ---
 
@@ -312,7 +315,7 @@ Capture all 4 screenshots at native portrait resolution (`≥1080 px` wide), usi
 
 ### `1:45–3:00` · Live Demo Walkthrough of Blind Helper *(Speaker: CHAU Sai Fung)*
 
-- **Stage Cue:** Hold test device facing a prepared desk prop (water bottle, bilingual HK menu/price tag, mock HKD note, corridor banner). Keep volume clearly audible or mirror preview on laptop/tablet. Point briefly to **14-Command Grid** in Column 2.
+- **Stage Cue:** Hold test device facing a prepared desk prop (water bottle, bilingual HK menu/price tag, mock HKD note, corridor banner). Keep volume clearly audible or mirror preview on laptop/tablet. Point briefly to **16-Command Grid** in Column 2.
 - **Script (~155 words):**
   > "Let's walk through **Blind Helper** live — keeping in mind it's an assistive aid, never a replacement for a cane or guide dog. First, notice the hands-free UX: audio-first connect chime, TalkBack support, hardware Volume shortcuts, and wake phrases like `'Hey Glass'` or `'你好眼鏡'`.
   > **[Trigger 1 — Obstacle Mode (~25 s)]:** When I start Obstacle Mode, green boxes appear immediately with label, confidence, and fused approximate distance — offline, zero API cost. Objects on the side fire stereo `'bib-bib'` beacons; approaching hazards trigger urgent TTC alerts and double vibration; and urgent speech interrupts low-priority `'Path clear'` cues immediately.
@@ -335,7 +338,7 @@ Capture all 4 screenshots at native portrait resolution (`≥1080 px` wide), usi
 
 - **Stage Cue:** Point to **Next Steps (Phase C)** in Column 3 → **Footer**. All three team members step forward slightly for Q&A.
 - **Script (~95 words):**
-  > "Looking ahead to Phase C, our software foundation is complete — 14 commands, 4 wired adapters, and a passing unit-test suite. Next, we have four concrete goals before the final showcase: first, deploy and debug **physical Rokid, RayNeo, and INMO glasses** over real BLE/Wi-Fi links; second, re-run obstacle benchmarks on **physical `arm64-v8a` phones** to replace emulator CPU timings; third, collect a **custom HKUST campus dataset** of stairs, glass doors, and wet-floor signs; and fourth, run **structured volunteer evaluations** measuring latency CDF, false alarms, and Cantonese usability. Thank you — we're happy to take your questions!"
+  > "Looking ahead to Phase C, our software foundation is complete — 16 commands, 4 wired adapters, and a passing unit-test suite. Next, we have four concrete goals before the final showcase: first, deploy and debug **physical Rokid, RayNeo, and INMO glasses** over real BLE/Wi-Fi links; second, re-run obstacle benchmarks on **physical `arm64-v8a` phones** to replace emulator CPU timings; third, collect a **custom HKUST campus dataset** of stairs, glass doors, and wet-floor signs; and fourth, run **structured volunteer evaluations** measuring latency CDF, false alarms, and Cantonese usability. Thank you — we're happy to take your questions!"
 
 ---
 

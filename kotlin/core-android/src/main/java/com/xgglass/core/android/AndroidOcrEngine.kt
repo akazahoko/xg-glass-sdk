@@ -1,11 +1,13 @@
 package com.xgglass.core.android
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import com.xgglass.core.BoundingBoxNorm
 import com.xgglass.core.GlassesError
 import com.xgglass.core.OcrModel
 import com.xgglass.core.OcrOptions
@@ -124,6 +126,74 @@ object AndroidOcrEngine {
         } else {
             aiResult
         }
+    }
+
+    suspend fun detectTextBoxes(data: ByteArray): Result<List<BoundingBoxNorm>> {
+        if (data.isEmpty()) {
+            return Result.failure(
+                GlassesError.Transport("Text box detection failed: empty image bytes")
+            )
+        }
+        val bitmap = withContext(Dispatchers.Default) {
+            decodeSampledBitmap(data, maxDim = 640)
+        } ?: return Result.failure(
+            GlassesError.Transport("Failed to decode image bytes for text box detection")
+        )
+        val rotationDegrees = AndroidImageProcessor.readExifRotationDegrees(data)
+        return try {
+            val swapDims = rotationDegrees == 90 || rotationDegrees == 270
+            val uprightW = (if (swapDims) bitmap.height else bitmap.width).coerceAtLeast(1)
+            val uprightH = (if (swapDims) bitmap.width else bitmap.height).coerceAtLeast(1)
+            val inputImage = InputImage.fromBitmap(bitmap, rotationDegrees)
+            val boxes = suspendCancellableCoroutine<List<BoundingBoxNorm>> { cont ->
+                getChineseRecognizer().process(inputImage)
+                    .addOnSuccessListener { visionText ->
+                        if (cont.isActive) {
+                            val mapped = visionText.textBlocks.mapNotNull { block ->
+                                val rect = block.boundingBox ?: return@mapNotNull null
+                                val left = rect.left.coerceIn(0, uprightW)
+                                val top = rect.top.coerceIn(0, uprightH)
+                                val right = rect.right.coerceIn(0, uprightW)
+                                val bottom = rect.bottom.coerceIn(0, uprightH)
+                                if (right <= left || bottom <= top) return@mapNotNull null
+                                BoundingBoxNorm(
+                                    left = (left.toFloat() / uprightW).coerceIn(0f, 1f),
+                                    top = (top.toFloat() / uprightH).coerceIn(0f, 1f),
+                                    right = (right.toFloat() / uprightW).coerceIn(0f, 1f),
+                                    bottom = (bottom.toFloat() / uprightH).coerceIn(0f, 1f),
+                                )
+                            }
+                            cont.resume(mapped)
+                        }
+                    }
+                    .addOnFailureListener { e ->
+                        if (cont.isActive) cont.resumeWithException(e)
+                    }
+            }
+            Result.success(boxes)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Result.failure(GlassesError.Transport(e.message ?: "Text box detection failed", e))
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    private fun decodeSampledBitmap(data: ByteArray, maxDim: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (bounds.outWidth / sample > maxDim || bounds.outHeight / sample > maxDim) {
+            sample *= 2
+        }
+        return BitmapFactory.decodeByteArray(
+            data,
+            0,
+            data.size,
+            BitmapFactory.Options().apply { inSampleSize = sample },
+        )
     }
 
     private suspend fun runMlKit(data: ByteArray, useChinese: Boolean): Result<OcrResult> {
