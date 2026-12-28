@@ -22,6 +22,7 @@ import com.xgglass.core.DisplayImage
 import com.xgglass.core.DisplayImageOptions
 import com.xgglass.core.DisplayOptions
 import com.xgglass.core.DistanceLevel
+import com.xgglass.core.EarconType
 import com.xgglass.core.GlassesModel
 import com.xgglass.core.HapticPattern
 import com.xgglass.core.HorizontalZone
@@ -33,6 +34,7 @@ import com.xgglass.core.OcrModel
 import com.xgglass.core.OcrOptions
 import com.xgglass.core.PhotoQuality
 import com.xgglass.core.PlayAudioOptions
+import com.xgglass.core.ResponseVerbosity
 import com.xgglass.core.RetryPolicy
 import com.xgglass.core.SpatialAlert
 import com.xgglass.core.SpatialMath
@@ -42,6 +44,7 @@ import com.xgglass.core.VideoStreamOptions
 import com.xgglass.core.VideoStreamSession
 import com.xgglass.core.WakeWordConfig
 import com.xgglass.core.parseLowVisionFilter
+import com.xgglass.core.parseResponseVerbosity
 import com.xgglass.core.runWithRetryPrompt
 import com.xgglass.core.android.AndroidHaptics
 import com.xgglass.core.android.AndroidImageProcessor
@@ -151,6 +154,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                     AndroidHaptics.trigger(HapticPattern.SHORT_TAP)
                 }
                 freshCtx.log("Wake word \"${match.wakePhrase}\" detected")
+                playEarconAsync(freshCtx, EarconType.LISTENING)
                 val trailing = match.trailingCommand
                 if (!trailing.isNullOrBlank()) {
                     handleVoiceQuery(freshCtx, trailing)
@@ -211,6 +215,34 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 defaultValue = "false",
                 inputType = UserSettingInputType.TEXT,
             ),
+            UserSettingField(
+                key = KEY_SPEECH_RATE,
+                label = "Speech Speed",
+                hint = "0.8 (slower) to 2.0 (faster)",
+                defaultValue = "1.0",
+                inputType = UserSettingInputType.TEXT,
+            ),
+            UserSettingField(
+                key = KEY_VERBOSITY,
+                label = "Response Verbosity",
+                hint = "brief, normal, or detailed",
+                defaultValue = "normal",
+                inputType = UserSettingInputType.TEXT,
+            ),
+            UserSettingField(
+                key = KEY_EARCONS_ENABLED,
+                label = "Audio Earcons",
+                hint = "true or false (capture, thinking, listening, error chimes)",
+                defaultValue = "true",
+                inputType = UserSettingInputType.TEXT,
+            ),
+            UserSettingField(
+                key = KEY_VOLUME_SHORTCUTS,
+                label = "Volume Button Shortcuts",
+                hint = "true or false (Vol Up: Voice, Vol Down: Describe, Long-press: Obstacle)",
+                defaultValue = "true",
+                inputType = UserSettingInputType.TEXT,
+            ),
         )
     }
 
@@ -231,6 +263,60 @@ class BlindHelperEntry : UniversalAppEntrySimple {
 
     fun isObstacleModeRunning(): Boolean =
         obstacleState == ObstacleModeState.RUNNING
+
+    fun isSpeaking(): Boolean =
+        activeSpeechCount.get() > 0 || synchronized(speechLock) { activeSpeakJob?.isActive == true }
+
+    suspend fun interruptSpeech(ctx: UniversalAppContext) {
+        cancelActiveSpeech()
+        ctx.client.stopAudio()
+        ctx.log("Speech interrupted")
+    }
+
+    suspend fun triggerVoiceAsk(ctx: UniversalAppContext): Result<Unit> =
+        askVoiceCommand().run(ctx)
+
+    suspend fun triggerDescribeScene(ctx: UniversalAppContext): Result<Unit> =
+        describeSceneCommand().run(ctx)
+
+    suspend fun announceConnected(ctx: UniversalAppContext) {
+        playEarconAsync(ctx, EarconType.READY)
+        val cantonese = LanguageHelper.isCantoneseModelLanguage(modelLanguage(ctx.settings))
+        val msg = if (cantonese) {
+            "Blind Helper 已連線，準備好。"
+        } else {
+            "Blind Helper connected and ready."
+        }
+        announce(ctx, msg)
+    }
+
+    private fun earconsEnabled(settings: Map<String, String>): Boolean =
+        !settings[KEY_EARCONS_ENABLED].equals("false", ignoreCase = true)
+
+    private fun playEarconAsync(ctx: UniversalAppContext, type: EarconType) {
+        if (!earconsEnabled(ctx.settings)) return
+        val runScope = ctx.scope ?: CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        runScope.launch(Dispatchers.IO) {
+            AndroidSpatialAudioPlayer.playEarcon(type)
+        }
+    }
+
+    private fun baseSpeechRate(settings: Map<String, String>): Float =
+        (settings[KEY_SPEECH_RATE]?.toFloatOrNull() ?: 1.0f).coerceIn(0.8f, 2.0f)
+
+    private fun verbosityGuidance(verbosity: ResponseVerbosity, cantonese: Boolean): String = if (cantonese) {
+        when (verbosity) {
+            ResponseVerbosity.BRIEF -> "用一句極簡短句（15字內）回答，只講最主要物件或者障礙。"
+            ResponseVerbosity.NORMAL -> "用一至兩句短句子回答。"
+            ResponseVerbosity.DETAILED -> "用三至四句清晰詳細描述畫面佈局、大略距離、顏色、可見文字同附近地標。"
+        }
+    } else {
+        when (verbosity) {
+            ResponseVerbosity.BRIEF -> "Answer in 1 very short sentence (under 15 words) focusing only on the main object or hazard."
+            ResponseVerbosity.NORMAL -> "Answer in 1 to 2 short sentences."
+            ResponseVerbosity.DETAILED -> "Answer in 3 to 4 clear sentences covering spatial layout, approximate distances, colors, readable signs, and nearby landmarks."
+        }
+    }
 
     private fun isObstacleModeActive(): Boolean =
         obstacleState == ObstacleModeState.RUNNING ||
@@ -343,6 +429,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         speechRate: Float = 1.0f,
     ) {
         val ttsTag = LanguageHelper.ttsLanguageTag(modelLanguage(ctx.settings))
+        val effectiveRate = (baseSpeechRate(ctx.settings) * speechRate).coerceIn(0.8f, 2.0f)
         ctx.log("AI output: $text")
         activeSpeechCount.incrementAndGet()
         try {
@@ -350,7 +437,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             if (ctx.environment.model == GlassesModel.SIMULATOR && ctx.client.capabilities.canPlayTts) {
                 val directPlay = ctx.client.playAudio(
                     AudioSource.Tts(text, languageTag = ttsTag),
-                    PlayAudioOptions(interrupt = true, speechRate = speechRate),
+                    PlayAudioOptions(interrupt = true, speechRate = effectiveRate),
                 )
                 if (directPlay.isSuccess) return
                 ctx.log("Direct TTS warning: ${directPlay.exceptionOrNull()?.message ?: "unknown"}")
@@ -363,7 +450,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                     ctx.log("TTS (${res.voiceDescription}, ${res.wavBytes.size} bytes)")
                     val played = ctx.client.playAudio(
                         AudioSource.RawBytes(res.wavBytes),
-                        PlayAudioOptions(interrupt = true),
+                        PlayAudioOptions(interrupt = true, speechRate = effectiveRate),
                     )
                     if (played.isSuccess) return
                     ctx.log("Audio playback warning: ${played.exceptionOrNull()?.message ?: "unknown"}")
@@ -377,7 +464,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                     }
                 }
 
-                val direct = AndroidMultilingualTts.speakDirectly(text, ttsTag, speechRate = speechRate)
+                val direct = AndroidMultilingualTts.speakDirectly(text, ttsTag, speechRate = effectiveRate)
                 if (direct.isSuccess) {
                     ctx.log("TTS direct (${direct.getOrNull()})")
                     return
@@ -389,7 +476,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             if (ctx.client.capabilities.canPlayTts) {
                 ctx.client.playAudio(
                     AudioSource.Tts(text, languageTag = ttsTag),
-                    PlayAudioOptions(interrupt = true, speechRate = speechRate),
+                    PlayAudioOptions(interrupt = true, speechRate = effectiveRate),
                 ).onFailure { err ->
                     ctx.log("TTS warning: ${err.message ?: err::class.simpleName}")
                 }
@@ -529,6 +616,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
     }
 
     private suspend fun handleCaptureError(ctx: UniversalAppContext, tag: String, error: Throwable): Result<Unit> {
+        playEarconAsync(ctx, EarconType.ERROR)
         ctx.log("$tag: failed: ${error.message ?: error::class.simpleName}")
         if (error is CaptureQualityException) {
             val cantonese = LanguageHelper.isCantoneseModelLanguage(modelLanguage(ctx.settings))
@@ -551,6 +639,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             val image = captureOrTestPhoto(ctx).getOrElse { error ->
                 return handleCaptureError(ctx, "describe_scene", error)
             }
+            playEarconAsync(ctx, EarconType.CAPTURE)
             ctx.onCapturedImage?.invoke(image)
 
             val kb = (image.jpegBytes.size + 1023) / 1024
@@ -567,17 +656,20 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 return Result.success(Unit)
             }
 
+            val verbosity = parseResponseVerbosity(ctx.settings[KEY_VERBOSITY])
+            val lengthRule = verbosityGuidance(verbosity, cantonese)
             val systemPrompt = if (cantonese) {
                 "你係一對智能眼鏡入面嘅視障輔助助手。請用自然香港廣東話（繁體中文）簡潔清晰咁回答，唔好用任何 markdown 符號或者項目符號，以安全為先。"
             } else {
                 "You are an assistive guide inside smart glasses for a blind user. Be concise, clear, and safety-focused. Do not use markdown or bullet symbols."
             }
             val userPrompt = if (cantonese) {
-                "用一至兩句短句子描述我前面見到嘅嘢，講出主要物件、位置同任何障礙物。"
+                "描述我前面見到嘅嘢，講出主要物件、位置同任何障礙物。$lengthRule"
             } else {
-                "Describe what is in front of me in 1 to 2 short sentences. Mention the main objects, layout, and any obstacles."
+                "Describe what is in front of me. Mention the main objects, layout, and any obstacles. $lengthRule"
             }
 
+            playEarconAsync(ctx, EarconType.THINKING)
             ctx.log("describe_scene: calling AI...")
             val result = VisionAiClient.analyzeImage(
                 config = config,
@@ -596,6 +688,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                     Result.success(Unit)
                 },
                 onFailure = { error ->
+                    playEarconAsync(ctx, EarconType.ERROR)
                     ctx.log("describe_scene: AI failed: ${error.message ?: error::class.simpleName}")
                     val errText = if (cantonese) {
                         "唔好意思，AI 連線失敗，請檢查網絡或者 API 設定。"
@@ -660,6 +753,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             val image = captureOrTestPhoto(ctx).getOrElse { error ->
                 return handleCaptureError(ctx, "read_text", error)
             }
+            playEarconAsync(ctx, EarconType.CAPTURE)
             ctx.onCapturedImage?.invoke(image)
 
             val kb = (image.jpegBytes.size + 1023) / 1024
@@ -676,6 +770,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 maxSummaryChars = 150,
             )
 
+            playEarconAsync(ctx, EarconType.THINKING)
             ctx.log("read_text: calling SDK ocrExtract (model=$selectedOcrModel)...")
             val ocrStart = System.currentTimeMillis()
             val ocrResult = ctx.client.ocrExtract(image.jpegBytes, ocrOptions)
@@ -720,6 +815,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                     Result.success(Unit)
                 },
                 onFailure = { error ->
+                    playEarconAsync(ctx, EarconType.ERROR)
                     ctx.log("read_text: OCR failed ($selectedOcrModel): ${error.message ?: error::class.simpleName}")
                     val errText = if (cantonese) {
                         if (selectedOcrModel == OcrModel.VISION_AI && config.apiKey.isBlank()) {
@@ -759,6 +855,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         val image = captureOrTestPhoto(ctx).getOrElse { error ->
             return handleCaptureError(ctx, "enlarge_view", error)
         }
+        playEarconAsync(ctx, EarconType.CAPTURE)
         ctx.onCapturedImage?.invoke(image)
 
         val language = modelLanguage(ctx.settings)
@@ -839,10 +936,12 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             return Result.success(Unit)
         }
 
+        val verbosity = parseResponseVerbosity(ctx.settings[KEY_VERBOSITY])
+        val lengthRule = verbosityGuidance(verbosity, cantonese)
         val systemPrompt = if (cantonese) {
-            "你係智能眼鏡入面嘅放大鏡輔助助手。請用自然香港廣東話（繁體中文）簡潔描述呢張放大咗嘅畫面細節或者文字，唔好用 markdown 符號，限一至兩句。"
+            "你係智能眼鏡入面嘅放大鏡輔助助手。請用自然香港廣東話（繁體中文）描述呢張放大咗嘅畫面細節或者文字，唔好用 markdown 符號。$lengthRule"
         } else {
-            "You are a magnifier assistant inside smart glasses for a low-vision user. Briefly describe the zoomed-in object, details, or any visible text in 1 to 2 sentences. Do not use markdown symbols."
+            "You are a magnifier assistant inside smart glasses for a low-vision user. Describe the zoomed-in object, details, or any visible text. $lengthRule Do not use markdown symbols."
         }
         val userPrompt = when {
             located != null && located.label == "pointed area" && cantonese ->
@@ -885,6 +984,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             enlargedBytes
         }
 
+        playEarconAsync(ctx, EarconType.THINKING)
         ctx.log("enlarge_view: calling AI...")
         val result = VisionAiClient.analyzeImage(
             config = config,
@@ -901,6 +1001,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 Result.success(Unit)
             },
             onFailure = { error ->
+                playEarconAsync(ctx, EarconType.ERROR)
                 ctx.log("enlarge_view: AI failed: ${error.message ?: error::class.simpleName}")
                 val fallback = if (located != null) {
                     if (cantonese) "已經放大${located.label}，但 AI 描述失敗。" else "Zoomed in on ${located.label}, but AI description failed."
@@ -984,8 +1085,10 @@ class BlindHelperEntry : UniversalAppEntrySimple {
 
             val langTag = LanguageHelper.recognitionLanguage(language)
             ctx.log("ask_voice: listening ($langTag)...")
+            playEarconAsync(ctx, EarconType.LISTENING)
             val sttResult = AndroidSpeechRecognizer.listenOnce(SttOptions(languageTag = langTag))
                 .getOrElse { err ->
+                    playEarconAsync(ctx, EarconType.ERROR)
                     ctx.log("ask_voice: recognition failed: ${err.message ?: err::class.simpleName}")
                     val retryMsg = if (cantonese) {
                         "聽唔到你講嘢，請檢查咪高峰設定再試一次。"
@@ -1052,6 +1155,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         val image = captureOrTestPhoto(ctx).getOrElse { error ->
             return handleCaptureError(ctx, "ask_voice", error)
         }
+        playEarconAsync(ctx, EarconType.CAPTURE)
         ctx.onCapturedImage?.invoke(image)
 
         val config = buildAiConfig(ctx.settings)
@@ -1065,17 +1169,20 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             return Result.success(Unit)
         }
 
+        val verbosity = parseResponseVerbosity(ctx.settings[KEY_VERBOSITY])
+        val lengthRule = verbosityGuidance(verbosity, cantonese)
         val systemPrompt = if (cantonese) {
-            "你係一對智能眼鏡入面嘅視障輔助助手。請根據相機影到嘅畫面，用自然香港廣東話（繁體中文）簡潔清晰咁回答用戶嘅問題，唔好用 markdown 符號，限一至兩句。"
+            "你係一對智能眼鏡入面嘅視障輔助助手。請根據相機影到嘅畫面，用自然香港廣東話（繁體中文）清晰咁回答用戶嘅問題，唔好用 markdown 符號。$lengthRule"
         } else {
-            "You are an assistive guide inside smart glasses for a blind user. Answer the user's question about the camera image concisely in 1 to 2 sentences. Do not use markdown symbols."
+            "You are an assistive guide inside smart glasses for a blind user. Answer the user's question about the camera image clearly. $lengthRule Do not use markdown symbols."
         }
         val userPrompt = if (cantonese) {
             "用戶問：「$question」請根據呢張相回答。"
         } else {
-            "The user asks: \"$question\". Answer concisely based on this image."
+            "The user asks: \"$question\". Answer based on this image."
         }
 
+        playEarconAsync(ctx, EarconType.THINKING)
         ctx.log("ask_voice: calling AI...")
         val result = VisionAiClient.analyzeImage(
             config = config,
@@ -1094,6 +1201,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 Result.success(Unit)
             },
             onFailure = { error ->
+                playEarconAsync(ctx, EarconType.ERROR)
                 ctx.log("ask_voice: AI failed: ${error.message ?: error::class.simpleName}")
                 val errText = if (cantonese) {
                     "唔好意思，AI 連線失敗，請檢查網絡或者 API 設定。"
@@ -1973,5 +2081,9 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         const val KEY_OBSTACLE_SENSITIVITY = "blind_helper_obstacle_sensitivity"
         const val KEY_ENLARGE_FILTER = "blind_helper_enlarge_filter"
         const val KEY_WAKE_WORD_ENABLED = "blind_helper_wake_word"
+        const val KEY_SPEECH_RATE = "blind_helper_speech_rate"
+        const val KEY_VERBOSITY = "blind_helper_verbosity"
+        const val KEY_EARCONS_ENABLED = "blind_helper_earcons"
+        const val KEY_VOLUME_SHORTCUTS = "blind_helper_volume_shortcuts"
     }
 }

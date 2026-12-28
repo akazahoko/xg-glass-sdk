@@ -15,6 +15,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import com.example.xgglassapp.renderDetectionBackend
+import java.util.Locale
 import kotlin.math.roundToInt
 
 class SettingsActivity : AppCompatActivity() {
@@ -40,6 +41,11 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var sbSensitivity: SeekBar
     private lateinit var spEnlargeFilter: Spinner
     private lateinit var swWakeWord: Switch
+    private lateinit var tvSpeechRateValue: TextView
+    private lateinit var sbSpeechRate: SeekBar
+    private lateinit var spVerbosity: Spinner
+    private lateinit var swEarcons: Switch
+    private lateinit var swVolumeShortcuts: Switch
     private lateinit var tvBackend: TextView
     private lateinit var tvBackendHint: TextView
     private lateinit var btnSaveSettings: Button
@@ -102,6 +108,11 @@ class SettingsActivity : AppCompatActivity() {
             sbSensitivity = findViewById(R.id.sbSensitivity)
             spEnlargeFilter = findViewById(R.id.spEnlargeFilter)
             swWakeWord = findViewById(R.id.swWakeWord)
+            tvSpeechRateValue = findViewById(R.id.tvSpeechRateValue)
+            sbSpeechRate = findViewById(R.id.sbSpeechRate)
+            spVerbosity = findViewById(R.id.spVerbosity)
+            swEarcons = findViewById(R.id.swEarcons)
+            swVolumeShortcuts = findViewById(R.id.swVolumeShortcuts)
             tvBackend = findViewById(R.id.tvBackend)
             tvBackendHint = findViewById(R.id.tvBackendHint)
             btnSaveSettings = findViewById(R.id.btnSaveSettings)
@@ -244,6 +255,32 @@ class SettingsActivity : AppCompatActivity() {
             // Load hands-free wake word toggle
             swWakeWord.isChecked = settingsManager.getWakeWordEnabled()
 
+            // Load speech speed slider (0.8x to 2.0x in 0.1x steps)
+            val savedSpeechRate = settingsManager.getSpeechRate()
+            val initialSpeechProgress = ((savedSpeechRate - 0.8f) * 10f).roundToInt().coerceIn(0, 12)
+            sbSpeechRate.progress = initialSpeechProgress
+            tvSpeechRateValue.text = formatSpeechRateLabel(savedSpeechRate)
+            sbSpeechRate.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    val value = 0.8f + (progress.coerceIn(0, 12) * 0.1f)
+                    tvSpeechRateValue.text = formatSpeechRateLabel(value)
+                }
+
+                override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
+                override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
+            })
+
+            // Load response verbosity setting
+            setupSpinner(spVerbosity, settingsManager.getVerbosity().trim().lowercase(), listOf(
+                "Brief (Short & fast)" to "brief",
+                "Normal (1-2 sentences)" to "normal",
+                "Detailed (Full layout)" to "detailed",
+            ))
+
+            // Load audio earcons & hardware button shortcut toggles
+            swEarcons.isChecked = settingsManager.getEarconsEnabled()
+            swVolumeShortcuts.isChecked = settingsManager.getVolumeShortcutsEnabled()
+
             // Render the backend indicator from the effective detection model.
             // Read-only reflection of the shared [com.example.xgglassapp.Indicator] helpers
             // used by the main page, so both pages always agree.
@@ -311,6 +348,13 @@ class SettingsActivity : AppCompatActivity() {
                 enlargeFilterRaw(spEnlargeFilter.selectedItem?.toString() ?: settingsManager.getEnlargeFilter())
             )
             settingsManager.setWakeWordEnabled(swWakeWord.isChecked)
+            val speechRate = 0.8f + (sbSpeechRate.progress.coerceIn(0, 12) * 0.1f)
+            settingsManager.setSpeechRate(speechRate)
+            settingsManager.setVerbosity(
+                verbosityRaw(spVerbosity.selectedItem?.toString() ?: settingsManager.getVerbosity())
+            )
+            settingsManager.setEarconsEnabled(swEarcons.isChecked)
+            settingsManager.setVolumeShortcutsEnabled(swVolumeShortcuts.isChecked)
             runCatching {
                 renderDetectionBackend(tvBackend, tvBackendHint, savedDetection)
             }
@@ -371,6 +415,23 @@ class SettingsActivity : AppCompatActivity() {
         "mlkit (On-device ML Kit offline)", "mlkit (Obstacle / Object Detection)", "mlkit" -> "mlkit"
         "ai (Vision AI online)", "ai" -> "ai"
         else -> selected
+    }
+
+    private fun formatSpeechRateLabel(value: Float): String {
+        val rounded = (value * 10f).roundToInt() / 10f
+        val label = when {
+            rounded < 1.0f -> "Slow"
+            rounded >= 1.6f -> "Very Fast"
+            rounded >= 1.2f -> "Fast"
+            else -> "Normal"
+        }
+        return "$label (${"%.1f".format(Locale.US, rounded)}x)"
+    }
+
+    private fun verbosityRaw(selected: String): String = when {
+        selected.startsWith("Brief", ignoreCase = true) || selected.equals("brief", ignoreCase = true) -> "brief"
+        selected.startsWith("Detailed", ignoreCase = true) || selected.equals("detailed", ignoreCase = true) -> "detailed"
+        else -> "normal"
     }
 
     private fun formatSensitivityLabel(value: Float): String {

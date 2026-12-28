@@ -1,5 +1,17 @@
 package com.xgglass.core
 
+enum class ResponseVerbosity {
+    BRIEF,
+    NORMAL,
+    DETAILED,
+}
+
+fun parseResponseVerbosity(raw: String?): ResponseVerbosity = when (raw?.trim()?.lowercase()) {
+    "brief", "short", "concise" -> ResponseVerbosity.BRIEF
+    "detailed", "detail", "full", "verbose" -> ResponseVerbosity.DETAILED
+    else -> ResponseVerbosity.NORMAL
+}
+
 enum class AssistMode {
     DESCRIBE_SCENE,
     OCR,

@@ -37,6 +37,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
+            android:accessibilityHeading="true"
             android:paddingBottom="6dp"
             android:text="DEVICE"
             android:textSize="14sp"
@@ -46,7 +47,8 @@
             android:id="@+id/spDevice"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_weight="1" />
+            android:layout_weight="1"
+            android:contentDescription="Target glasses device" />
 
         <EditText
             android:id="@+id/etRayNeoIp"
@@ -119,6 +121,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
+            android:accessibilityHeading="true"
             android:paddingBottom="6dp"
             android:text="AI API"
             android:textSize="14sp"
@@ -152,7 +155,8 @@
             android:id="@+id/spModel"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp" />
+            android:layout_marginTop="8dp"
+            android:contentDescription="AI vision model" />
 
         <EditText
             android:id="@+id/etCustomModel"
@@ -167,19 +171,22 @@
             android:id="@+id/spLanguage"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp" />
+            android:layout_marginTop="8dp"
+            android:contentDescription="Response language" />
 
         <Spinner
             android:id="@+id/spOcrModel"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp" />
+            android:layout_marginTop="8dp"
+            android:contentDescription="Text recognition OCR model" />
 
         <!-- Object-detection model used by the on-device obstacle monitor -->
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
+            android:accessibilityHeading="true"
             android:paddingBottom="6dp"
             android:text="DETECTION MODEL"
             android:textSize="14sp"
@@ -189,13 +196,15 @@
             android:id="@+id/spDetectionModel"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp" />
+            android:layout_marginTop="8dp"
+            android:contentDescription="Object detection model" />
 
         <!-- Performance profile: balances accuracy vs FPS for budget vs flagship phones -->
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
+            android:accessibilityHeading="true"
             android:paddingBottom="6dp"
             android:text="PERFORMANCE MODE"
             android:textSize="14sp"
@@ -205,13 +214,15 @@
             android:id="@+id/spPerfMode"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp" />
+            android:layout_marginTop="8dp"
+            android:contentDescription="Detection performance mode" />
 
         <!-- Obstacle sensitivity / range multiplier (0.5x to 2.0x) -->
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
+            android:accessibilityHeading="true"
             android:paddingBottom="4dp"
             android:text="OBSTACLE SENSITIVITY / RANGE"
             android:textSize="14sp"
@@ -230,6 +241,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
+            android:contentDescription="Obstacle sensitivity from 0.5x to 2.0x"
             android:max="15"
             android:progress="5" />
 
@@ -246,6 +258,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
+            android:accessibilityHeading="true"
             android:paddingBottom="6dp"
             android:text="ENLARGE VIEW FILTER / UPSCALE"
             android:textSize="14sp"
@@ -255,7 +268,8 @@
             android:id="@+id/spEnlargeFilter"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="4dp" />
+            android:layout_marginTop="4dp"
+            android:contentDescription="Enlarge view color filter and upscale mode" />
 
         <TextView
             android:layout_width="match_parent"
@@ -270,6 +284,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
+            android:accessibilityHeading="true"
             android:paddingBottom="4dp"
             android:text="HANDS-FREE WAKE WORD"
             android:textSize="14sp"
@@ -279,6 +294,7 @@
             android:id="@+id/swWakeWord"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:contentDescription="Toggle hands-free wake word listening"
             android:paddingTop="4dp"
             android:paddingBottom="4dp"
             android:text="Listen for &quot;Hey Glass&quot; / &quot;你好眼鏡&quot;"
@@ -292,11 +308,89 @@
             android:textColor="#555555"
             android:textSize="12sp" />
 
+        <!-- Accessibility & audio -->
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:accessibilityHeading="true"
+            android:paddingBottom="4dp"
+            android:text="ACCESSIBILITY &amp; AUDIO"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:accessibilityHeading="true"
+            android:paddingBottom="4dp"
+            android:text="SPEECH SPEED"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tvSpeechRateValue"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Normal (1.0x)"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <SeekBar
+            android:id="@+id/sbSpeechRate"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:contentDescription="Speech speed from 0.8x to 2.0x"
+            android:max="12"
+            android:progress="2" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:accessibilityHeading="true"
+            android:paddingBottom="4dp"
+            android:text="RESPONSE DETAIL"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <Spinner
+            android:id="@+id/spVerbosity"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:contentDescription="Response verbosity level" />
+
+        <Switch
+            android:id="@+id/swEarcons"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:contentDescription="Toggle short audio sound cues"
+            android:paddingTop="4dp"
+            android:paddingBottom="4dp"
+            android:text="Audio earcons (capture and listening chimes)"
+            android:textSize="14sp" />
+
+        <Switch
+            android:id="@+id/swVolumeShortcuts"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:contentDescription="Toggle volume button and headset shortcuts"
+            android:paddingTop="4dp"
+            android:paddingBottom="4dp"
+            android:text="Hardware button shortcuts (Volume Up: Voice, Volume Down: Describe, Long-press: Obstacle)"
+            android:textSize="14sp" />
+
         <!-- Backend indicator: shows which object-detection backend is actually in use -->
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
+            android:accessibilityHeading="true"
             android:paddingBottom="6dp"
             android:text="BACKEND"
             android:textSize="14sp"
@@ -339,6 +433,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
+            android:contentDescription="Save all Blind Helper settings"
             android:text="Save Settings" />
 
     </LinearLayout>

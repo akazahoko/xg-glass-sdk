@@ -11,6 +11,7 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.Bundle
 import android.util.Log
+import android.view.KeyEvent
 import android.view.View
 import android.widget.ArrayAdapter
 import android.widget.Button
@@ -36,6 +37,7 @@ import com.xgglass.core.DisplayImageOptions
 import com.xgglass.core.GlassesClient
 import com.xgglass.core.GlassesEvent
 import com.xgglass.core.GlassesModel
+import com.xgglass.core.HapticPattern
 import com.xgglass.core.ImageScaleMode
 import com.xgglass.core.android.AndroidHaptics
 import com.xgglass.core.android.AndroidMultilingualTts
@@ -77,6 +79,7 @@ class MainActivity : AppCompatActivity() {
     private var stateJob: Job? = null
     private var eventsJob: Job? = null
     private var settingsManager: SettingsManager? = null
+    private var volumeDownLongPressed = false
     @Volatile
     private var lastPreviewAtMs: Long = 0L
     private val logRing = ArrayDeque<String>(80)
@@ -222,6 +225,89 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        val activeClient = client
+        if (activeClient != null && settingsManager?.getVolumeShortcutsEnabled() == true) {
+            when (keyCode) {
+                KeyEvent.KEYCODE_VOLUME_UP,
+                KeyEvent.KEYCODE_HEADSETHOOK,
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                    if (event.repeatCount == 0) {
+                        AndroidHaptics.trigger(HapticPattern.SHORT_TAP)
+                        scope.launch {
+                            try {
+                                val ctx = buildAppContext(activeClient)
+                                if (entry.isSpeaking()) {
+                                    entry.interruptSpeech(ctx)
+                                } else {
+                                    entry.triggerVoiceAsk(ctx).onFailure { error ->
+                                        appendLog("Voice ask failed: ${error.message ?: error.javaClass.simpleName}")
+                                    }
+                                }
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (e: Exception) {
+                                appendLog("Hardware shortcut failed: ${e.message ?: e.javaClass.simpleName}")
+                            }
+                        }
+                    }
+                    return true
+                }
+                KeyEvent.KEYCODE_VOLUME_DOWN -> {
+                    if (event.repeatCount == 0) {
+                        volumeDownLongPressed = false
+                        event.startTracking()
+                    }
+                    return true
+                }
+            }
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyLongPress(keyCode: Int, event: KeyEvent): Boolean {
+        if (client != null && settingsManager?.getVolumeShortcutsEnabled() == true && keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            volumeDownLongPressed = true
+            runGesture { entry.onLongPress(it) }
+            return true
+        }
+        return super.onKeyLongPress(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        val activeClient = client
+        if (activeClient != null && settingsManager?.getVolumeShortcutsEnabled() == true) {
+            when (keyCode) {
+                KeyEvent.KEYCODE_VOLUME_UP,
+                KeyEvent.KEYCODE_HEADSETHOOK,
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> return true
+                KeyEvent.KEYCODE_VOLUME_DOWN -> {
+                    if (!volumeDownLongPressed && !event.isCanceled) {
+                        scope.launch {
+                            try {
+                                val ctx = buildAppContext(activeClient)
+                                if (entry.isSpeaking()) {
+                                    entry.interruptSpeech(ctx)
+                                } else {
+                                    entry.triggerDescribeScene(ctx).onFailure { error ->
+                                        appendLog("Describe scene failed: ${error.message ?: error.javaClass.simpleName}")
+                                    }
+                                }
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (e: Exception) {
+                                appendLog("Hardware shortcut failed: ${e.message ?: e.javaClass.simpleName}")
+                            }
+                        }
+                    }
+                    volumeDownLongPressed = false
+                    return true
+                }
+            }
+        }
+        return super.onKeyUp(keyCode, event)
+    }
+
     private fun requestPermissionsThenConnect() {
         val required = arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
         val missing = required.filter {
@@ -278,6 +364,10 @@ class MainActivity : AppCompatActivity() {
                     if (settingsManager?.getWakeWordEnabled() == true) {
                         entry.startWakeWord(buildAppContext(simulator))
                     }
+                    launch {
+                        entry.announceConnected(buildAppContext(simulator))
+                    }
+                    tvStatus.announceForAccessibility("Blind Helper connected and ready")
                 } else {
                     appendLog("Simulator connection failed: ${result.exceptionOrNull()?.message ?: "unknown error"}")
                     simulator.disconnect()
@@ -325,15 +415,18 @@ class MainActivity : AppCompatActivity() {
         llUtilityCommands.removeAllViews()
         llUtilityCommands.addView(Button(this).apply {
             text = "Pick Test Photo"
+            contentDescription = "Pick test photo from device"
             setOnClickListener { pickTestPhotoLauncher.launch("image/*") }
         })
         llUtilityCommands.addView(Button(this).apply {
             text = "Clear Test Photo"
+            contentDescription = "Clear loaded test photo"
             setOnClickListener {
                 TestPhotoStore.clear()
                 entry.latestDetections.set(0L to emptyList())
                 ivPreview.setImageDrawable(null)
                 tvInputPlaceholder.visibility = View.VISIBLE
+                tvInputPlaceholder.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
                 appendLog("Test photo cleared")
             }
         })
@@ -353,6 +446,7 @@ class MainActivity : AppCompatActivity() {
             rowCommands.forEach { command ->
                 row.addView(Button(this).apply {
                     text = command.title
+                    contentDescription = "${command.title} button"
                     minHeight = (64 * resources.displayMetrics.density).toInt()
                     layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                     setOnClickListener { runCommand(command) }
@@ -366,10 +460,12 @@ class MainActivity : AppCompatActivity() {
         val simulator = client ?: return
         llUtilityCommands.addView(Button(this).apply {
             text = "Simulate Tap"
+            contentDescription = "Simulate glasses tap gesture"
             setOnClickListener { simulator.simulateTap(1) }
         })
         llUtilityCommands.addView(Button(this).apply {
             text = "Simulate Long-press"
+            contentDescription = "Simulate glasses long-press gesture"
             setOnClickListener { simulator.simulateLongPress() }
         })
     }
@@ -386,9 +482,11 @@ class MainActivity : AppCompatActivity() {
         try {
             // Object-detection backend, from the dedicated detection-model setting.
             renderDetectionBackend(tvDetBackend, tvDetBackendHint, settings?.getDetectionModel() ?: "")
+            tvDetBackend.contentDescription = "Object detection backend: ${tvDetBackend.text}"
 
             // OCR backend, from the OCR-model setting.
             renderOcrBackend(tvOcrBackend, tvOcrBackendHint, settings?.getOcrModel() ?: "")
+            tvOcrBackend.contentDescription = "OCR backend: ${tvOcrBackend.text}"
 
             // AI-model availability: probe /models on Dispatchers.IO with auth header, then paint
             // the badge on the main thread from the result.
@@ -404,8 +502,10 @@ class MainActivity : AppCompatActivity() {
                     online = false,
                     model = model,
                 )
+                tvAiModelBadge.contentDescription = "AI model status: ${tvAiModelBadge.text}"
             } else {
                 tvAiModelBadge.text = "Checking..."
+                tvAiModelBadge.contentDescription = "AI model status: Checking"
                 scope.launch {
                     val online = probeAiOnline(apiUrl, apiKey)
                     renderAiAvailability(
@@ -416,6 +516,7 @@ class MainActivity : AppCompatActivity() {
                         online = online,
                         model = model,
                     )
+                    tvAiModelBadge.contentDescription = "AI model status: ${tvAiModelBadge.text}"
                 }
             }
         } catch (e: Exception) {
@@ -603,7 +704,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun showPreview(bitmap: Bitmap) {
         ivPreview.setImageBitmap(bitmap)
+        ivPreview.contentDescription = "Live camera preview"
         tvInputPlaceholder.visibility = View.GONE
+        tvInputPlaceholder.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
 
     private fun showDisplayedImage(bitmap: Bitmap, options: DisplayImageOptions) {

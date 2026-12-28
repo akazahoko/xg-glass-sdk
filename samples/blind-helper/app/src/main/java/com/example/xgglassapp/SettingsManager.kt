@@ -2,6 +2,7 @@ package com.example.xgglassapp
 
 import android.content.Context
 import android.content.SharedPreferences
+import java.util.Locale
 
 /**
  * Centralized settings manager - the single source of truth for every settings value in the app.
@@ -136,6 +137,45 @@ class SettingsManager(private val context: Context) {
         sharedPreferences.edit().putString(WAKE_WORD_ENABLED, if (enabled) "true" else "false").apply()
     }
 
+    fun getSpeechRate(): Float {
+        val raw = sharedPreferences.getString(SPEECH_RATE, DEFAULT_SPEECH_RATE)
+            ?.toFloatOrNull()
+            ?: 1.0f
+        return raw.coerceIn(0.8f, 2.0f)
+    }
+
+    fun setSpeechRate(value: Float) {
+        val clamped = value.coerceIn(0.8f, 2.0f)
+        sharedPreferences.edit().putString(SPEECH_RATE, "%.1f".format(Locale.US, clamped)).apply()
+    }
+
+    fun getVerbosity(): String {
+        return sharedPreferences.getString(VERBOSITY, DEFAULT_VERBOSITY)
+            ?: DEFAULT_VERBOSITY
+    }
+
+    fun setVerbosity(value: String) {
+        sharedPreferences.edit().putString(VERBOSITY, value).apply()
+    }
+
+    fun getEarconsEnabled(): Boolean {
+        return sharedPreferences.getString(EARCONS_ENABLED, DEFAULT_EARCONS_ENABLED)
+            ?.equals("true", ignoreCase = true) ?: true
+    }
+
+    fun setEarconsEnabled(enabled: Boolean) {
+        sharedPreferences.edit().putString(EARCONS_ENABLED, if (enabled) "true" else "false").apply()
+    }
+
+    fun getVolumeShortcutsEnabled(): Boolean {
+        return sharedPreferences.getString(VOLUME_SHORTCUTS, DEFAULT_VOLUME_SHORTCUTS)
+            ?.equals("true", ignoreCase = true) ?: true
+    }
+
+    fun setVolumeShortcutsEnabled(enabled: Boolean) {
+        sharedPreferences.edit().putString(VOLUME_SHORTCUTS, if (enabled) "true" else "false").apply()
+    }
+
     // ---------------------------------------------------------------------
     // Device / misc settings (app-local)
     // ---------------------------------------------------------------------
@@ -179,6 +219,10 @@ class SettingsManager(private val context: Context) {
         const val OBSTACLE_SENSITIVITY = "blind_helper_obstacle_sensitivity"
         const val ENLARGE_FILTER = "blind_helper_enlarge_filter"
         const val WAKE_WORD_ENABLED = "blind_helper_wake_word"
+        const val SPEECH_RATE = "blind_helper_speech_rate"
+        const val VERBOSITY = "blind_helper_verbosity"
+        const val EARCONS_ENABLED = "blind_helper_earcons"
+        const val VOLUME_SHORTCUTS = "blind_helper_volume_shortcuts"
 
         /** Default values - these match [com.example.xgglassapp.logic.BlindHelperEntry.userSettings]. */
         const val DEFAULT_AI_BASE_URL = "https://hkust.azure-api.net/hkust-genai/v1/"
@@ -191,6 +235,10 @@ class SettingsManager(private val context: Context) {
         const val DEFAULT_OBSTACLE_SENSITIVITY = "1.0"
         const val DEFAULT_ENLARGE_FILTER = "sharpen"
         const val DEFAULT_WAKE_WORD_ENABLED = "false"
+        const val DEFAULT_SPEECH_RATE = "1.0"
+        const val DEFAULT_VERBOSITY = "normal"
+        const val DEFAULT_EARCONS_ENABLED = "true"
+        const val DEFAULT_VOLUME_SHORTCUTS = "true"
     }
 
     // ---------------------------------------------------------------------
@@ -214,6 +262,10 @@ class SettingsManager(private val context: Context) {
         settings[OBSTACLE_SENSITIVITY] = "%.1f".format(getObstacleSensitivity())
         settings[ENLARGE_FILTER] = getEnlargeFilter()
         settings[WAKE_WORD_ENABLED] = getWakeWordEnabled().toString()
+        settings[SPEECH_RATE] = "%.1f".format(Locale.US, getSpeechRate())
+        settings[VERBOSITY] = getVerbosity()
+        settings[EARCONS_ENABLED] = getEarconsEnabled().toString()
+        settings[VOLUME_SHORTCUTS] = getVolumeShortcutsEnabled().toString()
 
         settings["selected_device"] = getSelectedDevice()
         settings["ray_neo_ip"] = getRayNeoIp()
@@ -238,6 +290,10 @@ class SettingsManager(private val context: Context) {
                 OBSTACLE_SENSITIVITY -> editor.putString(OBSTACLE_SENSITIVITY, value)
                 ENLARGE_FILTER -> editor.putString(ENLARGE_FILTER, value)
                 WAKE_WORD_ENABLED -> editor.putString(WAKE_WORD_ENABLED, value)
+                SPEECH_RATE -> editor.putString(SPEECH_RATE, value)
+                VERBOSITY -> editor.putString(VERBOSITY, value)
+                EARCONS_ENABLED -> editor.putString(EARCONS_ENABLED, value)
+                VOLUME_SHORTCUTS -> editor.putString(VOLUME_SHORTCUTS, value)
                 "selected_device" -> editor.putString("selected_device", value)
                 "ray_neo_ip" -> editor.putString("ray_neo_ip", value)
                 "rokid_secret" -> editor.putString("rokid_secret", value)

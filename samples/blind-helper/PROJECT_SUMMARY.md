@@ -1,7 +1,7 @@
 # Blind Helper (`xg-glass-sdk`) — Project Summary Snapshot
 
 > **Snapshot date:** 2026-12-28  
-> **Git `HEAD`:** `3138c7d` on `main` (Hybrid finger-pointing enlarge + Phase B complete) — *plus uncommitted working-tree changes implementing the 3 Proposal Fig. 1 & Table 1 functional gaps (wake word, manual retry + spoken sensitivity, low-vision enlarge filters), verified clean pending user testing/commit*  
+> **Git `HEAD`:** `6b8a8cc` on `main` (Proposal Fig. 1 & Table 1 functional gaps complete) — *plus uncommitted working-tree changes implementing Group A eyes-free usability (earcons, configurable TTS speech speed, response verbosity, hardware volume/headset shortcuts, audio-first connect announcement, and TalkBack accessibility pass), verified clean pending user testing/commit*  
 > **Purpose:** Complete, self-contained reference to reload project context cleanly after `/compact` or share progress with teammates. *(Contains zero API keys or secrets.)*
 
 ---
@@ -59,7 +59,7 @@
 
 ---
 
-## 3. Current System Architecture (`HEAD = 3138c7d` + Uncommitted Proposal-Gap Changes)
+## 3. Current System Architecture (`HEAD = 6b8a8cc` + Uncommitted Group A Eyes-Free Changes)
 
 ### `kotlin/core` (Pure Kotlin / KMP)
 - **`Audio.kt`:** `AudioSource.Tts(text, languageTag = null)`
@@ -72,19 +72,19 @@
 - **`DetectionResult.kt`:** `DetectionModel` (`YOLO`, `YOLO_OPEN_VOCAB`, `FAST_LITE`, `BALANCED_LITE2`, `MLKIT`, `VISION_AI`, `HYBRID`), `DetectionOptions` (includes `confidenceThreshold = 0.35f`), `DetectionResult`.
 - **`VisionModels.kt`:** `BoundingBoxNorm`, `DetectedItem`, `DetectorBackend`, `DirectionSector` (`LEFT`, `FRONT_LEFT`, `FRONT`, `FRONT_RIGHT`, `RIGHT`), `DepthEstimate` (extended with `blockingZone`, `blockingClockHour`, `blockingDirection`, `sectorDistancesM`, `isFlatCloseSurface`, `rawCenterScore`), `HapticPattern`.
 - **`YoloPostProcessor.kt`:** Pure-Kotlin YOLOv8 / YOLOE decoder generalized via `labels: List<String> = COCO_LABELS` (supports standard `[1, 4+C, N]`, `-seg` tensors with trailing mask coeffs like `[1, 106, 2100]`, and NMS-free `decodeEndToEnd`).
-- **`SpatialAudioPcm.kt`:** Pure-Kotlin constant-power stereo 16-bit PCM double-beep (`"bib-bib"`) synthesizer for directional left/center/right spatial beacons.
+- **`SpatialAudioPcm.kt`:** Pure-Kotlin constant-power stereo 16-bit PCM double-beep (`"bib-bib"`) synthesizer for directional left/center/right spatial beacons, plus **`EarconType`** (`CAPTURE`, `THINKING`, `LISTENING`, `READY`, `ERROR`) and **`generateEarcon()`** (centered stereo PCM chimes with 6 ms fades & clamping).
 - **`SsdPostProcessor.kt`:** Pure-Kotlin 90-slot EfficientDet-Lite0 / Lite2 SSD decoder (`[ymin, xmin, ymax, xmax]`, skips `???` placeholders).
 - **`DepthAnalyzer.kt`:** Pure-Kotlin 5-sector (`LEFT / FRONT_LEFT / FRONT / FRONT_RIGHT / RIGHT`) inverse-depth analyzer for MiDaS-small; reports per-sector distance estimates (`sectorDistancesM` + `estimateSectorDistanceM()`), picks the genuinely closest sector instead of forcing `CENTER`, separates flat close walls/closed doors (`cv < 0.16f`, `<= 0.85 m`, `minInv >= 820f`), localized close surfaces (`<= 0.92 m`, standout `>= 0.85`), and open corridors (quiet).
 - **`SpatialMath.kt`:** 5 plain directional sectors (`LEFT`: `< 0.18`, `FRONT_LEFT`: `< 0.38`, `FRONT`: `0.38..0.62`, `FRONT_RIGHT`: `<= 0.82`, `RIGHT`: `> 0.82`; legacy `clockHour` kept for compatibility), fused approximate distance estimation (`estimateDistanceMeters` combining 60% MiDaS sector depth + 40% class-height pinhole fallback), tighter proximity (`NEAR`: `area >= 0.16f` or `height >= 0.45f`; `CLOSE`: `area >= 0.28f` or `height >= 0.62f`), filters high non-walking items (`bottom < 0.42f && area < 0.25f`), pan/azimuth, sensitivity scaling.
-- **`IntentModels.kt`:** EN & Cantonese `IntentParser.parse()` (routes commands incl. `AssistMode.RETRY` and `AssistMode.SET_SENSITIVITY` with parsed `sensitivity` values vs `ASK_QA`, extracts `ENLARGE` targets).
-- **`VisionAssistCoreTest.kt`:** Unit tests for `SpatialMath` (5 plain directions, fused distance estimation, high-item filter), `IntentParser` (incl. pointing queries, `RETRY`, and `SET_SENSITIVITY`), `WakeWordMatcher`, `parseLowVisionFilter`, `ImageFilterMath` (`applyUnsharpMask`, `applyYellowOnBlack`), `YoloPostProcessor` (COCO, 601-class, `-seg`, end-to-end), `SpatialAudioPcm`, `DepthAnalyzer` (off-center side band & `sectorDistancesM`), `SsdPostProcessor`, `ObjectLocatorParser`, `HandPointerMath`, `classifyCaptureQuality`, and `runWithRetryPrompt`.
+- **`IntentModels.kt`:** EN & Cantonese `IntentParser.parse()` (routes commands incl. `AssistMode.RETRY` and `AssistMode.SET_SENSITIVITY` with parsed `sensitivity` values vs `ASK_QA`, extracts `ENLARGE` targets), plus **`ResponseVerbosity`** (`BRIEF`, `NORMAL`, `DETAILED`) and **`parseResponseVerbosity()`**.
+- **`VisionAssistCoreTest.kt`:** Unit tests for `SpatialMath` (5 plain directions, fused distance estimation, high-item filter), `IntentParser` (incl. pointing queries, `RETRY`, and `SET_SENSITIVITY`), `WakeWordMatcher`, `parseLowVisionFilter`, `ImageFilterMath` (`applyUnsharpMask`, `applyYellowOnBlack`), `YoloPostProcessor` (COCO, 601-class, `-seg`, end-to-end), `SpatialAudioPcm` (incl. earcons), `parseResponseVerbosity`, `DepthAnalyzer` (off-center side band & `sectorDistancesM`), `SsdPostProcessor`, `ObjectLocatorParser`, `HandPointerMath`, `classifyCaptureQuality`, and `runWithRetryPrompt`.
 
 ### `kotlin/core-android` (Android Runtime)
 - **Dependency:** `com.google.mlkit:object-detection:17.0.2`, `text-recognition:16.0.1`, `text-recognition-chinese:16.0.1`, `org.tensorflow:tensorflow-lite:2.16.1`, `com.google.mediapipe:tasks-vision:0.10.26`.
 - **`VisionAiClient.kt`:** OpenAI-compatible Vision LLM HTTP client (`api-key` vs `Bearer`, JPEG compression, latency tracking).
 - **`AndroidOcrEngine.kt`:** `MLKIT_CHINESE` (mixed `zh+en`), `MLKIT_LATIN`, `VISION_AI`, `HYBRID` (routes dense `> 150 chars` or suspicious price typos to Vision AI with `detail = "high"`).
 - **`AndroidYoloDetector.kt`:** Memory-mapped XNNPACK (2–4 threads, `availableProcessors().coerceIn(2, 4)`) YOLOv8/YOLOE TFLite (reusable letterbox `Bitmap`, fast EXIF APP1 skip, `inSampleSize` decoding at `320px` for OV / `640px` for YOLOv8n, `Mutex`-guarded); switches cleanly between `yolov8n_float16.tflite` (COCO) and `blind_nav_ov.tflite` + `blind_nav_labels.txt` (curated 70-class open-vocab `YOLOE-26n @ 320px`, `confidenceThreshold = 0.28f`, multi-output `-seg` + end-to-end support).
-- **`AndroidSpatialAudioPlayer.kt`:** Non-blocking stereo directional `"bib-bib"` radar beacon (`AudioTrack`, `USAGE_ASSISTANCE_SONIFICATION`, mixes alongside TTS).
+- **`AndroidSpatialAudioPlayer.kt`:** Non-blocking stereo directional `"bib-bib"` radar beacon plus **`playEarcon(type)`** using shared `playStereoPcm()` (`AudioTrack`, `USAGE_ASSISTANCE_SONIFICATION`, mixes alongside TTS) with a separate `isEarconPlaying` guard and clean `AudioTrack` stop/release.
 - **`AndroidLiteObjectDetector.kt`:** Memory-mapped XNNPACK (2–4 threads) EfficientDet INT8 switching cleanly between `efficientdet_lite0_int8.tflite` (`320×320`) and `efficientdet_lite2_int8.tflite` (`448×448`, `detectLite2()`), reusable scaled `Bitmap`/`Canvas` & output `ByteBuffer`s, fast EXIF APP1 skip, `allocateTensors()`, `inSampleSize`, hardened `scores` vs `classes` via tensor names / value ranges / fractional checks.
 - **`AndroidDepthEstimator.kt`:** Memory-mapped XNNPACK 2-thread MiDaS-small TFLite (`256×256`, ImageNet norm, NHWC/NCHW + dynamic output shapes, reusable scaled `Bitmap`/`Canvas`, fast EXIF APP1 skip, `inSampleSize`).
 - **`AndroidObjectDetector.kt`:** ML Kit fallback (`SINGLE_IMAGE_MODE`, EXIF rotation + upright box normalization); `init()`/`close()` manage ML Kit, YOLO, Lite, and Depth together.
@@ -115,7 +115,8 @@
 - **`BlindHelperEntry.kt`:**
   - Modes (**10 commands**): `Speak Welcome`, `Describe Scene`, `Read Text` (Smart Hybrid OCR), `Enlarge View (2.2x)` (voice-targeted via `AndroidObjectLocator`, falls back to 2.2× center crop, applies `KEY_ENLARGE_FILTER` + `superResSharpen` at `800 px` / JPEG `90` with a separate natural-color `SHARPEN` crop sent to the VLM when display uses `INVERT` or `YELLOW_ON_BLACK`), `Ask Question (Voice)`, **`Retry / Retake`** (`retry_last`, re-runs `LastAction` for Describe/OCR/Enlarge/Ask Q&A), **`Toggle Wake Word`** (`toggle_wake_word`, persists `KEY_WAKE_WORD_ENABLED`), `Start / Stop Obstacle Mode`, `Stop Speaking`.
   - Voice routing & live sensitivity override: extracted `handleVoiceQuery()` and `runAskQa()` route `AssistMode.RETRY` → `retryLastCommand()` and `AssistMode.SET_SENSITIVITY` → clamps `0.5×–2.0×`, updates `runtimeSensitivityOverride` (preferred by `startObstacleModeCommand()`), persists via `onSettingUpdated`, and announces EN/Cantonese confirmation.
-  - Hands-free wake-word hooks: exposes `onSettingUpdated`, `contextProvider`, `clearRuntimeSensitivityOverride()`, `isWakeWordRunning()`, `startWakeWord(ctx)` (pauses while speaking, haptics + `handleVoiceQuery` for trailing commands or `askVoiceCommand` on bare wake phrase), and `stopWakeWord()`.
+  - Hands-free wake-word hooks: exposes `onSettingUpdated`, `contextProvider`, `clearRuntimeSensitivityOverride()`, `isWakeWordRunning()`, `startWakeWord(ctx)` (pauses while speaking, haptics + `LISTENING` earcon + `handleVoiceQuery` for trailing commands or `askVoiceCommand` on bare wake phrase), and `stopWakeWord()`.
+  - Eyes-free usability & Group A controls: adds `KEY_SPEECH_RATE` (`"1.0"`), `KEY_VERBOSITY` (`"normal"`), `KEY_EARCONS_ENABLED` (`"true"`), `KEY_VOLUME_SHORTCUTS` (`"true"`) in `companion object` and `userSettings()`; public helpers `isSpeaking()`, `interruptSpeech(ctx)`, `triggerVoiceAsk(ctx)`, `triggerDescribeScene(ctx)`, and `announceConnected(ctx)` (`READY` earcon + EN/Cantonese ready cue); async earcons (`playEarconAsync`) wired across `READY`, `CAPTURE`, `THINKING`, `LISTENING`, and `ERROR` paths; configurable TTS speed (`baseSpeechRate` `0.8×–2.0×`, applied as `effectiveRate` to all `PlayAudioOptions` and `speakDirectly` calls); and EN/Cantonese `verbosityGuidance()` injected into `describe_scene`, `enlarge_view`, and `ask_voice` Q&A prompts.
   - Capture retry flow: live captures in `describe_scene`, `read_text`, `enlarge_view`, and `ask_voice` run `AndroidImageProcessor.assessCaptureQuality()` inside SDK `runWithRetryPrompt(RetryPolicy(maxRetries = 1))` (static `TestPhotoStore` images bypass rejection), speaking a brief EN/Cantonese retry cue and retrying once before reporting persistent dark/overexposed/blurry errors.
   - Gestures: `onTap` (interrupts TTS if speaking; else 1× Describe, 2× Read Text); `onLongPress` (toggle Obstacle Mode).
   - Priority speech & barge-in: 3-tier non-blocking coordinator (`LOW` for `"Path clear"`, `NORMAL` for commands, `URGENT` for local/depth/cloud hazards; `speechMutex` serializes speech inside the launched job so the camera loop never blocks). On `SIMULATOR` (phone/emulator), `speakOnly` uses direct Android `TextToSpeech` (`QUEUE_FLUSH`, ~100 ms start).
@@ -130,8 +131,11 @@
   - **`OBSTACLE SENSITIVITY / RANGE`:** `SeekBar` (`0.5×`–`2.0×`, default `1.0×`, persisted under `blind_helper_obstacle_sensitivity`) wired into both `SpatialMath` and `GlassesClient.estimateDepth(data, sensitivity)`.
   - **`ENLARGE VIEW FILTER / UPSCALE`:** `spEnlargeFilter` `Spinner` (`blind_helper_enlarge_filter`, default `"sharpen"`) with `Sharpen (Enhanced Upscale)`, `Normal`, `High Contrast`, `Invert Colors`, and `Yellow on Black (Low Vision)`.
   - **`HANDS-FREE WAKE WORD`:** `swWakeWord` `Switch` (`blind_helper_wake_word`, default `"false"`) to listen for `"Hey Glass"` / `"你好眼鏡"` when connected and pause while speaking.
+  - **`ACCESSIBILITY & AUDIO` (`activity_settings.xml` / `SettingsActivity.kt`):** `sbSpeechRate` `SeekBar` + live `tvSpeechRateValue` label (`blind_helper_speech_rate`, `0.8×–2.0×`, default `1.0×`), `spVerbosity` `Spinner` (`blind_helper_verbosity`, `brief` / `normal` / `detailed`, default `"normal"`), `swEarcons` `Switch` (`blind_helper_earcons`, default `"true"`), and `swVolumeShortcuts` `Switch` (`blind_helper_volume_shortcuts`, default `"true"`), all wired through `SettingsManager.getAllSettings()`/`saveAllSettings()`.
 - **`MainActivity.kt` / `Indicator.kt`:**
-  - Initializes `AndroidWakeWordListener` in `onCreate()`, wires `entry.onSettingUpdated` and `entry.contextProvider`, starts wake word on `connectSimulator()` when enabled, clears `runtimeSensitivityOverride` and syncs wake-word state in `onResume()`, and stops wake word in `disconnectSimulator()` and `onDestroy()`.
+  - Initializes `AndroidWakeWordListener` in `onCreate()`, wires `entry.onSettingUpdated` and `entry.contextProvider`, starts wake word on `connectSimulator()` when enabled, announces connection audio-first (`entry.announceConnected` + `tvStatus.announceForAccessibility`), clears `runtimeSensitivityOverride` and syncs wake-word state in `onResume()`, and stops wake word in `disconnectSimulator()` and `onDestroy()`.
+  - Hardware Volume/headset button shortcuts (`onKeyDown`/`onKeyLongPress`/`onKeyUp`, gated by `client != null && getVolumeShortcutsEnabled()`): `KEYCODE_VOLUME_UP` / `KEYCODE_HEADSETHOOK` / `KEYCODE_MEDIA_PLAY_PAUSE` interrupt speech or trigger `triggerVoiceAsk()` with haptic tap; `KEYCODE_VOLUME_DOWN` short press interrupts speech or triggers `triggerDescribeScene()` (checking `!event.isCanceled`), and long press toggles Obstacle Mode via `onLongPress`.
+  - TalkBack accessibility pass across `activity_main.xml`, `activity_settings.xml`, and `MainActivity.kt`: `android:accessibilityHeading="true"` on major section headers, `android:accessibilityLiveRegion="polite"` on `tvStatus` and `tvDisplay`, descriptive `android:contentDescription` on controls, spinners, status badges, command/utility buttons, and preview states (`importantForAccessibility` toggle on `tvInputPlaceholder`).
   - Persistent high-contrast amber **safety notice banner** on both `MainActivity` and `SettingsActivity` (*assistive aid only; does not replace a white cane, guide dog, or personal awareness*).
   - **SYSTEM STATUS** badges: `Object Detection`, `OCR`, and **`AI Model` (`Ready`)** via `Dispatchers.IO` `/models` probe with `api-key`/`Bearer` auth.
   - UI preview throttled to ~15 FPS (`66 ms`) with `inSampleSize` decoding; `tvLog` capped to a **80-line ring buffer** to prevent UI layout lag.
@@ -143,6 +147,7 @@
 
 | Commit | Summary |
 |---|---|
+| `6b8a8cc` | Implement Proposal Fig. 1 & Table 1 functional gaps (wake word, manual retry + spoken sensitivity, low-vision enlarge filters & progressive upscaling) |
 | `3138c7d` | Add hybrid finger-pointing enlarge (`HandPointerMath`, MediaPipe `AndroidHandPointerDetector` + `hand_landmarker.task`, Vision AI pointing fallback, voice pointing intents) |
 | `3a145e7` | Phase B: Add safety disclaimer banners, `0.5×–2.0×` obstacle sensitivity slider wired to `estimateDepth(data, sensitivity)`, `AndroidObjectLocator` voice-targeted enlarge, and `CaptureQuality` + `RetryPolicy` retake flow |
 | `b7a524d` | Enable directional `"bib-bib"` side beacons across all modes and add frame-synced green detection boxes (`<label> <conf>% · <dist>m`) on live preview |
@@ -201,20 +206,22 @@
 - **Retake / retry prompt flow (`CaptureQuality` + `RetryPolicy`):** ✅ Completed (`AndroidImageProcessor.assessCaptureQuality` checks dark/overexposed/blurry live frames; `runWithRetryPrompt` prompts & retries once automatically).
 - **Safety disclaimer:** ✅ Completed (high-contrast amber notice on both `MainActivity` and `SettingsActivity`).
 
-### Verification Snapshot (Uncommitted Working Tree on top of `3138c7d`, 2026-12-28)
-- **Root SDK + all 4 device adapters (JDK 21):** `BUILD SUCCESSFUL in 1m 27s`
-  - `:core:testAndroidHostTest`: **63 tests passed** (0 failures, 0 errors, 0 skipped; `VisionAssistCoreTest`: 32).
+### Verification Snapshot (Uncommitted Working Tree on top of `6b8a8cc`, 2026-12-28)
+- **Root SDK + all 4 device adapters (JDK 21):** `BUILD SUCCESSFUL in 1m 20s` (51 actionable tasks: 16 executed, 35 up-to-date)
+  - `:core:testAndroidHostTest`: **65 tests passed** (0 failures, 0 errors, 0 skipped; `VisionAssistCoreTest`: 34).
   - `:core-android:testDebugUnitTest`: **14 tests passed** (0 failures, 0 errors, 0 skipped).
-  - Total: **77 tests passed**.
+  - Total: **79 tests passed**.
   - `:device-simulator`, `:device-rokid`, `:device-rayneo-runtime`, `:device-inmo-runtime`: all compiled cleanly.
-- **Blind Helper app (`samples\blind-helper`):** `:xgglass_app_logic:compileDebugKotlin :app:assembleDebug` → `BUILD SUCCESSFUL in 1m 46s`.
-- **Emulator (`emulator-5554`):** Installed `app-x86_64-debug.apk` (`Success`), cold-launched `com.example.xgglassapp/.MainActivity` (`2183 ms`, `pid=28817`), `adb logcat -d -s AndroidRuntime:E` empty (zero crashes).
+- **Blind Helper app (`samples\blind-helper`):** `:xgglass_app_logic:compileDebugKotlin :app:assembleDebug` → `BUILD SUCCESSFUL in 1m 40s` (136 actionable tasks: 25 executed, 111 up-to-date).
+- **Emulator (`emulator-5554`):** Installed `app-x86_64-debug.apk` (`Success`), cold-launched `com.example.xgglassapp/.MainActivity` (`2391 ms`, `pid=29492`), `adb logcat -d -s AndroidRuntime:E` empty (zero crashes).
+- **Note:** Minor non-blocking compiler warning on deprecated `View.announceForAccessibility` at `MainActivity.kt:370`.
 
-### Proposal Audit (MZ02 Fig. 1 & Table 1 — 3 Functional Gaps Implemented, Pending User Testing/Commit)
+### Proposal Audit (MZ02 Fig. 1 & Table 1 — Functional Gaps Implemented in `6b8a8cc`)
 *(Schedule puts **28 Dec – 18 Jan** on Objective 3 testing/benchmarks and **18 Jan – 15 Feb** on Objective 4 SDK docs.)*
-1. **Hands-free wake-word activation:** ✅ Implemented *(uncommitted on top of `3138c7d`)* — `WakeWordMatcher` (`kotlin/core`), `AndroidWakeWordListener` + `AndroidSpeechRecognizer` pause/resume (`kotlin/core-android`), `BlindHelperEntry.toggleWakeWordCommand()` / `startWakeWord()` / `stopWakeWord()`, `swWakeWord` in Settings, and `MainActivity` lifecycle hooks.
-2. **`User accept result? → NO → Retry` loop & spoken sensitivity:** ✅ Implemented *(uncommitted on top of `3138c7d`)* — auto-retry on failed/dark/blurry captures plus manual `Retry / Retake` command (`LastAction`), `AssistMode.RETRY`, and `AssistMode.SET_SENSITIVITY` updating `runtimeSensitivityOverride` and persisting via `onSettingUpdated`.
-3. **Extra image manipulation & progressive upscaling:** ✅ Implemented *(uncommitted on top of `3138c7d`)* — `LowVisionFilter` (`NORMAL`, `SHARPEN`, `HIGH_CONTRAST`, `INVERT`, `YELLOW_ON_BLACK`), `ImageFilterMath` (`applyUnsharpMask`, `applyYellowOnBlack`), progressive 2-step upscale in `AndroidImageProcessor`, `spEnlargeFilter` in Settings, and natural-color `SHARPEN` crop fallback for VLM analysis when `INVERT` / `YELLOW_ON_BLACK` is selected.
+1. **Hands-free wake-word activation:** ✅ Implemented (`6b8a8cc`) — `WakeWordMatcher` (`kotlin/core`), `AndroidWakeWordListener` + `AndroidSpeechRecognizer` pause/resume (`kotlin/core-android`), `BlindHelperEntry.toggleWakeWordCommand()` / `startWakeWord()` / `stopWakeWord()`, `swWakeWord` in Settings, and `MainActivity` lifecycle hooks.
+2. **`User accept result? → NO → Retry` loop & spoken sensitivity:** ✅ Implemented (`6b8a8cc`) — auto-retry on failed/dark/blurry captures plus manual `Retry / Retake` command (`LastAction`), `AssistMode.RETRY`, and `AssistMode.SET_SENSITIVITY` updating `runtimeSensitivityOverride` and persisting via `onSettingUpdated`.
+3. **Extra image manipulation & progressive upscaling:** ✅ Implemented (`6b8a8cc`) — `LowVisionFilter` (`NORMAL`, `SHARPEN`, `HIGH_CONTRAST`, `INVERT`, `YELLOW_ON_BLACK`), `ImageFilterMath` (`applyUnsharpMask`, `applyYellowOnBlack`), progressive 2-step upscale in `AndroidImageProcessor`, `spEnlargeFilter` in Settings, and natural-color `SHARPEN` crop fallback for VLM analysis when `INVERT` / `YELLOW_ON_BLACK` is selected.
+4. **Group A eyes-free usability:** ✅ Implemented *(uncommitted on top of `6b8a8cc`)* — earcons (`EarconType`/`generateEarcon`/`playEarcon`), configurable TTS speech speed (`0.8×–2.0×`), EN/Cantonese response verbosity (`BRIEF`/`NORMAL`/`DETAILED`), hardware Volume/headset button shortcuts, audio-first connect announcement, and TalkBack accessibility pass across main/settings layouts.
 
 ### Phase C (Feb 2027+)
 - Physical glasses deployment & debugging (**Rokid / RayNeo / INMO** — verify BLE/Wi-Fi, real camera latency, `photo-fallback` vs streaming, temple gestures).

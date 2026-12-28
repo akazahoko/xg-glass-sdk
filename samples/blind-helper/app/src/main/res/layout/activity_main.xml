@@ -32,6 +32,7 @@
             android:id="@+id/tvStatus"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:accessibilityLiveRegion="polite"
             android:paddingBottom="8dp"
             android:text="Status: idle"
             android:textSize="14sp"
@@ -53,6 +54,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
+            android:accessibilityHeading="true"
             android:paddingBottom="6dp"
             android:text="SYSTEM STATUS"
             android:textSize="14sp"
@@ -83,6 +85,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:background="#E8F5E9"
+                    android:contentDescription="Object detection backend status"
                     android:padding="6dp"
                     android:text="On-device ML Kit"
                     android:textColor="#1B5E20"
@@ -117,6 +120,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:background="#E8F5E9"
+                    android:contentDescription="OCR backend status"
                     android:padding="6dp"
                     android:text="On-device ML Kit"
                     android:textColor="#1B5E20"
@@ -151,6 +155,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:background="#E8F5E9"
+                    android:contentDescription="AI model availability status"
                     android:padding="6dp"
                     android:text="Ready"
                     android:textColor="#1B5E20"
@@ -178,18 +183,21 @@
                 android:id="@+id/spDevice"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_weight="1" />
+                android:layout_weight="1"
+                android:contentDescription="Select glasses device" />
 
             <Button
                 android:id="@+id/btnConnect"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:contentDescription="Connect to selected glasses device"
                 android:text="Connect" />
 
             <Button
                 android:id="@+id/btnDisconnect"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:contentDescription="Disconnect from glasses device"
                 android:text="Disconnect"
                 android:visibility="gone" />
 
@@ -208,6 +216,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
+            android:accessibilityHeading="true"
             android:paddingBottom="6dp"
             android:text="CAMERA INPUT"
             android:textSize="14sp"
@@ -248,6 +257,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
+            android:accessibilityHeading="true"
             android:paddingBottom="6dp"
             android:text="AI RESPONSE"
             android:textSize="14sp"
@@ -257,6 +267,7 @@
             android:id="@+id/tvDisplay"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:accessibilityLiveRegion="polite"
             android:background="#FFFFFF"
             android:gravity="top"
             android:minHeight="144dp"
@@ -289,6 +300,7 @@
                 android:id="@+id/tvToolsTitle"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:accessibilityHeading="true"
                 android:text="Tools &amp; settings"
                 android:textSize="16sp"
                 android:textStyle="bold" />
@@ -345,6 +357,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
+                android:contentDescription="Open Blind Helper settings"
                 android:text="Settings"
                 android:visibility="visible" />
 

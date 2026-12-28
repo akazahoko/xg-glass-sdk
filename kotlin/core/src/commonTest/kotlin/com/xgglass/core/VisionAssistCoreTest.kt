@@ -770,4 +770,38 @@ class VisionAssistCoreTest {
         assertEquals(0xFF, (fg ushr 24) and 0xFF)
         assertTrue(r > 200 && g > 200 && b < 100)
     }
+
+    @Test
+    fun `spatial audio pcm generates balanced stereo earcons for all types`() {
+        for (type in EarconType.entries) {
+            val pcm = SpatialAudioPcm.generateEarcon(type)
+            assertTrue(pcm.isNotEmpty(), "Earcon $type should not be empty")
+            assertEquals(0, pcm.size % 2, "Earcon $type should have even stereo sample count")
+            var leftEnergy = 0.0
+            var rightEnergy = 0.0
+            var i = 0
+            while (i < pcm.size) {
+                val l = pcm[i].toDouble()
+                val r = pcm[i + 1].toDouble()
+                leftEnergy += l * l
+                rightEnergy += r * r
+                i += 2
+            }
+            assertTrue(leftEnergy > 0.0 && rightEnergy > 0.0, "Earcon $type should have non-zero energy")
+            assertEquals(1.0, leftEnergy / rightEnergy, 0.01)
+        }
+    }
+
+    @Test
+    fun `parseResponseVerbosity handles brief, detailed, normal, and unknown values`() {
+        assertEquals(ResponseVerbosity.BRIEF, parseResponseVerbosity("brief"))
+        assertEquals(ResponseVerbosity.BRIEF, parseResponseVerbosity("Short"))
+        assertEquals(ResponseVerbosity.BRIEF, parseResponseVerbosity(" concise "))
+        assertEquals(ResponseVerbosity.DETAILED, parseResponseVerbosity("detailed"))
+        assertEquals(ResponseVerbosity.DETAILED, parseResponseVerbosity("full"))
+        assertEquals(ResponseVerbosity.DETAILED, parseResponseVerbosity("VERBOSE"))
+        assertEquals(ResponseVerbosity.NORMAL, parseResponseVerbosity("normal"))
+        assertEquals(ResponseVerbosity.NORMAL, parseResponseVerbosity(null))
+        assertEquals(ResponseVerbosity.NORMAL, parseResponseVerbosity("unknown"))
+    }
 }
