@@ -1,7 +1,8 @@
 # Blind Helper — Development Progress & Next Steps
 
-> **Last updated:** 2026-12-27  
-> **Project:** HKUST ECE Final Year Project (FYP) — *AI Vision Glasses for Visually Impaired Users*  
+> **Last updated:** 2026-12-28  
+> **Git `HEAD`:** `2e96dd7` (`main`)  
+> **Project:** HKUST ECE Final Year Project (**MZ02**) — *xg.glass: Unified Smart Glasses Development SDK* (reference app: **Blind Helper** for visually impaired users)  
 > **Supervisor:** Prof. Zili Meng (`zilim@ust.hk`)  
 > **System proposal:** [`../../doc/proposal-system.md`](../../doc/proposal-system.md)
 
@@ -172,20 +173,72 @@ Cloud-only VLM (~1 check/s) is borderline for slow walking and too slow for fast
   - Removed duplicate app-level `VoiceRecognizer.kt`, `MultilingualTts.kt`, and `OnDeviceObstacleDetector.kt` (and removed redundant `object-detection` dependency from `xgglass_app_logic/build.gradle.kts`).
 - **Docs:** Updated `devices/device-simulator/docs/ocr.md` to reflect `AndroidOcrEngine` across Simulator, Rokid, RayNeo, and INMO.
 
+### Completed Milestones Through `HEAD = 2e96dd7` (2026-12-27 to 2026-12-28)
+
+All phases below are implemented, built under JDK 21, and smoke-tested on `emulator-5554` (`84` passing unit tests: `70` in `:core:testAndroidHostTest` + `14` in `:core-android:testDebugUnitTest`; zero crashes).
+
+#### Phase A — Core SDK Migration & Wiring (`cf89533` / `cff0ffa` / `c92b1f0`–`f19ca27`)
+- Migrated Blind Helper's vision-assist building blocks into `kotlin/core` and `kotlin/core-android`, deleting duplicate app-level `AiClient.kt`, `MultilingualTts.kt`, `VoiceRecognizer.kt`, and `OnDeviceObstacleDetector.kt` (`xgglass_app_logic/` now holds only `BlindHelperEntry.kt`, `LanguageHelper.kt`, and `TestPhotoStore.kt`).
+- Added offline TFLite detectors and monocular depth to the SDK (`AndroidYoloDetector`, `AndroidLiteObjectDetector`, `AndroidDepthEstimator`, `DepthAnalyzer`, `YoloPostProcessor`, `SsdPostProcessor`), bundled uncompressed under `samples/blind-helper/app/src/main/assets/models/`:
+  - `blind_nav_ov.tflite` (`10.52 MB`) + `blind_nav_labels.txt` (curated 70-class open-vocab `YOLOE-26n @ 320px`)
+  - `efficientdet_lite2_int8.tflite` (`7.21 MB`, 4-output INT8 `448×448`, Balanced default)
+  - `efficientdet_lite0_int8.tflite` (`4.35 MB`, 4-output INT8 `320×320`, Fast tier)
+  - `yolov8n_float16.tflite` (`6.13 MB`, 80-class COCO fallback)
+  - `midas_small_256_fp16.tflite` (`31.95 MB`, MiDaS-small `256×256` inverse depth)
+- Upgraded `SimulatorGlassesClient` live streaming to CameraX `ImageAnalysis` (`640×480` RAM frames, `STRATEGY_KEEP_ONLY_LATEST`, front-camera mirroring, up to `30 FPS` `NATIVE` tier) with `ImageCapture` fallback.
+- Replaced clock-face phrasing with **5 plain directions** (`LEFT`, `FRONT_LEFT`, `FRONT`, `FRONT_RIGHT`, `RIGHT`), fused MiDaS sector depth (60%) + pinhole height fallback (40%) into `SpatialMath.estimateDistanceMeters()`, enabled `Channel.CONFLATED` zero-polling wakeups, `1.15×` urgent TTS rate, distance-jitter deduplication, 3-tier priority speech with barge-in, and frame-synced green detection boxes (`<label> <conf>% · <dist>m`) in `MainActivity`.
+- Fixed `SettingsActivity` `Custom` AI model input and `MainActivity.probeAiOnline()` (`/models` probe on `Dispatchers.IO` with `api-key`/`Bearer` auth).
+
+#### Phase B — Targeting, Spatial Beacons, Sensitivity & Safety UX (`b7a524d` / `3a145e7`)
+- **`AndroidSpatialAudioPlayer` + `SpatialAudioPcm`:** Constant-power stereo L/C/R `"bib-bib"` beacons active across all obstacle modes (`Fast`, `Balanced`, `High Accuracy`, `ML Kit`).
+- **`AndroidObjectLocator` + `ObjectLocatorParser`:** Local-first 70-class EN/Cantonese target matching with Vision AI JSON bounding-box fallback for voice-targeted `enlarge_view`.
+- **Obstacle sensitivity slider:** `0.5×–2.0×` `SeekBar` in Settings wired into both `SpatialMath` and `GlassesClient.estimateDepth(data, sensitivity)` across Simulator, Rokid, RayNeo, and INMO.
+- **Capture quality & auto-retry:** `AndroidImageProcessor.assessCaptureQuality()` + `classifyCaptureQuality()` inside `runWithRetryPrompt(RetryPolicy(maxRetries = 1))` retries dark, overexposed, or blurry live captures once automatically.
+- **Safety disclaimer:** High-contrast amber banner on both `MainActivity` and `SettingsActivity`.
+
+#### Phase C (Early) — Hybrid Egocentric Finger-Pointing (`3138c7d`)
+- Added `HandPointerMath` (`kotlin/core`), `AndroidHandPointerDetector` (`kotlin/core-android`), and bundled `hand_landmarker.task` (`7.46 MB`, MediaPipe 21-point hand landmarker).
+- Wired hybrid pointing enlarge (`AndroidObjectLocator.locatePointedTarget()` with Vision AI pointing fallback) and EN/Cantonese pointing voice intents (`"what am I pointing at?"`, `"我指住咩"`).
+
+#### Proposal Audit Gaps — Wake Word, Manual Retry & Low-Vision Filters (`6b8a8cc`)
+- **Hands-free wake word:** `WakeWordMatcher` (`7` EN + `6` Cantonese/ZH default wake phrases), `AndroidWakeWordListener` (continuous recognition with `AndroidSpeechRecognizer` pause/resume inside `listenMutex`), `Toggle Wake Word` command, and `swWakeWord` Settings toggle.
+- **Manual retry & spoken sensitivity:** `Retry / Retake` command (`retry_last` re-running `LastAction`), `AssistMode.RETRY`, and `AssistMode.SET_SENSITIVITY` (updates `runtimeSensitivityOverride`, persists via `onSettingUpdated`, confirms in EN/Cantonese).
+- **Low-vision enlarge filters & progressive upscaling:** `LowVisionFilter` (`NORMAL`, `SHARPEN`, `HIGH_CONTRAST`, `INVERT`, `YELLOW_ON_BLACK`), `ImageFilterMath` (`applyUnsharpMask`, `applyYellowOnBlack`), 2-step progressive upscaling in `AndroidImageProcessor`, `spEnlargeFilter` in Settings, and a natural-color `SHARPEN` crop sent to the VLM when display uses `INVERT` / `YELLOW_ON_BLACK`.
+
+#### Group A — Eyes-Free Usability (`477996e`)
+- Centered stereo interaction **earcons** (`EarconType`: `CAPTURE`, `THINKING`, `LISTENING`, `READY`, `ERROR`) via `SpatialAudioPcm.generateEarcon()` and `AndroidSpatialAudioPlayer.playEarcon()`, gated by `swEarcons`.
+- Configurable **TTS speech speed** (`0.8×–2.0×`, `sbSpeechRate`) and **response verbosity** (`BRIEF` / `NORMAL` / `DETAILED`, `spVerbosity`) injected into `describe_scene`, `enlarge_view`, and `ask_voice` prompts.
+- Hardware **Volume / headset shortcuts** (`swVolumeShortcuts`): Volume Up / Headset Hook / Play-Pause interrupts speech or triggers voice ask; Volume Down interrupts or describes scene (long press toggles Obstacle Mode).
+- Audio-first connection announcement (`announceConnected()`) and TalkBack accessibility pass (`accessibilityHeading`, `accessibilityLiveRegion="polite"`, descriptive `contentDescription`s).
+
+#### Group B — High-Value Safety & Power Upgrades (`b1703a2`)
+- **Approaching-speed TTC alerts:** `ApproachTracker` tracks per-object distance baselines across 30 FPS frames (`minDeltaTimeMs = 200L`, `maxSampleAgeMs = 1_600L`), triggering `1.25×` urgent TTS + urgent directional stereo beep + `URGENT_DOUBLE` haptic (`1.4 s` cooldown).
+- **Drop-off / step-down heuristic:** `DepthAnalyzer` inspects lower-center floor bands (`x in 0.30..0.70`, `near = 0.78..0.94`, `ahead = 0.60..0.76`, `mid = 0.45..0.60`) to populate `hasDropOffAhead`/`dropOffConfidence` and emit urgent `"drop_off"` alerts when no close blocking wall is present.
+- **Stillness power-saver:** `StillnessDetector` + `AndroidMotionMonitor` (low-pass gravity filter, `5 s` stillness threshold) doubles the depth interval and pauses `380 ms` per loop while stationary (with `3 s` post-alert guard), gated by `swPowerSaver`.
+- **Auto-offline fallback:** `runOfflineSceneFallback()` (`YOLO_OPEN_VOCAB` top 3 objects + optional 80-char `MLKIT_CHINESE` OCR snippet), `MLKIT_CHINESE` retry for `VISION_AI`/`HYBRID` OCR, and automatic `VISION_AI` obstacle switch to local `BALANCED_LITE2` + Depth after 2 consecutive cloud errors, gated by `swOfflineFallback`.
+
+#### Group C — Hong Kong & Daily-Life Modes (`2e96dd7`)
+- **Find Object (Radar) (`find_object`):** Voice-prompted target if blank, streams `HIGH` (`640×480`) with `PhotoQuality.LOW` fallback and `Channel.CONFLATED` up to `25 s` using `YOLO_OPEN_VOCAB` + `ObjectFinderMath` (`TURN_LEFT` / `SLIGHT_LEFT` / `CENTERED` / `SLIGHT_RIGHT` / `TURN_RIGHT`, `beepIntervalMs`), stereo `"bib-bib"` beacons, `centeredHits >= 2` lock-on (`READY` earcon + `SHORT_TAP`), one-shot `AndroidObjectLocator.locate()` cloud fallback after `6 s` unseen, and `stopFindObject()` cleanup. Expanded EN/Cantonese aliases in `ObjectLocatorParser` (incl. `toilet`/`washroom`/`restroom`, `vending machine`, `水樽`, `門口`, `出口`, `扶手電梯`).
+- **Traffic Light / Crosswalk (`check_crosswalk`):** High-detail Vision AI HK pedestrian signal check with mandatory safety reminder on every path + offline scene fallback.
+- **Banknote / Price Tag (`check_currency`):** High-detail Vision AI for HKD banknotes, Octopus balance screens, and price tags (explicit never-guess instructions + offline `MLKIT_CHINESE` OCR fallback).
+- **Expiry / Medicine Label (`check_expiry`):** High-detail Vision AI for `EXP`/`Best Before`/`Use By`/`此日期前最佳`/`此日期或之前食用` and dosage labels (explicit never-guess instructions + offline `MLKIT_CHINESE` OCR fallback).
+- **Total commands:** **14 commands** (7 even rows).
+- **Unit tests (JDK 21, `2e96dd7`):** **84 tests passed** (`70` `:core:testAndroidHostTest` + `14` `:core-android:testDebugUnitTest`, 0 failures/errors/skipped).
+
 ---
 
 ## 2.5 MZ02 FYP Proposal Tracker (4 Objectives / 12 Tasks)
 
 | Task | Owner | Status | Notes |
 |---|---|---|---|
-| **1.1** Activation, input & pre-processing | CHAU Sai Fung | 🟡 Partial | Camera/stream/gestures, `AndroidSpeechRecognizer`, and JPEG compression done in SDK. Hand-pointer, wake-word, and `RetryPolicy` UX loop still TODO (Phase C). |
-| **1.2** AI models | FONG Ka Po | 🟡 Partial | `VisionAiClient`, `AndroidOcrEngine`, `AndroidObjectDetector`, and `IntentParser` done in SDK. Object-targeted 2D bbox lookup (Phase B) and 2D-to-3D depth (Phase C) still TODO. |
-| **1.3** Post-processing & outputs | CHEUNG Chin Ho | 🟡 Partial | `AndroidMultilingualTts`, `AndroidImageProcessor`, `SpatialMath`, `AndroidHaptics`, `stopAudio()`, and `triggerHaptic()` done. Stereo spatial audio panning (Phase B) still TODO. |
-| **2.1** Build app skeleton | CHEUNG Chin Ho | ✅ Done | `samples/blind-helper/` structure, `SettingsManager` + `SettingsActivity`, OCR dropdown, test photo picker. |
-| **2.2** Implement functions | CHAU Sai Fung | 🟡 Partial | All 5 core modes + gestures + tap-to-interrupt TTS + Demo Mode done. Target-object enlarge, configurable obstacle sensitivity/range, retry prompt, and safety disclaimer still TODO. |
-| **2.3** Debug | FONG Ka Po | 🟡 Partial | Core bugs fixed; need end-to-end emulator smoke test after Phase A, fix `xg-glass run --sim` duplicating `buildConfigField`, and test on physical glasses. |
-| **3.1–3.3** AI eval, UX & edge cases | All | 🟡 Partial | Initial 6-model Vision AI benchmark table (60 calls) complete in `benchmarks/results/benchmark_summary.md`. Need Part A2 Hybrid Obstacle benchmarks, custom HKUST `.mp4` dataset, volunteer UX eval, and edge-case testing. |
-| **4.1–4.3** SDK docs | All | 🟡 Partial | `ocr.md` updated for `AndroidOcrEngine`; still need API reference docs for `VisionAiClient`, `AndroidObjectDetector`, `SpatialMath`, `IntentParser`, and final review. |
+| **1.1** Activation, input & pre-processing | CHAU Sai Fung | ✅ Done | CameraX `ImageAnalysis`, gestures, `AndroidSpeechRecognizer`, `AndroidWakeWordListener` + `WakeWordMatcher`, `AndroidHandPointerDetector` + `HandPointerMath`, `CaptureQuality` + `RetryPolicy`, and JPEG compression all done in SDK. |
+| **1.2** AI models | FONG Ka Po | ✅ Done | `VisionAiClient`, `AndroidOcrEngine`, `AndroidDetectionEngine` (YOLOv8n, 70-class OV `YOLOE-26n`, EfficientDet-Lite0/Lite2, ML Kit, Hybrid), `AndroidDepthEstimator` (`DepthAnalyzer` incl. drop-off), `ApproachTracker`, `AndroidObjectLocator`, `ObjectFinderMath`, and `IntentParser` all done. |
+| **1.3** Post-processing & outputs | CHEUNG Chin Ho | ✅ Done | `AndroidMultilingualTts`, `AndroidSpatialAudioPlayer` + `SpatialAudioPcm` (directional beacons + `EarconType` chimes), `AndroidImageProcessor` (5 `LowVisionFilter`s + progressive upscale), `SpatialMath`, `AndroidHaptics`, `stopAudio()`, and `triggerHaptic()` all done. |
+| **2.1** Build app skeleton | CHEUNG Chin Ho | ✅ Done | `samples/blind-helper/` structure, single `SettingsManager` + `SettingsActivity` (AI/OCR/Detection/Perf/Sensitivity/Enlarge/Wake Word/Accessibility & Audio/Safety & Power), main-page `SYSTEM STATUS` badges, safety banners, test photo picker. |
+| **2.2** Implement functions | CHAU Sai Fung | ✅ Done | All **14 commands** (incl. Find-Object Radar, HK Crosswalk, Banknote/Octopus, Expiry/Medicine, Retry/Retake, Toggle Wake Word), gestures, Volume shortcuts, tap-to-interrupt TTS, TalkBack pass, stillness power-saver, auto-offline fallback, and Demo Mode done. |
+| **2.3** Debug | FONG Ka Po | 🟡 Partial | Emulator smoke test clean (`84` unit tests passing, zero crashes at `2e96dd7`); `xg-glass run --sim` `buildConfigField` duplication bug fixed in `tools/xg_glass_cli/scaffold.py` (`132` pytest passed, `2` skipped). Still need real-phone and physical glasses testing. |
+| **3.1–3.3** AI eval, UX & edge cases | All | 🟡 Partial | Initial 6-model Vision AI benchmark (60 calls) complete in `benchmarks/results/benchmark_summary.md`. Need real-phone/emulator obstacle FPS benchmarks (`Fast`/`Balanced`/`High Accuracy`/`ML Kit`), custom HKUST campus `.mp4` & photo dataset, and volunteer UX evaluation. |
+| **4.1–4.3** SDK docs | All | 🟡 Partial | `devices/device-simulator/docs/ocr.md`, `PROGRESS.md`, `TEAM_GUIDE.md`, and new [`docs/vision-assist-sdk-api.md`](../../docs/vision-assist-sdk-api.md) synced to `2e96dd7`. Final polish & review for final report still remaining. |
 
 ---
 
@@ -245,42 +298,26 @@ Cloud-only VLM (~1 check/s) is borderline for slow walking and too slow for fast
 
 ---
 
-## 4. What To Do Next (Prioritized Roadmap)
+## 4. What To Do Next (Remaining Checklist as of `2e96dd7`)
 
-### Priority 1 — Hybrid On-Device Object Detection *(Implemented 2026-12-26 — ready for simulator/device benchmarking)*
-Cloud-only VLM (~1 check/s) is borderline for slow walking and too slow for fast-moving cars/bikes.
+### Implemented Since 2026-12-26 (No Longer Pending)
+- [x] Hybrid on-device object detection + monocular depth (`Fast` Lite0 INT8, `Balanced` Lite2 INT8, `High Accuracy` 70-class OV `YOLOE-26n`, `ML Kit`, `HYBRID`, async MiDaS-small Depth).
+- [x] Smart OCR summarization & price verification (`AndroidOcrEngine.HYBRID`).
+- [x] Voice-targeted & finger-pointing enlarge (`AndroidObjectLocator`, MediaPipe `AndroidHandPointerDetector`, 5 `LowVisionFilter`s + progressive upscaling).
+- [x] Haptics, tap-to-interrupt TTS, stereo `"bib-bib"` beacons, earcons, TTS speed/verbosity, Volume/headset shortcuts, TalkBack pass, wake word, manual retry + spoken sensitivity.
+- [x] Safety & power upgrades (`ApproachTracker` TTC alerts, `DepthAnalyzer` drop-off heuristic, `StillnessDetector` power-saver, auto-offline fallback, safety disclaimer banners).
+- [x] Hong Kong & daily-life modes (`Find Object (Radar)`, `Traffic Light / Crosswalk`, `Banknote / Price Tag`, `Expiry / Medicine Label`) — **14 commands**, **84 passing unit tests**.
+- [x] Initial 6-model Vision AI benchmark (60/60 calls in `benchmarks/results/benchmark_summary.md`).
+- [x] SDK API reference doc ([`../../docs/vision-assist-sdk-api.md`](../../docs/vision-assist-sdk-api.md)) and cleaned `ocr.md`.
 
-| Approach | Speed | Cost | Pros | Cons |
-|---|---|---|---|---|
-| **Cloud VLM only** *(previous)* | ~0.8–1.2 FPS | Low (HKUST credit) | Understands stairs, curbs, wet floors, Cantonese naturally | Too slow for fast hazards; needs internet; occasional hallucinations |
-| **On-device YOLO / ML Kit Object Detection** | **~15–30 FPS (<50 ms)** | **\$0 (free)** | Real-time warnings, offline, zero API cost | Fixed trained classes only (misses stairs/curbs/glass doors); +5–15 MB APK; higher battery use |
-| **Hybrid** *(implemented via ML Kit)* | **15–30 FPS + ~3.5 s cloud context** | **\$0 safety + low API** | Instant local alerts + haptics for blocking people/objects + Cloud VLM for stairs/curbs/descriptions | Optional future upgrade to custom YOLOv8n/YOLO11n TFLite if finer classes are needed |
+### Before 13 Jan 2027 (Progress Report & Mid-Term Poster)
+- [ ] **Real-phone & emulator obstacle benchmarks:** Measure and log `Fast (Lite0 INT8 + Depth)`, `Balanced (Lite2 INT8 + Depth)`, `High Accuracy (70-Class Open-Vocab 320px + Depth)`, and `ML Kit` FPS/latency/accuracy using `yt_7VyDBm8hzaQ.mp4` and real phone `logcat` summaries.
+- [ ] **Custom HKUST campus dataset:** Record 20–30 s `.mp4` clips & photos (stairs, escalators, curbs, blocked walkways, closed/glass doors, campus signs, menus, HKD banknotes, medicine labels) and run `benchmarks/run_model_benchmark.py`.
+- [ ] **End-to-end real-phone testing of Group A/B/C:** Verify wake word, Volume/headset shortcuts, earcons, TTC alerts, drop-off warnings, stillness power-saver, Find-Object Radar, Crosswalk, Banknote/Octopus, and Expiry modes outdoors/indoors.
+- [x] **Fix tooling nit:** Fixed `xg-glass run --sim --local_video` duplicating `buildConfigField` lines in `app/build.gradle.kts` (`tools/xg_glass_cli/scaffold.py`, regression tests in `tools/tests/test_scaffold.py`, `132 passed, 2 skipped`).
+- [ ] **Mid-term Progress Report & Poster:** Pull benchmark tables/charts and architecture diagram into report & poster; submit by **13 Jan 2027, 23:59** (Canvas + FYPMS); print & pitch on **27 Jan 2027** (LTK).
 
-### Priority 2 — Smart OCR Summarization & Price Verification *(Implemented 2026-12-26 — ready for testing)*
-- Implemented in `readTextCommand()` (`BlindHelperEntry.kt`):
-  - Keeps fast offline **ML Kit OCR** for short signs/labels (`<= 150 chars`).
-  - Routes long/dense text (`> 150 chars`) or suspicious price typos to **Vision AI** (`detail = "high"`) to verify prices and speak a **10–15 s summary** + prompt for **`Ask Question (Voice)`**, with a 160-char offline preview fallback.
-
-### Priority 3 — Model Benchmark Table *(Initial 6-model benchmark completed 2026-12-27 — expand with campus obstacle/sign photos)*
-Run the exact same test images and walking clips across:
-- `gemini-2.5-flash-lite`
-- `gemini-2.5-flash`
-- `deepseek/deepseek-v4-flash`
-- `gpt-4o-mini`
-- `qwen-vl`
-
-Record: **avg latency (ms)**, **false-positive rate**, **price/OCR accuracy**, and **Cantonese naturalness**.
-
-### Priority 4 — Custom HKUST Test Dataset
-Record 20–30 s phone videos (`.mp4`) around campus/HK streets covering:
-- Stairs / escalators / curbs
-- People & bags blocking walkways
-- Crosswalks & vehicles
-- Bilingual signs, lift panels, menus, and HKD banknotes
-
-Run via: `xg-glass run --sim --local_video C:\path\to\clip.mp4`
-
-### Priority 5 — Hardware Port & User Evaluation (Feb 2027+)
-- Deploy `samples/blind-helper` to assigned physical glasses (**Rokid / RayNeo / INMO**).
-- Verify BLE/Wi-Fi pairing, real camera latency, speaker clarity, and temple gesture mapping.
-- Conduct structured evaluation (latency CDF, accuracy, usability survey with blindfolded volunteers or NGO partners) and include a clear **safety disclaimer** (assistive aid, not a replacement for a cane or guide dog).
+### Phase C / Hardware & Evaluation (Feb 2027+)
+- [ ] **Physical glasses deployment & debugging:** Test on assigned hardware (**Rokid / RayNeo / INMO**) — BLE/Wi-Fi pairing, real camera latency, `photo-fallback` vs streaming, speaker clarity, and temple gesture mapping.
+- [ ] **Structured user evaluation:** Latency CDF, accuracy, and usability survey with blindfolded volunteers or NGO partners.
+- [ ] **Final report, demo video & SDK docs review.**

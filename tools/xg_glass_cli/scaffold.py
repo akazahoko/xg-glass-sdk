@@ -66,6 +66,36 @@ def _filter_project_devices(project: Path, selection: DeviceSelection) -> None:
             path.write_text(filtered, encoding="utf-8")
 
 
+def _set_build_config_field(text: str, field_pattern: str, replacement: str) -> str:
+    """
+    Replace the first matching buildConfigField, remove any duplicate matches,
+    or insert it into defaultConfig if none exist.
+    """
+    seen = 0
+
+    def _repl(m: re.Match[str]) -> str:
+        nonlocal seen
+        seen += 1
+        if seen == 1:
+            eol = m.group("eol") or ""
+            return f"{m.group('indent')}{replacement}{eol}"
+        return ""
+
+    s2, n = re.subn(
+        rf"(?P<indent>[ \t]*)(?:{field_pattern})(?P<eol>[ \t]*\r?\n)?",
+        _repl,
+        text,
+    )
+    if n == 0:
+        s2 = re.sub(
+            r"(defaultConfig\s*\{\s*)",
+            lambda m: f"{m.group(1)}\n        {replacement}\n",
+            text,
+            count=1,
+        )
+    return s2
+
+
 def _apply_simulator_build_settings(project: Path, *, enabled: bool) -> None:
     """
     Patch a generated (or existing) template-based project for simulator mode.
@@ -107,25 +137,13 @@ def _apply_simulator_build_settings(project: Path, *, enabled: bool) -> None:
             )
         s = s2
 
-    # 2) Flip BuildConfig flag used by the template host UI.
+    # 2) Flip BuildConfig flag used by the template host UI (and collapse duplicates).
     desired = "true" if enabled else "false"
-    s2 = re.sub(
-        r'buildConfigField\("boolean",\s*"XG_SIMULATOR",\s*"(true|false)"\)',
-        lambda _m: f'buildConfigField("boolean", "XG_SIMULATOR", "{desired}")',
+    s = _set_build_config_field(
         s,
+        r'buildConfigField\("boolean",\s*"XG_SIMULATOR",\s*"(true|false)"\)',
+        f'buildConfigField("boolean", "XG_SIMULATOR", "{desired}")',
     )
-    if s2 == s:
-        # Insert into defaultConfig if missing.
-        s2 = re.sub(
-            r"(defaultConfig\s*\{\s*)",
-            lambda m: (
-                f'{m.group(1)}\n'
-                f'        buildConfigField("boolean", "XG_SIMULATOR", "{desired}")\n'
-            ),
-            s,
-            count=1,
-        )
-    s = s2
 
     app_gradle.write_text(s, encoding="utf-8")
 
@@ -141,27 +159,13 @@ def _apply_sim_video_build_setting(project: Path, device_video_path: str) -> Non
 
     s = app_gradle.read_text(encoding="utf-8")
 
-    # Replace existing field if present.
+    # Replace existing field if present (and collapse duplicates).
     # The value in the gradle file looks like: buildConfigField("String", "XG_SIM_VIDEO_PATH", "\"...\"")
-    s2 = re.sub(
-        r'buildConfigField\("String",\s*"XG_SIM_VIDEO_PATH",\s*"[^)]*"\)',
-        lambda _m: (
-            f'buildConfigField("String", "XG_SIM_VIDEO_PATH", "\\"{device_video_path}\\"")'
-        ),
+    s = _set_build_config_field(
         s,
+        r'buildConfigField\("String",\s*"XG_SIM_VIDEO_PATH",\s*"[^)]*"\)',
+        f'buildConfigField("String", "XG_SIM_VIDEO_PATH", "\\"{device_video_path}\\"")',
     )
-    if s2 == s:
-        # Insert into defaultConfig if missing.
-        s2 = re.sub(
-            r"(defaultConfig\s*\{\s*)",
-            lambda m: (
-                f'{m.group(1)}\n'
-                f'        buildConfigField("String", "XG_SIM_VIDEO_PATH", "\\"{device_video_path}\\"")\n'
-            ),
-            s,
-            count=1,
-        )
-    s = s2
 
     app_gradle.write_text(s, encoding="utf-8")
 

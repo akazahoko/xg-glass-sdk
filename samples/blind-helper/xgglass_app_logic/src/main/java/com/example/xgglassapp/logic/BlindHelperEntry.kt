@@ -2342,202 +2342,35 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                         val effectiveEnableDepth = enableDepth || fallbackOfflineActive
 
                         // 1) Fast on-device SDK Object Detection + SpatialMath (Lite0 / Lite2 / 70-class Open-Vocab 320px / ML Kit)
-                        if (!useLocalNow) {
-                            latestDetections.set(0L to emptyList())
-                            ctx.onCapturedImage?.invoke(
-                                CapturedImage(jpegBytes = frameBytes, sourceModel = ctx.environment.model)
-                            )
-                        } else {
-                            val localBackendModel = when {
-                                fallbackOfflineActive -> DetectionModel.BALANCED_LITE2
-                                selectedDetectionModel == DetectionModel.MLKIT -> DetectionModel.MLKIT
-                                perfMode == "fast_depth" -> DetectionModel.FAST_LITE
-                                perfMode == "high_accuracy" -> DetectionModel.YOLO_OPEN_VOCAB
-                                else -> DetectionModel.BALANCED_LITE2
-                            }
-                            val localResult = ctx.client.detectorExtraction(
-                                frameBytes,
-                                obstacleOptions.copy(
-                                    model = localBackendModel,
-                                    languageHint = LanguageHelper.ocrLanguageHint(language),
-                                ),
-                            )
-                            localResult.onFailure { err ->
-                                latestDetections.set(0L to emptyList())
-                                ctx.onCapturedImage?.invoke(
-                                    CapturedImage(jpegBytes = frameBytes, sourceModel = ctx.environment.model)
-                                )
-                                ctx.log("Local detector error ($localBackendModel): ${err.message ?: err::class.simpleName}")
-                            }
-                            localResult.onSuccess { det ->
-                                val detLatencyMs = det.latencyMs ?: (System.currentTimeMillis() - loopStart)
-                                val engineTag = when (det.usedModel) {
-                                    DetectionModel.YOLO_OPEN_VOCAB -> "OV70"
-                                    DetectionModel.BALANCED_LITE2 -> "LITE2"
-                                    DetectionModel.YOLO -> "YOLO"
-                                    DetectionModel.FAST_LITE -> "LITE0"
-                                    else -> "MLKit"
-                                }
-                                localCheckCount += 1
-                                localLatencyTotalMs += detLatencyMs
-                                val freshDepth = latestDepthRef.get()
-                                    ?.takeIf { (System.currentTimeMillis() - it.first) <= 2_000L }
-                                    ?.second
-                                val enrichedItems = det.items.map { item ->
-                                    item.copy(estimatedDistanceM = SpatialMath.estimateDistanceMeters(item, freshDepth))
-                                }
-                                latestDetections.set(System.currentTimeMillis() to enrichedItems)
-                                ctx.onCapturedImage?.invoke(
-                                    CapturedImage(jpegBytes = frameBytes, sourceModel = ctx.environment.model)
-                                )
-                                var approachAlertFired = false
-                                val approachRisk: ApproachRisk? = approachTracker.update(
-                                    enrichedItems,
-                                    System.currentTimeMillis(),
-                                    obstacleSensitivity,
-                                )
-                                if (approachRisk != null && approachRisk.isImminent) {
-                                    val nowApproach = System.currentTimeMillis()
-                                    if (nowApproach - lastApproachAlertAtMsRef.get() >= 1_400L) {
-                                        val dir = directionPhrase(approachRisk.direction, cantonese)
-                                        val noun = localizedObstacleNoun(approachRisk.label, cantonese)
-                                        val approachMsg = if (cantonese) {
-                                            "${dir}有${noun}快速靠近"
-                                        } else {
-                                            "Fast approaching $noun $dir"
-                                        }
-                                        val dirTag = formatDirectionTag(approachRisk.direction, cantonese)
-                                        val dispatched = dispatchSpeech(
-                                            scope = this,
-                                            ctx = ctx,
-                                            text = approachMsg,
-                                            priority = SpeechPriority.URGENT,
-                                            displayText = "$engineTag TTC=${"%.1f".format(approachRisk.ttcSeconds)}s ($dirTag, v=${"%.1f".format(approachRisk.closingSpeedMps)}m/s): $approachMsg",
-                                            speechRate = 1.25f,
-                                        )
-                                        if (dispatched) {
-                                            approachAlertFired = true
-                                            lastApproachAlertAtMsRef.set(nowApproach)
-                                            lastLocalAlertAtMsRef.set(nowApproach)
-                                            hadObstacleOrJustStartedRef.set(true)
-                                            launch {
-                                                AndroidSpatialAudioPlayer.playDirectionalBeep(
-                                                    pan = approachRisk.pan,
-                                                    urgent = true,
-                                                )
-                                            }
-                                            if (ctx.client.capabilities.canTriggerHaptics) {
-                                                ctx.client.triggerHaptic(HapticPattern.URGENT_DOUBLE)
-                                            } else {
-                                                AndroidHaptics.trigger(HapticPattern.URGENT_DOUBLE)
-                                            }
-                                            ctx.log(
-                                                "$engineTag approach alert (TTC=${"%.1f".format(approachRisk.ttcSeconds)}s, v=${"%.1f".format(approachRisk.closingSpeedMps)}m/s, dir=${approachRisk.direction}, pan=${"%.2f".format(approachRisk.pan)}, ${approachRisk.label}): $approachMsg"
-                                            )
-                                        }
-                                    }
-                                }
-                                val allSpatial = enrichedItems.mapNotNull { item ->
-                                    SpatialMath.toSpatialAlert(
-                                        item,
-                                        sensitivity = obstacleSensitivity,
-                                        depthEstimate = freshDepth,
-                                    )?.let { alert -> item to alert }
-                                }
-                                val topSpatial = allSpatial
-                                    .filter { (_, alert) -> alert.isUrgent }
-                                    .maxByOrNull { (item, alert) ->
-                                        val area = (item.box.right - item.box.left) * (item.box.bottom - item.box.top)
-                                        val weight = if (alert.zone == HorizontalZone.CENTER) 2.0f else 1.0f
-                                        weight * area
-                                    }
-                                val stabilized = stabilizeSpatialAlert(
-                                    topSpatial?.second,
-                                    topSpatial?.first?.trackingId,
-                                )
-                                if (!approachAlertFired && stabilized != null) {
-                                    localUrgentCount += 1
-                                    val message = formatSpatialWarning(stabilized, cantonese)
-                                    val now = System.currentTimeMillis()
-                                    val alertKey = "${stabilized.label.lowercase()}-${stabilized.direction.name}"
-                                    val currDist = stabilized.distanceM
-                                    val prevDist = lastLocalDistRef.get()
-                                    val jumpedCloser = prevDist != null && currDist != null && (prevDist - currDist) >= 0.5f
-                                    val sameAlert = alertKey == lastLocalKeyRef.get() && !jumpedCloser
-                                    val cooldownMs = if (sameAlert) 2_500L else 1_100L
-                                    if (now - lastLocalAlertAtMsRef.get() >= cooldownMs) {
-                                        val cxPct = topSpatial?.first?.let {
-                                            (((it.box.left + it.box.right) * 0.5f) * 100f).toInt()
-                                        } ?: -1
-                                        val dirTag = formatDirectionTag(stabilized.direction, cantonese)
-                                        val distLog = currDist?.let { "%.1fm".format(it) } ?: "?"
-                                        val dispatched = dispatchSpeech(
-                                            scope = this,
-                                            ctx = ctx,
-                                            text = message,
-                                            priority = SpeechPriority.URGENT,
-                                            displayText = "$engineTag ($detLatencyMs ms, $dirTag, $distLog, x=$cxPct%): $message",
-                                            speechRate = 1.15f,
-                                        )
-                                        if (dispatched) {
-                                            lastLocalKeyRef.set(alertKey)
-                                            lastLocalDistRef.set(currDist)
-                                            lastLocalAlertAtMsRef.set(now)
-                                            hadObstacleOrJustStartedRef.set(true)
-                                            if (ctx.client.capabilities.canTriggerHaptics) {
-                                                ctx.client.triggerHaptic(HapticPattern.URGENT_DOUBLE)
-                                            } else {
-                                                AndroidHaptics.trigger(HapticPattern.WARNING)
-                                            }
-                                            ctx.log(
-                                                "$engineTag obstacle ($detLatencyMs ms, dir=${stabilized.direction}, x=$cxPct%, dist=$distLog, level=${stabilized.distanceLevel}, pan=${"%.2f".format(stabilized.pan)}, ${stabilized.label}): $message"
-                                            )
-                                        }
-                                    }
-                                } else if (!approachAlertFired && (isOfflineOnly || fallbackOfflineActive)) {
-                                    val statusText = if (cantonese) {
-                                        "前方安全 ($engineTag $detLatencyMs ms, ${enrichedItems.size} 物件)"
-                                    } else {
-                                        "Path clear ($engineTag $detLatencyMs ms, ${enrichedItems.size} obj)"
-                                    }
-                                    maybeAnnounceSafe(statusText, throttleDisplay = true)
-                                }
-
-                                // Side-passerby stereo "bib-bib" beacon runs across all modes and independently of urgent alerts.
-                                val spokenItem = if (stabilized != null) topSpatial?.first else null
-                                val topSide = enrichedItems
-                                    .asSequence()
-                                    .filter { item ->
-                                        if (item === spokenItem) return@filter false
-                                        val cx = (item.box.left + item.box.right) * 0.5f
-                                        val w = (item.box.right - item.box.left).coerceAtLeast(0f)
-                                        val h = (item.box.bottom - item.box.top).coerceAtLeast(0f)
-                                        val area = w * h
-                                        val isSide = cx < 0.35f || cx > 0.65f
-                                        val isHighItem = item.box.bottom < 0.40f && area < 0.25f
-                                        isSide && !isHighItem && (area >= 0.06f || h >= 0.28f)
-                                    }
-                                    .maxByOrNull { item ->
-                                        (item.box.right - item.box.left).coerceAtLeast(0f) *
-                                            (item.box.bottom - item.box.top).coerceAtLeast(0f)
-                                    }
-                                if (topSide != null) {
-                                    val nowSide = System.currentTimeMillis()
-                                    val cx = (topSide.box.left + topSide.box.right) * 0.5f
-                                    val pan = (cx * 2f - 1f).coerceIn(-1f, 1f)
-                                    val isLeft = cx < 0.5f
-                                    val ref = if (isLeft) lastSideBeepLeftAtMsRef else lastSideBeepRightAtMsRef
-                                    if (nowSide - ref.get() >= 1_800L) {
-                                        ref.set(nowSide)
-                                        launch {
-                                            AndroidSpatialAudioPlayer.playDirectionalBeep(pan = pan, urgent = false)
-                                        }
-                                        ctx.log(
-                                            "Side beacon (${if (isLeft) "LEFT" else "RIGHT"}, pan=${"%.2f".format(pan)}, ${topSide.label})"
-                                        )
-                                    }
-                                }
-                            }
+                        val localStep = runLocalObstacleStep(
+                            scope = this,
+                            ctx = ctx,
+                            frameBytes = frameBytes,
+                            loopStart = loopStart,
+                            obstacleOptions = obstacleOptions,
+                            selectedDetectionModel = selectedDetectionModel,
+                            perfMode = perfMode,
+                            language = language,
+                            cantonese = cantonese,
+                            obstacleSensitivity = obstacleSensitivity,
+                            isOfflineOnly = isOfflineOnly,
+                            fallbackOfflineActive = fallbackOfflineActive,
+                            useLocalNow = useLocalNow,
+                            approachTracker = approachTracker,
+                            latestDepthRef = latestDepthRef,
+                            lastApproachAlertAtMsRef = lastApproachAlertAtMsRef,
+                            lastLocalAlertAtMsRef = lastLocalAlertAtMsRef,
+                            lastLocalKeyRef = lastLocalKeyRef,
+                            lastLocalDistRef = lastLocalDistRef,
+                            hadObstacleOrJustStartedRef = hadObstacleOrJustStartedRef,
+                            lastSideBeepLeftAtMsRef = lastSideBeepLeftAtMsRef,
+                            lastSideBeepRightAtMsRef = lastSideBeepRightAtMsRef,
+                            maybeAnnounceSafe = ::maybeAnnounceSafe,
+                        )
+                        if (localStep.checked) {
+                            localCheckCount += 1
+                            localLatencyTotalMs += localStep.latencyMs
+                            localUrgentCount += localStep.urgent
                         }
 
                         // 1b) Async Monocular Depth check (MiDaS-small) — never blocks object detection/stream
@@ -2698,38 +2531,26 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 } catch (e: Exception) {
                     ctx.log("Obstacle mode error: ${e.message ?: e::class.simpleName}")
                 } finally {
-                    frameChannel.close()
-                    depthJob?.cancel()
-                    cloudJob?.cancel()
-                    cancelActiveSpeech()
-                    photoFallbackJob?.cancel()
-                    collectorJob?.cancel()
-                    withContext(NonCancellable) {
-                        session?.let { runCatching { it.stop() } }
-                    }
-                    AndroidMotionMonitor.stop()
-                    approachTracker.clear()
-                    AndroidObjectDetector.close()
-                    latestDetections.set(0L to emptyList())
-                    synchronized(spatialTracks) { spatialTracks.clear() }
-                    activeVideoSession = null
-                    obstacleJob = null
-                    obstacleState = ObstacleModeState.IDLE
-                    val elapsedMs = (System.currentTimeMillis() - modeStartMs).coerceAtLeast(1L)
-                    val elapsedSecTenths = (elapsedMs / 100L) / 10.0
-                    if (localCheckCount > 0 || depthCheckCount > 0 || cloudCheckCount > 0) {
-                        val localFpsTenths = ((localCheckCount * 10_000L) / elapsedMs) / 10.0
-                        val avgLocalMs = if (localCheckCount > 0) localLatencyTotalMs / localCheckCount else 0L
-                        val avgDepthMs = if (depthCheckCount > 0) depthLatencyTotalMs / depthCheckCount else 0L
-                        val avgCloudMs = if (cloudCheckCount > 0) cloudLatencyTotalMs / cloudCheckCount else 0L
-                        val sourceMode = if (session != null) "stream" else "photo-fallback"
-                        ctx.log(
-                            "Hybrid obstacle summary (${elapsedSecTenths}s, $sourceMode, perf=$perfMode, sens=${"%.1f".format(obstacleSensitivity)}x): " +
-                                "Local=$localCheckCount checks (~${localFpsTenths} FPS, avg ${avgLocalMs} ms, $localUrgentCount urgent), " +
-                                "Depth=$depthCheckCount checks (avg ${avgDepthMs} ms), " +
-                                "Cloud=$cloudCheckCount checks (avg ${avgCloudMs} ms)"
-                        )
-                    }
+                    cleanupObstacleRun(
+                        ctx = ctx,
+                        frameChannel = frameChannel,
+                        depthJob = depthJob,
+                        cloudJob = cloudJob,
+                        photoFallbackJob = photoFallbackJob,
+                        collectorJob = collectorJob,
+                        session = session,
+                        modeStartMs = modeStartMs,
+                        approachTracker = approachTracker,
+                        perfMode = perfMode,
+                        obstacleSensitivity = obstacleSensitivity,
+                        localCheckCount = localCheckCount,
+                        localLatencyTotalMs = localLatencyTotalMs,
+                        localUrgentCount = localUrgentCount,
+                        depthCheckCount = depthCheckCount,
+                        depthLatencyTotalMs = depthLatencyTotalMs,
+                        cloudCheckCount = cloudCheckCount,
+                        cloudLatencyTotalMs = cloudLatencyTotalMs,
+                    )
                 }
             }
                 false
@@ -2745,6 +2566,297 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             announce(ctx, alreadyMsg)
             }
             return Result.success(Unit)
+        }
+    }
+
+    private data class LocalObstacleStepResult(
+        val checked: Boolean = false,
+        val latencyMs: Long = 0L,
+        val urgent: Int = 0,
+    )
+
+    private suspend fun runLocalObstacleStep(
+        scope: CoroutineScope,
+        ctx: UniversalAppContext,
+        frameBytes: ByteArray,
+        loopStart: Long,
+        obstacleOptions: DetectionOptions,
+        selectedDetectionModel: DetectionModel,
+        perfMode: String,
+        language: String,
+        cantonese: Boolean,
+        obstacleSensitivity: Float,
+        isOfflineOnly: Boolean,
+        fallbackOfflineActive: Boolean,
+        useLocalNow: Boolean,
+        approachTracker: ApproachTracker,
+        latestDepthRef: AtomicReference<Pair<Long, DepthEstimate>?>,
+        lastApproachAlertAtMsRef: AtomicReference<Long>,
+        lastLocalAlertAtMsRef: AtomicReference<Long>,
+        lastLocalKeyRef: AtomicReference<String>,
+        lastLocalDistRef: AtomicReference<Float?>,
+        hadObstacleOrJustStartedRef: AtomicReference<Boolean>,
+        lastSideBeepLeftAtMsRef: AtomicReference<Long>,
+        lastSideBeepRightAtMsRef: AtomicReference<Long>,
+        maybeAnnounceSafe: suspend (String, Boolean) -> Unit,
+    ): LocalObstacleStepResult {
+        if (!useLocalNow) {
+            latestDetections.set(0L to emptyList())
+            ctx.onCapturedImage?.invoke(
+                CapturedImage(jpegBytes = frameBytes, sourceModel = ctx.environment.model)
+            )
+            return LocalObstacleStepResult()
+        }
+        val localBackendModel = when {
+            fallbackOfflineActive -> DetectionModel.BALANCED_LITE2
+            selectedDetectionModel == DetectionModel.MLKIT -> DetectionModel.MLKIT
+            perfMode == "fast_depth" -> DetectionModel.FAST_LITE
+            perfMode == "high_accuracy" -> DetectionModel.YOLO_OPEN_VOCAB
+            else -> DetectionModel.BALANCED_LITE2
+        }
+        val localResult = ctx.client.detectorExtraction(
+            frameBytes,
+            obstacleOptions.copy(
+                model = localBackendModel,
+                languageHint = LanguageHelper.ocrLanguageHint(language),
+            ),
+        )
+        localResult.onFailure { err ->
+            latestDetections.set(0L to emptyList())
+            ctx.onCapturedImage?.invoke(
+                CapturedImage(jpegBytes = frameBytes, sourceModel = ctx.environment.model)
+            )
+            ctx.log("Local detector error ($localBackendModel): ${err.message ?: err::class.simpleName}")
+        }
+        val det = localResult.getOrNull() ?: return LocalObstacleStepResult()
+        val detLatencyMs = det.latencyMs ?: (System.currentTimeMillis() - loopStart)
+        val engineTag = when (det.usedModel) {
+            DetectionModel.YOLO_OPEN_VOCAB -> "OV70"
+            DetectionModel.BALANCED_LITE2 -> "LITE2"
+            DetectionModel.YOLO -> "YOLO"
+            DetectionModel.FAST_LITE -> "LITE0"
+            else -> "MLKit"
+        }
+        var urgentDelta = 0
+        val freshDepth = latestDepthRef.get()
+            ?.takeIf { (System.currentTimeMillis() - it.first) <= 2_000L }
+            ?.second
+        val enrichedItems = det.items.map { item ->
+            item.copy(estimatedDistanceM = SpatialMath.estimateDistanceMeters(item, freshDepth))
+        }
+        latestDetections.set(System.currentTimeMillis() to enrichedItems)
+        ctx.onCapturedImage?.invoke(
+            CapturedImage(jpegBytes = frameBytes, sourceModel = ctx.environment.model)
+        )
+        var approachAlertFired = false
+        val approachRisk: ApproachRisk? = approachTracker.update(
+            enrichedItems,
+            System.currentTimeMillis(),
+            obstacleSensitivity,
+        )
+        if (approachRisk != null && approachRisk.isImminent) {
+            val nowApproach = System.currentTimeMillis()
+            if (nowApproach - lastApproachAlertAtMsRef.get() >= 1_400L) {
+                val dir = directionPhrase(approachRisk.direction, cantonese)
+                val noun = localizedObstacleNoun(approachRisk.label, cantonese)
+                val approachMsg = if (cantonese) {
+                    "${dir}有${noun}快速靠近"
+                } else {
+                    "Fast approaching $noun $dir"
+                }
+                val dirTag = formatDirectionTag(approachRisk.direction, cantonese)
+                val dispatched = dispatchSpeech(
+                    scope = scope,
+                    ctx = ctx,
+                    text = approachMsg,
+                    priority = SpeechPriority.URGENT,
+                    displayText = "$engineTag TTC=${"%.1f".format(approachRisk.ttcSeconds)}s ($dirTag, v=${"%.1f".format(approachRisk.closingSpeedMps)}m/s): $approachMsg",
+                    speechRate = 1.25f,
+                )
+                if (dispatched) {
+                    approachAlertFired = true
+                    lastApproachAlertAtMsRef.set(nowApproach)
+                    lastLocalAlertAtMsRef.set(nowApproach)
+                    hadObstacleOrJustStartedRef.set(true)
+                    scope.launch {
+                        AndroidSpatialAudioPlayer.playDirectionalBeep(
+                            pan = approachRisk.pan,
+                            urgent = true,
+                        )
+                    }
+                    if (ctx.client.capabilities.canTriggerHaptics) {
+                        ctx.client.triggerHaptic(HapticPattern.URGENT_DOUBLE)
+                    } else {
+                        AndroidHaptics.trigger(HapticPattern.URGENT_DOUBLE)
+                    }
+                    ctx.log(
+                        "$engineTag approach alert (TTC=${"%.1f".format(approachRisk.ttcSeconds)}s, v=${"%.1f".format(approachRisk.closingSpeedMps)}m/s, dir=${approachRisk.direction}, pan=${"%.2f".format(approachRisk.pan)}, ${approachRisk.label}): $approachMsg"
+                    )
+                }
+            }
+        }
+        val allSpatial = enrichedItems.mapNotNull { item ->
+            SpatialMath.toSpatialAlert(
+                item,
+                sensitivity = obstacleSensitivity,
+                depthEstimate = freshDepth,
+            )?.let { alert -> item to alert }
+        }
+        val topSpatial = allSpatial
+            .filter { (_, alert) -> alert.isUrgent }
+            .maxByOrNull { (item, alert) ->
+                val area = (item.box.right - item.box.left) * (item.box.bottom - item.box.top)
+                val weight = if (alert.zone == HorizontalZone.CENTER) 2.0f else 1.0f
+                weight * area
+            }
+        val stabilized = stabilizeSpatialAlert(
+            topSpatial?.second,
+            topSpatial?.first?.trackingId,
+        )
+        if (!approachAlertFired && stabilized != null) {
+            urgentDelta = 1
+            val message = formatSpatialWarning(stabilized, cantonese)
+            val now = System.currentTimeMillis()
+            val alertKey = "${stabilized.label.lowercase()}-${stabilized.direction.name}"
+            val currDist = stabilized.distanceM
+            val prevDist = lastLocalDistRef.get()
+            val jumpedCloser = prevDist != null && currDist != null && (prevDist - currDist) >= 0.5f
+            val sameAlert = alertKey == lastLocalKeyRef.get() && !jumpedCloser
+            val cooldownMs = if (sameAlert) 2_500L else 1_100L
+            if (now - lastLocalAlertAtMsRef.get() >= cooldownMs) {
+                val cxPct = topSpatial?.first?.let {
+                    (((it.box.left + it.box.right) * 0.5f) * 100f).toInt()
+                } ?: -1
+                val dirTag = formatDirectionTag(stabilized.direction, cantonese)
+                val distLog = currDist?.let { "%.1fm".format(it) } ?: "?"
+                val dispatched = dispatchSpeech(
+                    scope = scope,
+                    ctx = ctx,
+                    text = message,
+                    priority = SpeechPriority.URGENT,
+                    displayText = "$engineTag ($detLatencyMs ms, $dirTag, $distLog, x=$cxPct%): $message",
+                    speechRate = 1.15f,
+                )
+                if (dispatched) {
+                    lastLocalKeyRef.set(alertKey)
+                    lastLocalDistRef.set(currDist)
+                    lastLocalAlertAtMsRef.set(now)
+                    hadObstacleOrJustStartedRef.set(true)
+                    if (ctx.client.capabilities.canTriggerHaptics) {
+                        ctx.client.triggerHaptic(HapticPattern.URGENT_DOUBLE)
+                    } else {
+                        AndroidHaptics.trigger(HapticPattern.WARNING)
+                    }
+                    ctx.log(
+                        "$engineTag obstacle ($detLatencyMs ms, dir=${stabilized.direction}, x=$cxPct%, dist=$distLog, level=${stabilized.distanceLevel}, pan=${"%.2f".format(stabilized.pan)}, ${stabilized.label}): $message"
+                    )
+                }
+            }
+        } else if (!approachAlertFired && (isOfflineOnly || fallbackOfflineActive)) {
+            val statusText = if (cantonese) {
+                "前方安全 ($engineTag $detLatencyMs ms, ${enrichedItems.size} 物件)"
+            } else {
+                "Path clear ($engineTag $detLatencyMs ms, ${enrichedItems.size} obj)"
+            }
+            maybeAnnounceSafe(statusText, true)
+        }
+
+        // Side-passerby stereo "bib-bib" beacon runs across all modes and independently of urgent alerts.
+        val spokenItem = if (stabilized != null) topSpatial?.first else null
+        val topSide = enrichedItems
+            .asSequence()
+            .filter { item ->
+                if (item === spokenItem) return@filter false
+                val cx = (item.box.left + item.box.right) * 0.5f
+                val w = (item.box.right - item.box.left).coerceAtLeast(0f)
+                val h = (item.box.bottom - item.box.top).coerceAtLeast(0f)
+                val area = w * h
+                val isSide = cx < 0.35f || cx > 0.65f
+                val isHighItem = item.box.bottom < 0.40f && area < 0.25f
+                isSide && !isHighItem && (area >= 0.06f || h >= 0.28f)
+            }
+            .maxByOrNull { item ->
+                (item.box.right - item.box.left).coerceAtLeast(0f) *
+                    (item.box.bottom - item.box.top).coerceAtLeast(0f)
+            }
+        if (topSide != null) {
+            val nowSide = System.currentTimeMillis()
+            val cx = (topSide.box.left + topSide.box.right) * 0.5f
+            val pan = (cx * 2f - 1f).coerceIn(-1f, 1f)
+            val isLeft = cx < 0.5f
+            val ref = if (isLeft) lastSideBeepLeftAtMsRef else lastSideBeepRightAtMsRef
+            if (nowSide - ref.get() >= 1_800L) {
+                ref.set(nowSide)
+                scope.launch {
+                    AndroidSpatialAudioPlayer.playDirectionalBeep(pan = pan, urgent = false)
+                }
+                ctx.log(
+                    "Side beacon (${if (isLeft) "LEFT" else "RIGHT"}, pan=${"%.2f".format(pan)}, ${topSide.label})"
+                )
+            }
+        }
+        return LocalObstacleStepResult(checked = true, latencyMs = detLatencyMs, urgent = urgentDelta)
+    }
+
+    private suspend fun cleanupObstacleRun(
+        ctx: UniversalAppContext,
+        frameChannel: Channel<Pair<Long, ByteArray>>,
+        depthJob: Job?,
+        cloudJob: Job?,
+        photoFallbackJob: Job?,
+        collectorJob: Job?,
+        session: VideoStreamSession?,
+        modeStartMs: Long,
+        approachTracker: ApproachTracker,
+        perfMode: String,
+        obstacleSensitivity: Float,
+        localCheckCount: Int,
+        localLatencyTotalMs: Long,
+        localUrgentCount: Int,
+        depthCheckCount: Int,
+        depthLatencyTotalMs: Long,
+        cloudCheckCount: Int,
+        cloudLatencyTotalMs: Long,
+    ) {
+        frameChannel.close()
+        depthJob?.cancel()
+        cloudJob?.cancel()
+        cancelActiveSpeech()
+        photoFallbackJob?.cancel()
+        collectorJob?.cancel()
+        withContext(NonCancellable) {
+            session?.let {
+                runCatching { it.stop() }
+                    .onFailure { err -> ctx.log("Obstacle cleanup error (stream): ${err.message ?: err::class.simpleName}") }
+            }
+            // Wait for any in-flight native TFLite/depth or cloud job before closing interpreters
+            // (prevents SIGSEGV from closing MiDaS/Lite/YOLO interpreters mid-inference).
+            runCatching { withTimeoutOrNull(4_000L) { depthJob?.join() } }
+            runCatching { withTimeoutOrNull(2_000L) { cloudJob?.join() } }
+            runCatching { AndroidMotionMonitor.stop() }
+                .onFailure { err -> ctx.log("Obstacle cleanup error (motion): ${err.message ?: err::class.simpleName}") }
+            runCatching { approachTracker.clear() }
+                .onFailure { err -> ctx.log("Obstacle cleanup error (tracker): ${err.message ?: err::class.simpleName}") }
+            runCatching { AndroidObjectDetector.close() }
+                .onFailure { err -> ctx.log("Obstacle cleanup error (detector): ${err.message ?: err::class.simpleName}") }
+            latestDetections.set(0L to emptyList())
+            synchronized(spatialTracks) { spatialTracks.clear() }
+            activeVideoSession = null
+            obstacleJob = null
+            obstacleState = ObstacleModeState.IDLE
+            val elapsedMs = (System.currentTimeMillis() - modeStartMs).coerceAtLeast(1L)
+            val elapsedSecTenths = (elapsedMs / 100L) / 10.0
+            val localFpsTenths = ((localCheckCount * 10_000L) / elapsedMs) / 10.0
+            val avgLocalMs = if (localCheckCount > 0) localLatencyTotalMs / localCheckCount else 0L
+            val avgDepthMs = if (depthCheckCount > 0) depthLatencyTotalMs / depthCheckCount else 0L
+            val avgCloudMs = if (cloudCheckCount > 0) cloudLatencyTotalMs / cloudCheckCount else 0L
+            val sourceMode = if (session != null) "stream" else "photo-fallback"
+            ctx.log(
+                "Hybrid obstacle summary (${elapsedSecTenths}s, $sourceMode, perf=$perfMode, sens=${"%.1f".format(obstacleSensitivity)}x): " +
+                    "Local=$localCheckCount checks (~${localFpsTenths} FPS, avg ${avgLocalMs} ms, $localUrgentCount urgent), " +
+                    "Depth=$depthCheckCount checks (avg ${avgDepthMs} ms), " +
+                    "Cloud=$cloudCheckCount checks (avg ${avgCloudMs} ms)"
+            )
         }
     }
 

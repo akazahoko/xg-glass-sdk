@@ -1,0 +1,656 @@
+# Vision-Assist SDK API Reference
+
+> **Scope:** Shared vision-assist modules in `kotlin/core` (`com.xgglass.core`) and `kotlin/core-android` (`com.xgglass.core.android`).  
+> **Synced to:** `HEAD = 2e96dd7` (2026-12-28) · Proposal Objective 4, Task 4.1  
+> **Security note:** Never hardcode or commit API keys; load `aiApiKey` from runtime settings.
+
+---
+
+## 1. Vision AI HTTP Client (`kotlin/core-android`)
+
+### `VisionAiClient`
+Source: [`VisionAiClient.kt`](../kotlin/core-android/src/main/java/com/xgglass/core/android/VisionAiClient.kt)
+
+OpenAI-compatible `/chat/completions` client using built-in `HttpURLConnection` + `org.json`. Automatically sends `api-key` for `azure-api.net` endpoints (HKUST GenAI) and `Authorization: Bearer` otherwise, and maps legacy `deepseek-flash` on Azure to `deepseek/deepseek-v4-flash`.
+
+```kotlin
+object VisionAiClient {
+    data class VisionAiConfig(
+        val baseUrl: String,
+        val model: String,
+        val apiKey: String,
+    )
+
+    data class VisionAiResponse(
+        val text: String,
+        val latencyMs: Long,
+        val compressedBytes: Int,
+        val resolvedModel: String,
+    )
+
+    fun compressJpeg(
+        jpegBytes: ByteArray,
+        maxWidth: Int = 640,
+        quality: Int = 75,
+        skipIfUnderBytes: Int = 120_000,
+    ): ByteArray
+
+    suspend fun analyzeImage(
+        config: VisionAiConfig,
+        jpegBytes: ByteArray,
+        systemPrompt: String,
+        userPrompt: String,
+        maxTokens: Int = 1024,
+        detail: String = "low",
+        maxWidth: Int = 640,
+        quality: Int = 75,
+        skipIfUnderBytes: Int = 120_000,
+    ): Result<VisionAiResponse>
+}
+```
+
+---
+
+## 2. OCR Engine (`kotlin/core-android` & `kotlin/core`)
+
+### `AndroidOcrEngine`
+Source: [`AndroidOcrEngine.kt`](../kotlin/core-android/src/main/java/com/xgglass/core/android/AndroidOcrEngine.kt) · Models: [`OcrResult.kt`](../kotlin/core/src/commonMain/kotlin/com/xgglass/core/OcrResult.kt)
+
+Wired into `SimulatorGlassesClient`, `RokidGlassesClient`, `RayNeoRuntimeGlassesClient`, and `InmoRuntimeGlassesClient`. See [`devices/device-simulator/docs/ocr.md`](../devices/device-simulator/docs/ocr.md) for full usage examples.
+
+```kotlin
+enum class OcrModel { MLKIT_CHINESE, MLKIT_LATIN, VISION_AI, HYBRID }
+
+data class OcrOptions(
+    val model: OcrModel = OcrModel.MLKIT_CHINESE,
+    val aiBaseUrl: String = "",
+    val aiModel: String = "gemini-2.5-flash-lite",
+    val aiApiKey: String = "",
+    val languageHint: String = "en",
+    val maxSummaryChars: Int = 150,
+)
+
+data class OcrResult(
+    val text: String,
+    val language: String,
+    val usedModel: OcrModel? = null,
+    val latencyMs: Long? = null,
+)
+
+object AndroidOcrEngine {
+    suspend fun extract(
+        data: ByteArray,
+        options: OcrOptions = OcrOptions(),
+    ): Result<OcrResult>
+
+    fun close()
+}
+```
+
+---
+
+## 3. Object Detection & Monocular Depth (`kotlin/core-android`)
+
+Models: [`DetectionResult.kt`](../kotlin/core/src/commonMain/kotlin/com/xgglass/core/DetectionResult.kt) (`DetectionModel`: `YOLO`, `YOLO_OPEN_VOCAB`, `FAST_LITE`, `BALANCED_LITE2`, `MLKIT`, `VISION_AI`, `HYBRID`; `DetectionOptions`; `DetectionResult`) and [`VisionModels.kt`](../kotlin/core/src/commonMain/kotlin/com/xgglass/core/VisionModels.kt) (`BoundingBoxNorm`, `DetectedItem`, `DirectionSector`, `DepthEstimate`, `HapticPattern`, `PointedObjectResult`).
+
+### `AndroidDetectionEngine`
+Source: [`AndroidDetectionEngine.kt`](../kotlin/core-android/src/main/java/com/xgglass/core/android/AndroidDetectionEngine.kt)
+
+Dispatches on `DetectionOptions.model` with graceful fallback chains (`YOLO_OPEN_VOCAB → YOLO → MLKIT`, `BALANCED_LITE2 → FAST_LITE → YOLO → MLKIT`, `HYBRID`: local first, upgrades to `VISION_AI` when no objects are detected).
+
+```kotlin
+object AndroidDetectionEngine {
+    suspend fun detect(
+        jpegBytes: ByteArray,
+        options: DetectionOptions = DetectionOptions(),
+    ): Result<DetectionResult>
+}
+```
+
+### `AndroidYoloDetector`
+Source: [`AndroidYoloDetector.kt`](../kotlin/core-android/src/main/java/com/xgglass/core/android/AndroidYoloDetector.kt)
+
+Memory-mapped XNNPACK TFLite detector supporting 80-class COCO (`yolov8n_float16.tflite`) and 70-class open-vocabulary blind-navigation (`blind_nav_ov.tflite` + `blind_nav_labels.txt`, incl. `-seg` and end-to-end NMS-free outputs). Uses reusable letterbox buffers, fast EXIF APP1 skip, and `inSampleSize` decoding.
+
+```kotlin
+object AndroidYoloDetector {
+    const val DEFAULT_MODEL_ASSET = "models/yolov8n_float16.tflite"
+    const val OPEN_VOCAB_MODEL_ASSET = "models/blind_nav_ov.tflite"
+    const val OPEN_VOCAB_LABELS_ASSET = "models/blind_nav_labels.txt"
+
+    fun init(context: Context)
+    fun isModelAvailable(assetPath: String = DEFAULT_MODEL_ASSET): Boolean
+    fun isOpenVocabAvailable(): Boolean
+    suspend fun detect(
+        jpegBytes: ByteArray,
+        options: DetectionOptions = DetectionOptions(),
+        assetPath: String = DEFAULT_MODEL_ASSET,
+    ): Result<DetectionResult>
+    suspend fun detectOpenVocab(
+        jpegBytes: ByteArray,
+        options: DetectionOptions = DetectionOptions(),
+    ): Result<DetectionResult>
+    fun close()
+}
+```
+
+### `AndroidLiteObjectDetector`
+Source: [`AndroidLiteObjectDetector.kt`](../kotlin/core-android/src/main/java/com/xgglass/core/android/AndroidLiteObjectDetector.kt)
+
+Memory-mapped XNNPACK EfficientDet INT8 detector (`Lite0` at `320×320` and `Lite2` at `448×448`) for 4-output `TFLite_Detection_PostProcess` models.
+
+```kotlin
+object AndroidLiteObjectDetector {
+    const val DEFAULT_MODEL_ASSET = "models/efficientdet_lite0_int8.tflite"
+    const val LITE2_MODEL_ASSET = "models/efficientdet_lite2_int8.tflite"
+
+    fun init(context: Context)
+    fun isModelAvailable(assetPath: String = DEFAULT_MODEL_ASSET): Boolean
+    fun isLite2Available(): Boolean
+    suspend fun detectLite2(
+        jpegBytes: ByteArray,
+        options: DetectionOptions = DetectionOptions(),
+    ): Result<DetectionResult>
+    suspend fun detect(
+        jpegBytes: ByteArray,
+        options: DetectionOptions = DetectionOptions(),
+        assetPath: String = DEFAULT_MODEL_ASSET,
+    ): Result<DetectionResult>
+    fun close()
+}
+```
+
+### `AndroidDepthEstimator`
+Source: [`AndroidDepthEstimator.kt`](../kotlin/core-android/src/main/java/com/xgglass/core/android/AndroidDepthEstimator.kt)
+
+Memory-mapped XNNPACK 2-thread MiDaS-small TFLite estimator (`256×256`, ImageNet norm, NHWC/NCHW & dynamic output shapes) feeding `DepthAnalyzer.analyzeInverseDepth()`.
+
+```kotlin
+object AndroidDepthEstimator {
+    const val DEFAULT_MODEL_ASSET = "models/midas_small_256_fp16.tflite"
+
+    fun init(context: Context)
+    fun isModelAvailable(assetPath: String = DEFAULT_MODEL_ASSET): Boolean
+    suspend fun estimate(
+        jpegBytes: ByteArray,
+        sensitivity: Float = 1.0f,
+        assetPath: String = DEFAULT_MODEL_ASSET,
+    ): Result<DepthEstimate>
+    fun close()
+}
+```
+
+### `AndroidObjectDetector`
+Source: [`AndroidObjectDetector.kt`](../kotlin/core-android/src/main/java/com/xgglass/core/android/AndroidObjectDetector.kt)
+
+Google ML Kit fallback (`SINGLE_IMAGE_MODE` with EXIF rotation normalization). `init()` and `close()` initialize/release `AndroidYoloDetector`, `AndroidLiteObjectDetector`, `AndroidDepthEstimator`, and `AndroidHandPointerDetector` together.
+
+```kotlin
+object AndroidObjectDetector {
+    fun init(context: Context)
+    suspend fun detect(
+        jpegBytes: ByteArray,
+        options: DetectionOptions = DetectionOptions(),
+    ): Result<DetectionResult>
+    fun close()
+}
+```
+
+---
+
+## 4. Spatial Audio & Earcons (`kotlin/core` & `kotlin/core-android`)
+
+### `SpatialAudioPcm` & `EarconType`
+Source: [`SpatialAudioPcm.kt`](../kotlin/core/src/commonMain/kotlin/com/xgglass/core/SpatialAudioPcm.kt)
+
+Pure-Kotlin constant-power stereo 16-bit interleaved PCM synthesizer (`pan` in `-1f..1f`).
+
+```kotlin
+enum class EarconType { CAPTURE, THINKING, LISTENING, READY, ERROR }
+
+object SpatialAudioPcm {
+    fun generateDirectionalDoubleBeep(
+        pan: Float,
+        urgent: Boolean = false,
+        sampleRateHz: Int = 44_100,
+    ): ShortArray
+
+    fun generateEarcon(
+        type: EarconType,
+        sampleRateHz: Int = 44_100,
+    ): ShortArray
+}
+```
+
+### `AndroidSpatialAudioPlayer`
+Source: [`AndroidSpatialAudioPlayer.kt`](../kotlin/core-android/src/main/java/com/xgglass/core/android/AndroidSpatialAudioPlayer.kt)
+
+Non-blocking `AudioTrack` player using `USAGE_ASSISTANCE_SONIFICATION` so beacons and earcons mix alongside TTS. Uses separate guards so directional beacons and earcons never block each other.
+
+```kotlin
+object AndroidSpatialAudioPlayer {
+    suspend fun playDirectionalBeep(pan: Float, urgent: Boolean = false)
+    suspend fun playEarcon(type: EarconType)
+}
+```
+
+---
+
+## 5. Object Targeting, Finding & Finger-Pointing (`kotlin/core` & `kotlin/core-android`)
+
+### `ObjectLocatorParser`
+Source: [`ObjectLocatorParser.kt`](../kotlin/core/src/commonMain/kotlin/com/xgglass/core/ObjectLocatorParser.kt)
+
+Pure-Kotlin EN/Cantonese alias matcher (longest-key specificity), bounding-box padding, and Vision AI JSON bbox parser (`0..1000` or `0..1`, fenced JSON, `"found": false`).
+
+```kotlin
+object ObjectLocatorParser {
+    fun padBox(
+        box: BoundingBoxNorm,
+        margin: Float = 0.08f,
+        minSpan: Float = 0.15f,
+    ): BoundingBoxNorm
+
+    fun matchLocalItem(items: List<DetectedItem>, query: String): PointedObjectResult?
+    fun parseVisionAiResponse(rawText: String, fallbackLabel: String): PointedObjectResult?
+}
+```
+
+### `AndroidObjectLocator`
+Source: [`AndroidObjectLocator.kt`](../kotlin/core-android/src/main/java/com/xgglass/core/android/AndroidObjectLocator.kt)
+
+Local-first 70-class open-vocab locator with Vision AI JSON grounding fallback, plus hybrid finger-pointing targeting.
+
+```kotlin
+object AndroidObjectLocator {
+    suspend fun locate(
+        jpegBytes: ByteArray,
+        targetQuery: String,
+        aiConfig: VisionAiClient.VisionAiConfig? = null,
+        languageHint: String = "en",
+    ): Result<PointedObjectResult?>
+
+    suspend fun locatePointedTarget(
+        jpegBytes: ByteArray,
+        aiConfig: VisionAiClient.VisionAiConfig? = null,
+        languageHint: String = "en",
+        allowCloudFallback: Boolean = true,
+    ): Result<PointedObjectResult?>
+}
+```
+
+### `ObjectFinderMath`
+Source: [`ObjectFinderMath.kt`](../kotlin/core/src/commonMain/kotlin/com/xgglass/core/ObjectFinderMath.kt)
+
+Pure-Kotlin radar guidance helper mapping horizontal position to turning cues and beep cadence.
+
+```kotlin
+enum class FinderGuidance { TURN_LEFT, SLIGHT_LEFT, CENTERED, SLIGHT_RIGHT, TURN_RIGHT }
+
+data class FinderMatch(
+    val label: String,
+    val box: BoundingBoxNorm,
+    val centerX: Float,
+    val pan: Float,
+    val guidance: FinderGuidance,
+    val estimatedDistanceM: Float?,
+    val confidence: Float,
+)
+
+object ObjectFinderMath {
+    fun toGuidance(centerX: Float): FinderGuidance
+    fun beepIntervalMs(guidance: FinderGuidance): Long
+    fun locateBest(
+        items: List<DetectedItem>,
+        query: String,
+        depthEstimate: DepthEstimate? = null,
+    ): FinderMatch?
+}
+```
+
+### `HandPointerMath`
+Source: [`HandPointerMath.kt`](../kotlin/core/src/commonMain/kotlin/com/xgglass/core/HandPointerMath.kt)
+
+Pure-Kotlin 21-point MediaPipe hand-landmark pointing detector (projects past fingertip along `PIP → TIP`, rejects fists/open palms) and crop-box snapper.
+
+```kotlin
+data class NormalizedPoint(val x: Float, val y: Float)
+
+object HandPointerMath {
+    fun analyzeLandmarks(
+        landmarks: List<NormalizedPoint>,
+        handednessScore: Float = 1f,
+        timestampMs: Long = 0L,
+    ): HandPointerResult?
+
+    fun toTargetCropBox(
+        pointer: HandPointerResult,
+        detectedItems: List<DetectedItem> = emptyList(),
+        cropFraction: Float = 0.36f,
+    ): PointedObjectResult
+}
+```
+
+### `AndroidHandPointerDetector`
+Source: [`AndroidHandPointerDetector.kt`](../kotlin/core-android/src/main/java/com/xgglass/core/android/AndroidHandPointerDetector.kt)
+
+On-device MediaPipe `HandLandmarker` wrapper (`models/hand_landmarker.task`); returns `Result.success(null)` if the asset is not bundled.
+
+```kotlin
+object AndroidHandPointerDetector {
+    const val DEFAULT_MODEL_ASSET = "models/hand_landmarker.task"
+
+    fun init(context: Context)
+    fun isModelAvailable(assetPath: String = DEFAULT_MODEL_ASSET): Boolean
+    suspend fun detectPointer(
+        jpegBytes: ByteArray,
+        assetPath: String = DEFAULT_MODEL_ASSET,
+    ): Result<HandPointerResult?>
+    fun close()
+}
+```
+
+---
+
+## 6. Wake Word & Motion Power-Saver (`kotlin/core` & `kotlin/core-android`)
+
+### `WakeWordMatcher`
+Source: [`WakeWordMatcher.kt`](../kotlin/core/src/commonMain/kotlin/com/xgglass/core/WakeWordMatcher.kt)
+
+Longest-first case-insensitive matcher with 7 English + 6 Cantonese/Traditional Chinese default wake phrases and trailing-command extraction.
+
+```kotlin
+data class WakeWordConfig(
+    val wakePhrases: List<String> = WakeWordMatcher.DEFAULT_WAKE_PHRASES,
+    val languageTag: String = "en-US",
+    val restartDelayMs: Long = 350L,
+)
+
+data class WakeWordMatch(
+    val wakePhrase: String,
+    val trailingCommand: String?,
+    val rawTranscript: String,
+)
+
+object WakeWordMatcher {
+    val DEFAULT_WAKE_PHRASES: List<String>
+
+    fun match(
+        transcript: String,
+        wakePhrases: List<String> = DEFAULT_WAKE_PHRASES,
+    ): WakeWordMatch?
+
+    fun matchAny(
+        candidates: List<String>,
+        wakePhrases: List<String> = DEFAULT_WAKE_PHRASES,
+    ): WakeWordMatch?
+}
+```
+
+### `AndroidWakeWordListener`
+Source: [`AndroidWakeWordListener.kt`](../kotlin/core-android/src/main/java/com/xgglass/core/android/AndroidWakeWordListener.kt)
+
+Continuous Android `SpeechRecognizer` loop on `Dispatchers.Main` with exponential backoff (up to `3 s`), `12 s` session timeout, `600 ms` post-wake cooldown, and automatic pause/resume cooperation with `AndroidSpeechRecognizer` (`internal pauseForStt()` / `resumeAfterStt()`).
+
+```kotlin
+object AndroidWakeWordListener {
+    fun init(context: Context)
+    fun isRunning(): Boolean
+    fun start(
+        scope: CoroutineScope,
+        config: WakeWordConfig = WakeWordConfig(),
+        isPaused: () -> Boolean = { false },
+        onWake: suspend (WakeWordMatch) -> Unit,
+        onLog: (String) -> Unit = {},
+    )
+    fun stop()
+}
+```
+
+### `StillnessDetector`
+Source: [`StillnessDetector.kt`](../kotlin/core/src/commonMain/kotlin/com/xgglass/core/StillnessDetector.kt)
+
+Orientation-independent low-pass gravity filter over tri-axial accelerometer samples.
+
+```kotlin
+class StillnessDetector(
+    private val motionDeltaThreshold: Float = 0.45f,
+    private val stillnessDelayMs: Long = 5_000L,
+) {
+    fun onAcceleration(ax: Float, ay: Float, az: Float, nowMs: Long): Boolean
+    fun isStationary(nowMs: Long): Boolean
+    fun reset()
+}
+```
+
+### `AndroidMotionMonitor`
+Source: [`AndroidMotionMonitor.kt`](../kotlin/core-android/src/main/java/com/xgglass/core/android/AndroidMotionMonitor.kt)
+
+Accelerometer wrapper feeding `StillnessDetector` with `SystemClock.elapsedRealtime()` timestamps.
+
+```kotlin
+object AndroidMotionMonitor {
+    fun init(context: Context)
+    fun start()
+    fun stop()
+    fun isStationary(): Boolean
+}
+```
+
+---
+
+## 7. Image Processing, Filters & Capture Quality (`kotlin/core` & `kotlin/core-android`)
+
+### `LowVisionFilter`, `CropUpscaleOptions`, `ImageFilterMath`, `CaptureQuality`
+Source: [`ImageProcessingModels.kt`](../kotlin/core/src/commonMain/kotlin/com/xgglass/core/ImageProcessingModels.kt)
+
+```kotlin
+enum class LowVisionFilter { NORMAL, SHARPEN, HIGH_CONTRAST, INVERT, YELLOW_ON_BLACK }
+
+fun parseLowVisionFilter(raw: String?): LowVisionFilter
+
+data class CropUpscaleOptions(
+    val box: BoundingBoxNorm? = null,
+    val fallbackCenterFraction: Float = 0.45f,
+    val targetWidth: Int = 640,
+    val jpegQuality: Int = 88,
+    val enhanceContrast: Boolean = false,
+    val filter: LowVisionFilter = LowVisionFilter.NORMAL,
+    val superResSharpen: Boolean = false,
+)
+
+object ImageFilterMath {
+    fun applyUnsharpMask(
+        pixels: IntArray,
+        width: Int,
+        height: Int,
+        amount: Float = 0.8f,
+    ): IntArray
+
+    fun applyYellowOnBlack(pixels: IntArray): IntArray
+}
+
+enum class CaptureIssue { OK, TOO_DARK, OVEREXPOSED, TOO_BLURRY }
+
+data class CaptureQuality(
+    val meanLuma: Float,
+    val sharpnessScore: Float,
+    val issue: CaptureIssue,
+) {
+    val isAcceptable: Boolean
+}
+
+fun classifyCaptureQuality(meanLuma: Float, sharpnessScore: Float): CaptureQuality
+```
+
+Thresholds: `TOO_DARK` (`meanLuma < 24f`), `OVEREXPOSED` (`meanLuma > 246f`), `TOO_BLURRY` (`sharpnessScore < 18f`).
+
+### `AndroidImageProcessor`
+Source: [`AndroidImageProcessor.kt`](../kotlin/core-android/src/main/java/com/xgglass/core/android/AndroidImageProcessor.kt)
+
+Applies 2-step progressive upscaling when `superResSharpen || filter == SHARPEN` and `outW > cropW * 1.8f`, all 5 `LowVisionFilter` modes, and fast ≤128 px luma/gradient capture-quality checks.
+
+```kotlin
+object AndroidImageProcessor {
+    suspend fun cropAndUpscale(
+        jpegBytes: ByteArray,
+        options: CropUpscaleOptions = CropUpscaleOptions(),
+    ): ByteArray?
+
+    suspend fun assessCaptureQuality(jpegBytes: ByteArray): CaptureQuality?
+}
+```
+
+---
+
+## 8. Spatial Math, Depth Analysis & TTC Tracking (`kotlin/core`)
+
+### `SpatialMath`
+Source: [`SpatialMath.kt`](../kotlin/core/src/commonMain/kotlin/com/xgglass/core/SpatialMath.kt)
+
+5 plain directional sectors (`LEFT < 0.18`, `FRONT_LEFT < 0.38`, `FRONT 0.38..0.62`, `FRONT_RIGHT <= 0.82`, `RIGHT > 0.82`), fused distance estimation (60% MiDaS sector depth + 40% class-height pinhole fallback), and high non-walking item filtering (`bottom < 0.42f && area < 0.25f`).
+
+```kotlin
+enum class HorizontalZone { LEFT, CENTER, RIGHT }
+enum class DistanceLevel { FAR, NEAR, CLOSE }
+
+data class SpatialAlert(
+    val label: String,
+    val zone: HorizontalZone,
+    val azimuthDeg: Float,
+    val distanceLevel: DistanceLevel,
+    val distanceM: Float?,
+    val pan: Float,
+    val isUrgent: Boolean,
+    val clockHour: Int = 12,
+    val direction: DirectionSector = DirectionSector.FRONT,
+)
+
+object SpatialMath {
+    fun toDirection(centerX: Float): DirectionSector
+    fun toClockHour(centerX: Float): Int
+    fun estimateDistanceMeters(
+        item: DetectedItem,
+        depthEstimate: DepthEstimate? = null,
+    ): Float?
+    fun toSpatialAlert(
+        item: DetectedItem,
+        fovDeg: Float = 70f,
+        sensitivity: Float = 1.0f,
+        depthEstimate: DepthEstimate? = null,
+    ): SpatialAlert?
+}
+```
+
+### `DepthAnalyzer`
+Source: [`DepthAnalyzer.kt`](../kotlin/core/src/commonMain/kotlin/com/xgglass/core/DepthAnalyzer.kt)
+
+Analyzes MiDaS-small inverse-depth maps across 5 horizontal sectors, separating flat close walls/doors (`wall_or_door`), localized close surfaces (`close_surface`), open corridors (`null`), and lower-center non-linear step-down/drop-off hazards (`hasDropOffAhead` → urgent `"drop_off"` `SpatialAlert` when `blockingZone == null`).
+
+```kotlin
+object DepthAnalyzer {
+    fun analyzeInverseDepth(
+        depthMap: FloatArray,
+        width: Int,
+        height: Int,
+        latencyMs: Long,
+        sensitivity: Float = 1.0f,
+    ): DepthEstimate
+
+    fun estimateSectorDistanceM(
+        estimate: DepthEstimate?,
+        direction: DirectionSector,
+    ): Float?
+
+    fun toSpatialAlert(estimate: DepthEstimate): SpatialAlert?
+}
+```
+
+### `ApproachTracker`
+Source: [`ApproachTracker.kt`](../kotlin/core/src/commonMain/kotlin/com/xgglass/core/ApproachTracker.kt)
+
+Estimates closing speed (`m/s`) and time-to-collision (`TTC`) while holding baselines across high-FPS frames (`dtMs >= minDeltaTimeMs` or receding distance).
+
+```kotlin
+data class ApproachRisk(
+    val label: String,
+    val direction: DirectionSector,
+    val distanceM: Float,
+    val closingSpeedMps: Float,
+    val ttcSeconds: Float,
+    val pan: Float,
+    val isImminent: Boolean,
+)
+
+class ApproachTracker(
+    private val minDeltaTimeMs: Long = 200L,
+    private val maxSampleAgeMs: Long = 1_600L,
+) {
+    fun update(
+        items: List<DetectedItem>,
+        nowMs: Long,
+        sensitivity: Float = 1.0f,
+    ): ApproachRisk?
+
+    fun clear()
+}
+```
+
+---
+
+## 9. Voice Intent Parsing & Retry Policy (`kotlin/core`)
+
+### `IntentParser` & `ResponseVerbosity`
+Source: [`IntentModels.kt`](../kotlin/core/src/commonMain/kotlin/com/xgglass/core/IntentModels.kt)
+
+Bilingual EN / Cantonese intent router covering navigation, reading, targeting/pointing, HK daily-life modes, retry, and live sensitivity adjustment.
+
+```kotlin
+enum class ResponseVerbosity { BRIEF, NORMAL, DETAILED }
+fun parseResponseVerbosity(raw: String?): ResponseVerbosity
+
+enum class AssistMode {
+    DESCRIBE_SCENE,
+    OCR,
+    ENLARGE,
+    FIND_OBJECT,
+    CHECK_CROSSWALK,
+    CHECK_CURRENCY,
+    CHECK_EXPIRY,
+    OBSTACLE_START,
+    OBSTACLE_STOP,
+    RETRY,
+    SET_SENSITIVITY,
+    ASK_QA,
+    UNKNOWN,
+}
+
+data class ParsedIntent(
+    val mode: AssistMode,
+    val targetObject: String? = null,
+    val sensitivity: Float? = null,
+    val maxDistanceM: Float? = null,
+    val rawQuery: String,
+)
+
+object IntentParser {
+    fun parse(utterance: String, languageHint: String? = null): ParsedIntent
+    fun isPointingQuery(query: String?): Boolean
+}
+```
+
+### `RetryPolicy` & `runWithRetryPrompt`
+Source: [`InputModels.kt`](../kotlin/core/src/commonMain/kotlin/com/xgglass/core/InputModels.kt)
+
+```kotlin
+data class RetryPolicy(
+    val maxRetries: Int = 1,
+    val promptOnFailure: Boolean = true,
+)
+
+suspend fun <T> runWithRetryPrompt(
+    policy: RetryPolicy,
+    block: suspend () -> Result<T>,
+    promptOnFailure: (suspend (Throwable, attempt: Int) -> Boolean)? = null,
+): Result<T>
+```

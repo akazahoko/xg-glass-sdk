@@ -3,6 +3,7 @@ from __future__ import annotations
 from xg_glass_cli.config import XgConfig
 from xg_glass_cli.scaffold import (
     _apply_cfg_to_project,
+    _apply_sim_video_build_setting,
     _apply_simulator_build_settings,
     _copy_tree,
     _infer_entry_class_from_kt,
@@ -117,3 +118,111 @@ def test_apply_simulator_build_settings_adds_x86_64_and_flag(tmp_path) -> None:
     app_gradle = (tmp_path / "app" / "build.gradle.kts").read_text(encoding="utf-8")
     assert 'include("arm64-v8a", "armeabi-v7a", "x86_64")' in app_gradle
     assert 'buildConfigField("boolean", "XG_SIMULATOR", "true")' in app_gradle
+
+
+def test_apply_sim_video_build_setting_twice_same_path_no_duplicate(tmp_path) -> None:
+    _write(
+        tmp_path / "app" / "build.gradle.kts",
+        """android {
+    defaultConfig {
+        applicationId = "com.example.app"
+    }
+}
+""",
+    )
+
+    path = "/data/local/tmp/xg_glass_sim_video.mp4"
+    _apply_sim_video_build_setting(tmp_path, path)
+    _apply_sim_video_build_setting(tmp_path, path)
+
+    app_gradle = (tmp_path / "app" / "build.gradle.kts").read_text(encoding="utf-8")
+    assert app_gradle.count("XG_SIM_VIDEO_PATH") == 1
+    assert f'buildConfigField("String", "XG_SIM_VIDEO_PATH", "\\"{path}\\"")' in app_gradle
+
+
+def test_apply_sim_video_build_setting_toggle_empty_path_empty(tmp_path) -> None:
+    _write(
+        tmp_path / "app" / "build.gradle.kts",
+        """android {
+    defaultConfig {
+        buildConfigField("String", "XG_SIM_VIDEO_PATH", "\\"\\"")
+    }
+}
+""",
+    )
+
+    path = "/data/local/tmp/walk.mp4"
+    _apply_sim_video_build_setting(tmp_path, "")
+    app_gradle = (tmp_path / "app" / "build.gradle.kts").read_text(encoding="utf-8")
+    assert app_gradle.count("XG_SIM_VIDEO_PATH") == 1
+    assert 'buildConfigField("String", "XG_SIM_VIDEO_PATH", "\\"\\"")' in app_gradle
+
+    _apply_sim_video_build_setting(tmp_path, path)
+    app_gradle = (tmp_path / "app" / "build.gradle.kts").read_text(encoding="utf-8")
+    assert app_gradle.count("XG_SIM_VIDEO_PATH") == 1
+    assert f'buildConfigField("String", "XG_SIM_VIDEO_PATH", "\\"{path}\\"")' in app_gradle
+
+    _apply_sim_video_build_setting(tmp_path, "")
+    app_gradle = (tmp_path / "app" / "build.gradle.kts").read_text(encoding="utf-8")
+    assert app_gradle.count("XG_SIM_VIDEO_PATH") == 1
+    assert 'buildConfigField("String", "XG_SIM_VIDEO_PATH", "\\"\\"")' in app_gradle
+
+
+def test_apply_simulator_build_settings_repeatedly_when_already_true(tmp_path) -> None:
+    _write(
+        tmp_path / "app" / "build.gradle.kts",
+        """android {
+    defaultConfig {
+        buildConfigField("boolean", "XG_SIMULATOR", "true")
+    }
+    splits {
+        abi {
+            include("arm64-v8a", "armeabi-v7a", "x86_64")
+        }
+    }
+}
+""",
+    )
+
+    _apply_simulator_build_settings(tmp_path, enabled=True)
+    _apply_simulator_build_settings(tmp_path, enabled=True)
+
+    app_gradle = (tmp_path / "app" / "build.gradle.kts").read_text(encoding="utf-8")
+    assert app_gradle.count("XG_SIMULATOR") == 1
+    assert 'buildConfigField("boolean", "XG_SIMULATOR", "true")' in app_gradle
+
+
+def test_deduplicates_preexisting_build_config_fields(tmp_path) -> None:
+    _write(
+        tmp_path / "app" / "build.gradle.kts",
+        """android {
+    defaultConfig {
+        buildConfigField("boolean", "XG_SIMULATOR", "false")
+        buildConfigField("boolean", "XG_SIMULATOR", "true")
+        buildConfigField("boolean", "XG_SIMULATOR", "false")
+        buildConfigField("String", "XG_SIM_VIDEO_PATH", "\\"\\"")
+        buildConfigField("String", "XG_SIM_VIDEO_PATH", "\\"/data/local/tmp/old.mp4\\"")
+        buildConfigField("String", "XG_SIM_VIDEO_PATH", "\\"\\"")
+        applicationId = "com.example.app"
+    }
+}
+""",
+    )
+
+    _apply_simulator_build_settings(tmp_path, enabled=True)
+    _apply_sim_video_build_setting(tmp_path, "/data/local/tmp/new.mp4")
+
+    app_gradle = (tmp_path / "app" / "build.gradle.kts").read_text(encoding="utf-8")
+    assert app_gradle.count("XG_SIMULATOR") == 1
+    assert app_gradle.count("XG_SIM_VIDEO_PATH") == 1
+    assert 'buildConfigField("boolean", "XG_SIMULATOR", "true")' in app_gradle
+    assert 'buildConfigField("String", "XG_SIM_VIDEO_PATH", "\\"/data/local/tmp/new.mp4\\"")' in app_gradle
+    assert app_gradle.splitlines() == [
+        "android {",
+        "    defaultConfig {",
+        '        buildConfigField("boolean", "XG_SIMULATOR", "true")',
+        '        buildConfigField("String", "XG_SIM_VIDEO_PATH", "\\"/data/local/tmp/new.mp4\\"")',
+        '        applicationId = "com.example.app"',
+        "    }",
+        "}",
+    ]

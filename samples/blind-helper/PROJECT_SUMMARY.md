@@ -1,7 +1,7 @@
 # Blind Helper (`xg-glass-sdk`) — Project Summary Snapshot
 
 > **Snapshot date:** 2026-12-28  
-> **Git `HEAD`:** `b1703a2` on `main` (Group B safety & power upgrades) — *plus uncommitted working-tree changes implementing Group C Hong Kong & daily-life modes (Find-Object Radar, Traffic Light / Crosswalk, Banknote / Price Tag, Expiry / Medicine Label), verified clean pending user testing/commit*  
+> **Git `HEAD`:** `2e96dd7` on `main` (Group C HK & daily-life modes) — *plus verified uncommitted working-tree changes: CLI `buildConfigField` duplication fix (#51), synced docs + new SDK API reference (#52/#54), 3-video Part A2 offline obstacle benchmark & 2 `BlindHelperEntry.kt` stop/close bug fixes (#65), all verified clean in #66*  
 > **Purpose:** Complete, self-contained reference to reload project context cleanly after `/compact` or share progress with teammates. *(Contains zero API keys or secrets.)*
 
 ---
@@ -59,7 +59,7 @@
 
 ---
 
-## 3. Current System Architecture (`HEAD = b1703a2` + Uncommitted Group C Hong Kong & Daily-Life Changes)
+## 3. Current System Architecture (`HEAD = 2e96dd7` + Verified Post-Commit Fixes & Docs)
 
 ### `kotlin/core` (Pure Kotlin / KMP)
 - **`Audio.kt`:** `AudioSource.Tts(text, languageTag = null)`
@@ -118,7 +118,7 @@
   | `hand_landmarker.task` | `7,819,105` B (`7.46 MB`) | MediaPipe 21-point hand landmarker (uncompressed via `noCompress += "task"`, offline finger-pointing enlarge) |
 - **`BlindHelperEntry.kt`:**
   - Modes (**14 commands**, 7 even 2-column rows): `Speak Welcome`, `Describe Scene`, `Read Text` (Smart Hybrid OCR), `Enlarge View (2.2x)` (voice-targeted via `AndroidObjectLocator`, falls back to 2.2× center crop, applies `KEY_ENLARGE_FILTER` + `superResSharpen` at `800 px` / JPEG `90` with a separate natural-color `SHARPEN` crop sent to the VLM when display uses `INVERT` or `YELLOW_ON_BLACK`), **`Find Object (Radar)`**, `Ask Question (Voice)`, **`Traffic Light / Crosswalk`**, **`Banknote / Price Tag`**, **`Expiry / Medicine Label`**, **`Retry / Retake`** (`retry_last`, re-runs `LastAction` for Describe/OCR/Enlarge/Find/Crosswalk/Currency/Expiry/Ask Q&A), **`Toggle Wake Word`** (`toggle_wake_word`, persists `KEY_WAKE_WORD_ENABLED`), `Start / Stop Obstacle Mode`, `Stop Speaking`.
-  - Hong Kong & daily-life modes (Group C, uncommitted on top of `b1703a2`, #41/#42/#43):
+  - Hong Kong & daily-life modes (Group C, committed in `2e96dd7`, #41/#42/#43):
     - **`Find Object (Radar)` (`find_object` / `runFindObject()`):** voice-prompted target if blank, stops obstacle mode, streams `HIGH` (640×480) with `PhotoQuality.LOW` fallback and `Channel.CONFLATED` up to `25 s` using `YOLO_OPEN_VOCAB`, updates `latestDetections` for live preview boxes, uses `ObjectFinderMath.locateBest` + stereo `"bib-bib"` beacons (`beepIntervalMs`) + coaching every `2.6 s` or on guidance change, locks on at `centeredHits >= 2` (`READY` earcon + `SHORT_TAP`), runs one-shot `AndroidObjectLocator.locate` cloud fallback when unseen `>= 6 s` with API key, and provides `stopFindObject()` (wired into `stopAudioCommand()`, `onTap()`, and `MainActivity`) with full `finally` cleanup (`frameChannel`, `photoFallbackJob`, `collectorJob`, `session.stop()` in `NonCancellable`, identity-guarded refs, `AndroidObjectDetector.close()`, `latestDetections` reset).
     - **`Traffic Light / Crosswalk` (`check_crosswalk`):** high-detail Vision AI HK pedestrian signal check (red/green/flashing green man, zebra crossing, oncoming vehicles) with mandatory safety reminder appended on demo/success/offline/failure paths (`"Always listen for traffic before crossing."` / `"過馬路前請務必聆聽交通聲響並小心確認。"`), plus `runOfflineSceneFallback(..., includeOcr = false)`.
     - **`Banknote / Price Tag` (`check_currency`):** high-detail Vision AI for HKD banknotes (`$10/$20/$50/$100/$500/$1,000`), Octopus reader balance screens, and shelf/menu price tags with explicit never-guess instructions for unreadable digits and offline `MLKIT_CHINESE` OCR retry (`runOfflineOcrFallback()`).
@@ -158,6 +158,7 @@
 
 | Commit | Summary |
 |---|---|
+| `2e96dd7` | Add Group C HK & daily modes: Find-Object Radar, crosswalk, currency/Octopus, expiry (**14 commands**) |
 | `b1703a2` | Implement Group B high-value safety & power upgrades (`ApproachTracker` TTC alerts, drop-off/step-down detection, stillness power-saver, auto-offline fallback, `SAFETY & POWER` toggles) |
 | `477996e` | Implement Group A eyes-free usability (earcons, TTS speech speed, response verbosity, volume/headset shortcuts, audio-first connect, TalkBack pass) |
 | `6b8a8cc` | Implement Proposal Fig. 1 & Table 1 functional gaps (wake word, manual retry + spoken sensitivity, low-vision enlarge filters & progressive upscaling) |
@@ -202,15 +203,30 @@
 - **Obstacle Mode v1 → v2 (YouTube Short `7VyDBm8hzaQ`):** `384 px` + non-blocking TTS + anti-hallucination prompt dropped false car/bike alerts to zero (`1107 ms` avg, ~0.5–1.0 checks/s cloud-only).
 - **ML Kit OCR Menu Audit (43 KB JPEG):** `4228 ms` cold load, `1148` chars (2m16s raw TTS), critical price typos (`HK$1,180` → `HK21,180`, `HK$1,380` → `NKS180`) → solved by Smart Hybrid OCR routing dense/suspicious text to Vision AI.
 
+### C. 3-Video Part A2 Offline Obstacle Mode Benchmark (2026-12-28, `emulator-5554`, 12/12 `summary=True`, #65/#66)
+- **Script:** `samples/blind-helper/benchmarks/run_obstacle_benchmark.py`
+- **Outputs:** `samples/blind-helper/benchmarks/results/obstacle_benchmark_summary.md` & `obstacle_benchmark_raw.csv`
+- **Videos** (cached outside repo in `%USERPROFILE%\.xg-glass\video_cache\`, 1280×720 30 fps H.264/avc1): `yt_x_UO_YQAD_k.mp4` (71 s), `yt_L_w5Dc2m5XI.mp4` (63 s), `yt_oL5bVJVoNMQ.mp4` (64 s).
+
+| Mode | Avg FPS | Avg Local (ms) | Local Checks | Depth Checks | Avg Depth (ms) | Urgent | Obs | TTC | Drop-off | Side Beacons | Errors |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **Fast (Lite0 INT8 + Depth)** | **3.40** | 113.7 | 72.7 | 18.3 | 316.3 | 8 | 7 | 2 | 0 | 12 | 0 |
+| **Balanced (Lite2 INT8 + Depth)** | 2.50 | 343.3 | 57.3 | 19.7 | 352.7 | 7 | 7 | 2 | 0 | 8 | 0 |
+| **High Accuracy (70-Class OV 320px + Depth)** | 1.80 | 472.7 | 39.0 | 17.7 | 373.0 | **0** | **0** | **0** | 0 | **0** | 0 |
+| **ML Kit (Offline + Depth)** | 3.13 | **81.3** | 68.3 | 19.7 | 337.3 | 14 | 13 | 4 | 0 | 25 | 0 |
+
+- **Takeaways:** `Fast (Lite0 INT8 + Depth)` offers the best CPU speed-vs-semantics balance (`3.40 FPS`, `113.7 ms`, specific class labels); `ML Kit` is fastest (`81.3 ms`) but emits mostly generic labels (`object:36`). **Flagged follow-up:** `High Accuracy (OV70)` completed **117 total checks with 0 errors but emitted 0 urgent/TTC/side alerts across all 3 clips** — needs a confidence threshold / post-processing recall audit before recommending as default. *(Emulator `x86_64` CPU numbers; re-run on physical `arm64-v8a` phone before finalizing poster latency claims.)*
+
 ---
 
 ## 6. Remaining Roadmap
 
 ### Before 13 Jan 2027 (Progress Report & Mid-Term Poster)
-1. **Part A2 — Real-Device & Emulator Obstacle Benchmarks:** Measure and log `Fast (Lite INT8 + Depth)`, `Balanced (YOLOv8n + Depth)`, `High Accuracy (70-Class Open-Vocab + Depth)`, and `ML Kit` FPS/latency/accuracy using `yt_7VyDBm8hzaQ.mp4` and real phone tests (`Hybrid obstacle summary` from `logcat`).
+1. **Part A2 — Real-Device & Emulator Obstacle Benchmarks:** ✅ Emulator 3-video × 4-mode benchmark complete (#65/#66, `obstacle_benchmark_summary.md`); still need **real-phone `arm64-v8a` runs** and an **OV70 recall/threshold calibration audit** (0 alerts across 117 checks on emulator clips).
 2. **Custom HKUST Campus Dataset:** Record 20–30 s `.mp4` clips & photos (stairs, escalators, curbs, blocked walkways, closed doors, glass doors, signs, menus) and run `run_model_benchmark.py` across campus obstacle/sign photos.
-3. **Sync Docs:** Update `samples/blind-helper/PROGRESS.md` and `samples/blind-helper/TEAM_GUIDE.md` with the new YOLO + MiDaS Depth + Lite INT8 + `ImageAnalysis` stack; update SDK API docs (`VisionAiClient`, `AndroidYoloDetector`, `AndroidDepthEstimator`, `SpatialMath`, `IntentParser`).
-4. **Report & Poster Draft:** Pull tables/charts from `benchmark_summary.md` and `PROGRESS.md` for the **13 Jan** submission & **27 Jan** pitch.
+3. **Sync Docs:** ✅ Completed (#52/#54) — updated `samples/blind-helper/PROGRESS.md`, `samples/blind-helper/TEAM_GUIDE.md`, and `devices/device-simulator/docs/ocr.md`, and created [`docs/vision-assist-sdk-api.md`](../../docs/vision-assist-sdk-api.md) (Objective 4, Task 4.1).
+4. **CLI Tooling Fix:** ✅ Completed (#51) — fixed `xg-glass run --sim --local_video` `buildConfigField` duplication in `tools/xg_glass_cli/scaffold.py` (`_set_build_config_field` using `re.subn` match count + duplicate collapsing) with 4 regression tests in `tools/tests/test_scaffold.py`.
+5. **Report & Poster Draft:** Pull tables/charts from `benchmark_summary.md`, `obstacle_benchmark_summary.md`, and `PROGRESS.md` for the **13 Jan** submission & **27 Jan** pitch.
 
 ### Phase B (Core items implemented — pending real-phone testing)
 - **`AndroidObjectLocator` + `ObjectLocatorParser`:** ✅ Completed (local-first 70-class EN/Cantonese alias match + Vision AI JSON bbox fallback, wired into voice-targeted `enlarge_view`).
@@ -219,15 +235,13 @@
 - **Retake / retry prompt flow (`CaptureQuality` + `RetryPolicy`):** ✅ Completed (`AndroidImageProcessor.assessCaptureQuality` checks dark/overexposed/blurry live frames; `runWithRetryPrompt` prompts & retries once automatically).
 - **Safety disclaimer:** ✅ Completed (high-contrast amber notice on both `MainActivity` and `SettingsActivity`).
 
-### Verification Snapshot (Uncommitted Working Tree on top of `b1703a2`, 2026-12-28, #43)
-- **Root SDK + all 4 device adapters (JDK 21):** `BUILD SUCCESSFUL in 1m 21s` (51 actionable tasks: 13 executed, 38 up-to-date)
-  - `:core:testAndroidHostTest`: **70 tests passed** (0 failures, 0 errors, 0 skipped; `VisionAssistCoreTest`: 39, +2 new tests).
-  - `:core-android:testDebugUnitTest`: **14 tests passed** (0 failures, 0 errors, 0 skipped).
-  - Total: **84 tests passed**.
-  - `:device-simulator`, `:device-rokid`, `:device-rayneo-runtime`, `:device-inmo-runtime`: all compiled cleanly.
-- **Blind Helper app (`samples\blind-helper`):** `:xgglass_app_logic:compileDebugKotlin :app:assembleDebug` → `BUILD SUCCESSFUL in 1m 38s` (136 actionable tasks: 12 executed, 124 up-to-date).
-- **Emulator (`emulator-5554`):** Installed `app-x86_64-debug.apk` (`Success`), cold-launched `com.example.xgglassapp/.MainActivity` (`1378 ms`, `WaitTime: 1380ms`, `pid=30978`), `adb logcat -d -s AndroidRuntime:E` empty (zero crashes).
-- **Note:** Non-fatal delicate-API warning on `frameChannel.isClosedForReceive` at `BlindHelperEntry.kt:1610` plus pre-existing deprecation warning (`View.announceForAccessibility` at `MainActivity.kt:374`).
+### Verification Snapshot (Uncommitted Working Tree on top of `2e96dd7`, 2026-12-28, #66)
+- **CLI tests (`tools/`):** `python -m pytest -v` → **132 passed, 2 skipped** *(note: bare `pytest` lacks `tools/` on `sys.path` in this env)*.
+- **Root SDK unit tests (JDK 21):** `.\gradlew.bat :core:testAndroidHostTest :core-android:testDebugUnitTest` → `BUILD SUCCESSFUL in 34s` (**70** core + **14** core-android = **84 tests passed**, 0 failures/errors/skipped).
+- **Blind Helper app (`samples\blind-helper`, JDK 21):** `:xgglass_app_logic:compileDebugKotlin :app:assembleDebug` → `BUILD SUCCESSFUL in 45s`.
+- **Clean state & secrets:** `git diff -- samples/blind-helper/app/build.gradle.kts` is empty; `0` `.mp4` files inside repo; secret scan clean across `git diff` and all 4 new files.
+- **Emulator (`emulator-5554`):** Clean debug APK (`XG_SIM_VIDEO_PATH=""`) rebuilt and reinstalled after the 12/12 obstacle benchmark runs; `blind_helper_settings.xml` restored to original keys.
+- **Modified/untracked files pending commit:** 7 modified (`ocr.md`, `PROGRESS.md`, `PROJECT_SUMMARY.md`, `TEAM_GUIDE.md`, `BlindHelperEntry.kt`, `tools/tests/test_scaffold.py`, `tools/xg_glass_cli/scaffold.py`), 4 untracked (`docs/vision-assist-sdk-api.md`, `run_obstacle_benchmark.py`, `obstacle_benchmark_raw.csv`, `obstacle_benchmark_summary.md`).
 
 ### Proposal Audit (MZ02 Fig. 1 & Table 1 — Functional Gaps Implemented in `6b8a8cc`)
 *(Schedule puts **28 Dec – 18 Jan** on Objective 3 testing/benchmarks and **18 Jan – 15 Feb** on Objective 4 SDK docs.)*
@@ -236,7 +250,7 @@
 3. **Extra image manipulation & progressive upscaling:** ✅ Implemented (`6b8a8cc`) — `LowVisionFilter` (`NORMAL`, `SHARPEN`, `HIGH_CONTRAST`, `INVERT`, `YELLOW_ON_BLACK`), `ImageFilterMath` (`applyUnsharpMask`, `applyYellowOnBlack`), progressive 2-step upscale in `AndroidImageProcessor`, `spEnlargeFilter` in Settings, and natural-color `SHARPEN` crop fallback for VLM analysis when `INVERT` / `YELLOW_ON_BLACK` is selected.
 4. **Group A eyes-free usability:** ✅ Implemented (`477996e`) — earcons (`EarconType`/`generateEarcon`/`playEarcon`), configurable TTS speech speed (`0.8×–2.0×`), EN/Cantonese response verbosity (`BRIEF`/`NORMAL`/`DETAILED`), hardware Volume/headset button shortcuts, audio-first connect announcement, and TalkBack accessibility pass across main/settings layouts.
 5. **Group B high-value safety & power upgrades:** ✅ Implemented (`b1703a2`, #29/#30/#31/#32) — approaching-speed TTC alerts (`ApproachTracker`, `1.25×` urgent TTS + urgent directional beep + `URGENT_DOUBLE` haptic + `1.4 s` cooldown), drop-off/step-down cliff detection (`DepthAnalyzer` `hasDropOffAhead`/`"drop_off"`), stillness power-saver (`StillnessDetector`, `AndroidMotionMonitor`, `2×` depth interval + `380 ms` pause while still), auto-offline fallback (`runOfflineSceneFallback`, `MLKIT_CHINESE` OCR retry, `VISION_AI` obstacle switch after 2 cloud errors), and `SAFETY & POWER` Settings toggles (`swOfflineFallback`, `swPowerSaver`).
-6. **Group C Hong Kong & daily-life modes:** ✅ Implemented *(uncommitted on top of `b1703a2`, #40/#41/#42/#43)* — **Find Object (Radar)** (`ObjectFinderMath`, expanded `ObjectLocatorParser` aliases, stereo `"bib-bib"` guidance, `centeredHits >= 2` lock-on, one-shot `AndroidObjectLocator` cloud fallback, `stopFindObject()` lifecycle wiring), **Traffic Light / Crosswalk** (`checkCrosswalkCommand()` with mandatory safety reminder), **Banknote / Price Tag** (`checkCurrencyCommand()` for HKD & Octopus + offline OCR retry), and **Expiry / Medicine Label** (`checkExpiryCommand()` + offline OCR retry), bringing Blind Helper to **14 commands** (7 even rows).
+6. **Group C Hong Kong & daily-life modes:** ✅ Implemented (`2e96dd7`, #40/#41/#42/#43) — **Find Object (Radar)** (`ObjectFinderMath`, expanded `ObjectLocatorParser` aliases, stereo `"bib-bib"` guidance, `centeredHits >= 2` lock-on, one-shot `AndroidObjectLocator` cloud fallback, `stopFindObject()` lifecycle wiring), **Traffic Light / Crosswalk** (`checkCrosswalkCommand()` with mandatory safety reminder), **Banknote / Price Tag** (`checkCurrencyCommand()` for HKD & Octopus + offline OCR retry), and **Expiry / Medicine Label** (`checkExpiryCommand()` + offline OCR retry), bringing Blind Helper to **14 commands** (7 even rows).
 
 ### Phase C (Feb 2027+)
 - Physical glasses deployment & debugging (**Rokid / RayNeo / INMO** — verify BLE/Wi-Fi, real camera latency, `photo-fallback` vs streaming, temple gestures).
@@ -248,7 +262,8 @@
 ## 7. Known Pitfalls & Lessons Learned (Already Fixed)
 
 - **Always use JDK 21** (`$env:USERPROFILE\.xg-glass\jdk\jdk-21.0.13.1+2`) — Android Studio's JDK 25 fails builds.
-- **`xg-glass run --sim --local_video` duplicates `buildConfigField` lines** in `app/build.gradle.kts` — always check `git diff` before committing.
+- **Fixed: `xg-glass run --sim --local_video` duplicated `buildConfigField` lines** in `app/build.gradle.kts` — resolved in `tools/xg_glass_cli/scaffold.py` (`_set_build_config_field` using `re.subn` match count + duplicate collapsing) with 4 regression tests in `tools/tests/test_scaffold.py` (#51, `132 passed, 2 skipped` via `python -m pytest`).
+- **Fixed: missing `Hybrid obstacle summary` & native TFLite `SIGSEGV` on stop (`BlindHelperEntry.kt`, #65)** — (1) `startObstacleModeCommand()` `invokeSuspend` had grown to **90,356–91,346 instructions**, exceeding ART's 65K compiler limit and causing `JobCancellationException` / `NoSuchFieldError` aborts in `finally`; (2) `AndroidObjectDetector.close()` raced an in-flight `depthJob` inside native XNNPACK (`SIGSEGV`). Fixed by extracting `runLocalObstacleStep(...)` + `cleanupObstacleRun(...)` and awaiting `withTimeoutOrNull(4_000L) { depthJob?.join() }` before closing interpreters.
 - **MediaPipe's `efficientdet_lite0/int8` URL** returned a **2-output raw anchor model** (0 detections). Replaced with Google's official **4-output `TFLite_Detection_PostProcess`** Task Library model (`4,563,519` B).
 - **CameraX `ImageCapture.takePicture()`** caps live streaming at ~1 FPS on budget phones; `ImageAnalysis` streams in RAM at 15–30 FPS with zero disk writes.
 - **ML Kit `STREAM_MODE` + missing EXIF rotation** drops detections on 1–2 FPS portrait phone cameras — switched to `SINGLE_IMAGE_MODE` + EXIF rotation.
