@@ -7,19 +7,16 @@ import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
-import android.media.ExifInterface
-import android.os.Build
 import com.xgglass.core.DepthAnalyzer
 import com.xgglass.core.DepthEstimate
-import java.io.ByteArrayInputStream
 import java.io.FileInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.channels.FileChannel
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.tensorflow.lite.Interpreter
 
@@ -41,10 +38,10 @@ object AndroidDepthEstimator {
 
     @Volatile
     private var interpreter: Interpreter? = null
-    private val inferenceMutex = Mutex()
+    private val lock = ReentrantLock()
     private val availabilityCache = mutableMapOf<String, Boolean>()
 
-    // Reusable buffers guarded by inferenceMutex
+    // Reusable buffers guarded by lock
     private var inputBuffer: ByteBuffer? = null
     private var outputBuffer: ByteBuffer? = null
     private var pixelBuffer: IntArray? = null
@@ -114,7 +111,7 @@ object AndroidDepthEstimator {
             decoded = decodeSampledBitmap(jpegBytes, maxDim = 256)
                 ?: return@withContext Result.failure(IllegalStateException("Failed to decode frame JPEG"))
 
-            val rotationDeg = readExifRotationDegrees(jpegBytes)
+            val rotationDeg = AndroidImageProcessor.readExifRotationDegrees(jpegBytes)
             upright = if (rotationDeg != 0) {
                 val matrix = Matrix().apply { postRotate(rotationDeg.toFloat()) }
                 Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
@@ -122,7 +119,7 @@ object AndroidDepthEstimator {
                 decoded
             }
 
-            val (depthMap, outW, outH) = inferenceMutex.withLock {
+            val (depthMap, outW, outH) = lock.withLock {
                 val interp = getOrCreateInterpreter(assetPath)
                 val inShape = interp.getInputTensor(0).shape()
                 // Support both NHWC [1, H, W, 3] and NCHW [1, 3, H, W]
@@ -225,45 +222,8 @@ object AndroidDepthEstimator {
         )
     }
 
-    private fun hasExifApp1(jpegBytes: ByteArray): Boolean {
-        if (jpegBytes.size < 4 || (jpegBytes[0].toInt() and 0xFF) != 0xFF || (jpegBytes[1].toInt() and 0xFF) != 0xD8) {
-            return false
-        }
-        val limit = minOf(jpegBytes.size - 1, 128)
-        var i = 2
-        while (i < limit) {
-            if ((jpegBytes[i].toInt() and 0xFF) != 0xFF) break
-            val marker = jpegBytes[i + 1].toInt() and 0xFF
-            if (marker == 0xFF) {
-                i += 1
-                continue
-            }
-            if (marker == 0xE1) return true
-            if (marker == 0xDA || marker == 0xD9) return false
-            if (i + 3 >= jpegBytes.size) return false
-            val segLen = ((jpegBytes[i + 2].toInt() and 0xFF) shl 8) or (jpegBytes[i + 3].toInt() and 0xFF)
-            if (segLen < 2) return false
-            i += 2 + segLen
-        }
-        return false
-    }
-
-    private fun readExifRotationDegrees(jpegBytes: ByteArray): Int {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return 0
-        if (!hasExifApp1(jpegBytes)) return 0
-        return runCatching {
-            val exif = ExifInterface(ByteArrayInputStream(jpegBytes))
-            when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
-                ExifInterface.ORIENTATION_ROTATE_90 -> 90
-                ExifInterface.ORIENTATION_ROTATE_180 -> 180
-                ExifInterface.ORIENTATION_ROTATE_270 -> 270
-                else -> 0
-            }
-        }.getOrDefault(0)
-    }
-
     fun close() {
-        synchronized(this) {
+        lock.withLock {
             runCatching { interpreter?.close() }
             interpreter = null
             inputBuffer = null

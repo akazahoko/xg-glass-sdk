@@ -34,6 +34,7 @@ object AndroidWakeWordListener {
     @Volatile
     private var sttSuspended: Boolean = false
 
+    private val stateLock = Any()
     private var job: Job? = null
     @Volatile
     private var activeSession: Any? = null
@@ -49,7 +50,7 @@ object AndroidWakeWordListener {
         appContext = context.applicationContext
     }
 
-    fun isRunning(): Boolean = running && job?.isActive == true
+    fun isRunning(): Boolean = synchronized(stateLock) { running && job?.isActive == true }
 
     fun start(
         scope: CoroutineScope,
@@ -58,17 +59,31 @@ object AndroidWakeWordListener {
         onWake: suspend (WakeWordMatch) -> Unit,
         onLog: (String) -> Unit = {},
     ) {
-        stop()
         val ctx = appContext ?: run {
+            stop()
             onLog("AndroidWakeWordListener.init(context) was not called.")
             return
         }
         val session = Any()
-        activeSession = session
-        running = true
-        job = scope.launch {
+        val previousJob: Job?
+        val doneToComplete: CompletableDeferred<Pair<List<String>, Int?>>?
+        synchronized(stateLock) {
+            previousJob = job
+            job = null
+            doneToComplete = activeDone
+            activeDone = null
+            activeSession = session
+            running = true
+        }
+        doneToComplete?.complete(emptyList<String>() to null)
+        previousJob?.cancel()
+        val newJob = scope.launch {
             var backoffMs = config.restartDelayMs.coerceAtLeast(300L)
             try {
+                previousJob?.join()
+                if (!currentCoroutineContext().isActive || !running || activeSession !== session) {
+                    return@launch
+                }
                 while (currentCoroutineContext().isActive && running && activeSession === session) {
                     if (sttSuspended || isPaused()) {
                         delay(250L)
@@ -196,19 +211,40 @@ object AndroidWakeWordListener {
                     }
                 }
             } finally {
-                if (activeSession === session) {
-                    running = false
+                synchronized(stateLock) {
+                    if (activeSession === session) {
+                        running = false
+                        job = null
+                    }
                 }
             }
+        }
+        val superseded = synchronized(stateLock) {
+            if (activeSession === session) {
+                job = newJob
+                false
+            } else {
+                true
+            }
+        }
+        if (superseded) {
+            newJob.cancel()
         }
     }
 
     fun stop() {
-        activeSession = null
-        running = false
-        activeDone?.complete(emptyList<String>() to null)
-        job?.cancel()
-        job = null
+        val jobToCancel: Job?
+        val doneToComplete: CompletableDeferred<Pair<List<String>, Int?>>?
+        synchronized(stateLock) {
+            activeSession = null
+            running = false
+            jobToCancel = job
+            job = null
+            doneToComplete = activeDone
+            activeDone = null
+        }
+        doneToComplete?.complete(emptyList<String>() to null)
+        jobToCancel?.cancel()
     }
 
     internal suspend fun pauseForStt() {

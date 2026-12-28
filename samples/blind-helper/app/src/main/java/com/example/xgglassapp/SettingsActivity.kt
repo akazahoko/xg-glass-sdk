@@ -195,13 +195,13 @@ class SettingsActivity : AppCompatActivity() {
             }
 
             // Load language settings
-            setupSpinner(spLanguage, settingsManager.getLanguage(), listOf(
+            setupSpinner(spLanguage, settingsManager.getLanguage().trim().lowercase(), listOf(
                 "en (English)" to "en",
                 "yue (Cantonese)" to "yue",
             ))
 
             // Load OCR model settings
-            setupSpinner(spOcrModel, settingsManager.getOcrModel(), listOf(
+            setupSpinner(spOcrModel, settingsManager.getOcrModel().trim().lowercase(), listOf(
                 "hybrid" to "hybrid",
                 "mlkit-zh (ML Kit offline zh)" to "mlkit-zh",
                 "mlkit-en (ML Kit offline en)" to "mlkit-en",
@@ -209,7 +209,7 @@ class SettingsActivity : AppCompatActivity() {
             ))
 
             // Load object-detection model settings
-            setupSpinner(spDetectionModel, settingsManager.getDetectionModel(), listOf(
+            setupSpinner(spDetectionModel, settingsManager.getDetectionModel().trim().lowercase(), listOf(
                 "hybrid (YOLO + Cloud AI)" to "hybrid",
                 "yolo (On-device YOLOv8n offline)" to "yolo",
                 "mlkit (On-device ML Kit offline)" to "mlkit",
@@ -323,8 +323,23 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun saveSettings() {
         try {
+            // Validate model selection before persisting any setting so failed validation never partially saves.
+            val selectedModel = spModel.selectedItem?.toString() ?: settingsManager.getModel()
+            val modelToSave = if (selectedModel == "Custom") {
+                val customModel = etCustomModel.text.toString().trim()
+                if (customModel.isEmpty()) {
+                    Toast.makeText(this, "Please enter a custom model name", Toast.LENGTH_SHORT).show()
+                    return
+                }
+                customModel
+            } else {
+                selectedModel
+            }
+
             // Save device selection
-            settingsManager.setSelectedDevice(spDevice.selectedItem.toString())
+            settingsManager.setSelectedDevice(
+                spDevice.selectedItem?.toString() ?: settingsManager.getSelectedDevice()
+            )
 
             // Save other settings
             settingsManager.setRayNeoIp(etRayNeoIp.text.toString())
@@ -336,18 +351,8 @@ class SettingsActivity : AppCompatActivity() {
             // Save Rokid secret
             settingsManager.setRokidSecret(etRokidSecret.text.toString())
 
-            // Save model settings
-            val selectedModel = spModel.selectedItem?.toString() ?: settingsManager.getModel()
-            if (selectedModel == "Custom") {
-                val customModel = etCustomModel.text.toString().trim()
-                if (customModel.isEmpty()) {
-                    Toast.makeText(this, "Please enter a custom model name", Toast.LENGTH_SHORT).show()
-                    return
-                }
-                settingsManager.setModel(customModel)
-            } else {
-                settingsManager.setModel(selectedModel)
-            }
+            // Save validated model setting
+            settingsManager.setModel(modelToSave)
 
             // Save language settings
             settingsManager.setLanguage(languageRaw(spLanguage.selectedItem?.toString() ?: settingsManager.getLanguage()))
@@ -462,7 +467,7 @@ class SettingsActivity : AppCompatActivity() {
             value > 1.2f -> "Sensitive — earlier alerts"
             else -> "Normal"
         }
-        return "$label (${"%.1f".format(value)}x)"
+        return "$label (${"%.1f".format(Locale.US, value)}x)"
     }
 
     private fun perfModeRaw(selected: String): String = when {

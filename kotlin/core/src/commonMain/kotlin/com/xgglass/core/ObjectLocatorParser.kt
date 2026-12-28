@@ -67,7 +67,7 @@ object ObjectLocatorParser {
         val matchedAliases = ALIASES.mapNotNull { (keys, labels) ->
             val longestKeyLen = keys
                 .map { it.lowercase() }
-                .filter { k -> q.contains(k) }
+                .filter { k -> matchesTerm(q, k) }
                 .maxOfOrNull { it.length }
             if (longestKeyLen != null) longestKeyLen to labels else null
         }
@@ -81,15 +81,21 @@ object ObjectLocatorParser {
         }
 
         val best = items
-            .filter { item ->
+            .mapNotNull { item ->
                 val label = item.label.trim().lowercase()
-                label.isNotEmpty() && (
+                if (label.isEmpty()) return@mapNotNull null
+                val scoreTier = when {
+                    label == q -> 3
+                    expandedTargets.any { target -> label == target } -> 2
                     expandedTargets.any { target ->
-                        label == target || label.contains(target) || target.contains(label)
-                    }
-                )
+                        matchesTerm(label, target) || matchesTerm(target, label)
+                    } -> 1
+                    else -> 0
+                }
+                if (scoreTier > 0) item to scoreTier else null
             }
-            .maxByOrNull { it.confidence }
+            .maxWithOrNull(compareBy<Pair<DetectedItem, Int>>({ it.second }, { it.first.confidence }))
+            ?.first
             ?: return null
 
         val padded = padBox(best.box)
@@ -101,6 +107,31 @@ object ObjectLocatorParser {
             confidence = best.confidence,
         )
     }
+
+    private fun matchesTerm(haystack: String, needle: String): Boolean {
+        if (needle.isEmpty()) return false
+        if (haystack == needle) return true
+        val isAscii = needle.all { it.code < 128 }
+        return if (isAscii) containsWord(haystack, needle) else haystack.contains(needle)
+    }
+
+    private fun containsWord(haystack: String, needle: String): Boolean {
+        if (haystack.length < needle.length) return false
+        var startIndex = 0
+        while (startIndex <= haystack.length - needle.length) {
+            val idx = haystack.indexOf(needle, startIndex)
+            if (idx < 0) return false
+            val beforeOk = idx == 0 || !haystack[idx - 1].isAsciiWordChar()
+            val afterIdx = idx + needle.length
+            val afterOk = afterIdx == haystack.length || !haystack[afterIdx].isAsciiWordChar()
+            if (beforeOk && afterOk) return true
+            startIndex = idx + 1
+        }
+        return false
+    }
+
+    private fun Char.isAsciiWordChar(): Boolean =
+        this in 'a'..'z' || this in 'A'..'Z' || this in '0'..'9' || this == '_'
 
     fun parseVisionAiResponse(rawText: String, fallbackLabel: String): PointedObjectResult? {
         val cleaned = rawText

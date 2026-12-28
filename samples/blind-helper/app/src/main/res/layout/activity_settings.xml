@@ -45,9 +45,9 @@
 
         <Spinner
             android:id="@+id/spDevice"
-            android:layout_width="0dp"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_weight="1"
+            android:minHeight="48dp"
             android:contentDescription="Target glasses device" />
 
         <EditText
@@ -67,7 +67,8 @@
             android:paddingBottom="6dp"
             android:text="ROKID CONFIGURATION"
             android:textSize="14sp"
-            android:textStyle="bold" />
+            android:textStyle="bold"
+            android:visibility="gone" />
 
         <LinearLayout
             android:id="@+id/llRokidConfig"
@@ -156,6 +157,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
+            android:minHeight="48dp"
             android:contentDescription="AI vision model" />
 
         <EditText
@@ -172,6 +174,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
+            android:minHeight="48dp"
             android:contentDescription="Response language" />
 
         <Spinner
@@ -179,6 +182,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
+            android:minHeight="48dp"
             android:contentDescription="Text recognition OCR model" />
 
         <!-- Object-detection model used by the on-device obstacle monitor -->
@@ -197,6 +201,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
+            android:minHeight="48dp"
             android:contentDescription="Object detection model" />
 
         <!-- Performance profile: balances accuracy vs FPS for budget vs flagship phones -->
@@ -215,6 +220,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
+            android:minHeight="48dp"
             android:contentDescription="Detection performance mode" />
 
         <!-- Obstacle sensitivity / range multiplier (0.5x to 2.0x) -->
@@ -241,6 +247,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
+            android:minHeight="48dp"
             android:contentDescription="Obstacle sensitivity from 0.5x to 2.0x"
             android:max="15"
             android:progress="5" />
@@ -269,6 +276,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
+            android:minHeight="48dp"
             android:contentDescription="Enlarge view color filter and upscale mode" />
 
         <TextView
@@ -294,7 +302,6 @@
             android:id="@+id/swWakeWord"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:contentDescription="Toggle hands-free wake word listening"
             android:paddingTop="4dp"
             android:paddingBottom="4dp"
             android:text="Listen for &quot;Hey Glass&quot; / &quot;你好眼鏡&quot;"
@@ -342,6 +349,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
+            android:minHeight="48dp"
             android:contentDescription="Speech speed from 0.8x to 2.0x"
             android:max="12"
             android:progress="2" />
@@ -361,6 +369,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
+            android:minHeight="48dp"
             android:contentDescription="Response verbosity level" />
 
         <Switch
@@ -368,7 +377,6 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            android:contentDescription="Toggle short audio sound cues"
             android:paddingTop="4dp"
             android:paddingBottom="4dp"
             android:text="Audio earcons (capture and listening chimes)"
@@ -379,7 +387,6 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:contentDescription="Toggle volume button and headset shortcuts"
             android:paddingTop="4dp"
             android:paddingBottom="4dp"
             android:text="Hardware button shortcuts (Volume Up: Voice, Volume Down: Describe, Long-press: Obstacle)"
@@ -390,7 +397,6 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:contentDescription="Toggle auto-connect to simulator on app launch"
             android:paddingTop="4dp"
             android:paddingBottom="4dp"
             android:text="Auto-connect on launch (skip tapping Connect)"
@@ -401,7 +407,6 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:contentDescription="Toggle audio document framing guide before Read Text, Banknote, and Expiry"
             android:paddingTop="4dp"
             android:paddingBottom="4dp"
             android:text="Audio document framing guide (before Read Text, Banknote, Expiry)"
@@ -423,7 +428,6 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:contentDescription="Toggle automatic offline fallback"
             android:paddingTop="4dp"
             android:paddingBottom="4dp"
             android:text="Auto-offline fallback (use on-device detection and OCR if network drops)"
@@ -434,7 +438,6 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:contentDescription="Toggle stillness power saver"
             android:paddingTop="4dp"
             android:paddingBottom="4dp"
             android:text="Stillness power-saver (reduce check rate while standing still)"
@@ -445,7 +448,6 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:contentDescription="Toggle quiet haptic-only obstacle alerts with beeps and vibration and no speech"
             android:paddingTop="4dp"
             android:paddingBottom="4dp"
             android:text="Quiet / haptic-only obstacle alerts (beeps &amp; vibration, no speech)"

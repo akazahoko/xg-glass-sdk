@@ -7,21 +7,18 @@ import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
-import android.media.ExifInterface
-import android.os.Build
 import com.xgglass.core.DetectionModel
 import com.xgglass.core.DetectionOptions
 import com.xgglass.core.DetectionResult
 import com.xgglass.core.SsdPostProcessor
-import java.io.ByteArrayInputStream
 import java.io.FileInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.channels.FileChannel
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.tensorflow.lite.DataType
 import org.tensorflow.lite.Interpreter
@@ -29,7 +26,7 @@ import org.tensorflow.lite.Interpreter
 /**
  * Fast, lightweight on-device object detector powered by **EfficientDet-Lite0 INT8** (320×320,
  * 80 COCO classes including `person`, `dining table`, `chair`, `couch`, `backpack`, `bicycle`,
- * `car`). Ideal for budget Android devices such as Galaxy A14.
+ * `car`). Ideal for budget Android phones.
  */
 object AndroidLiteObjectDetector {
     const val DEFAULT_MODEL_ASSET = "models/efficientdet_lite0_int8.tflite"
@@ -42,7 +39,7 @@ object AndroidLiteObjectDetector {
     private var interpreter: Interpreter? = null
     @Volatile
     private var loadedAssetPath: String? = null
-    private val inferenceMutex = Mutex()
+    private val lock = ReentrantLock()
     private val availabilityCache = mutableMapOf<String, Boolean>()
 
     private var inputBuffer: ByteBuffer? = null
@@ -154,7 +151,7 @@ object AndroidLiteObjectDetector {
             decoded = decodeSampledBitmap(jpegBytes, maxDim = targetMaxDim)
                 ?: return@withContext Result.failure(IllegalStateException("Failed to decode frame JPEG"))
 
-            val rotationDeg = readExifRotationDegrees(jpegBytes)
+            val rotationDeg = AndroidImageProcessor.readExifRotationDegrees(jpegBytes)
             upright = if (rotationDeg != 0) {
                 val matrix = Matrix().apply { postRotate(rotationDeg.toFloat()) }
                 Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
@@ -162,7 +159,7 @@ object AndroidLiteObjectDetector {
                 decoded
             }
 
-            val items = inferenceMutex.withLock {
+            val items = lock.withLock {
                 val interp = getOrCreateInterpreter(assetPath)
                 val inTensor = interp.getInputTensor(0)
                 val inShape = inTensor.shape() // [1, 320, 320, 3]
@@ -330,45 +327,8 @@ object AndroidLiteObjectDetector {
         )
     }
 
-    private fun hasExifApp1(jpegBytes: ByteArray): Boolean {
-        if (jpegBytes.size < 4 || (jpegBytes[0].toInt() and 0xFF) != 0xFF || (jpegBytes[1].toInt() and 0xFF) != 0xD8) {
-            return false
-        }
-        val limit = minOf(jpegBytes.size - 1, 128)
-        var i = 2
-        while (i < limit) {
-            if ((jpegBytes[i].toInt() and 0xFF) != 0xFF) break
-            val marker = jpegBytes[i + 1].toInt() and 0xFF
-            if (marker == 0xFF) {
-                i += 1
-                continue
-            }
-            if (marker == 0xE1) return true
-            if (marker == 0xDA || marker == 0xD9) return false
-            if (i + 3 >= jpegBytes.size) return false
-            val segLen = ((jpegBytes[i + 2].toInt() and 0xFF) shl 8) or (jpegBytes[i + 3].toInt() and 0xFF)
-            if (segLen < 2) return false
-            i += 2 + segLen
-        }
-        return false
-    }
-
-    private fun readExifRotationDegrees(jpegBytes: ByteArray): Int {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return 0
-        if (!hasExifApp1(jpegBytes)) return 0
-        return runCatching {
-            val exif = ExifInterface(ByteArrayInputStream(jpegBytes))
-            when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
-                ExifInterface.ORIENTATION_ROTATE_90 -> 90
-                ExifInterface.ORIENTATION_ROTATE_180 -> 180
-                ExifInterface.ORIENTATION_ROTATE_270 -> 270
-                else -> 0
-            }
-        }.getOrDefault(0)
-    }
-
     fun close() {
-        synchronized(this) {
+        lock.withLock {
             runCatching { interpreter?.close() }
             interpreter = null
             loadedAssetPath = null

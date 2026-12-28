@@ -116,7 +116,7 @@ class SettingsManager(private val context: Context) {
 
     fun setObstacleSensitivity(value: Float) {
         val clamped = value.coerceIn(0.5f, 2.0f)
-        sharedPreferences.edit().putString(OBSTACLE_SENSITIVITY, "%.1f".format(clamped)).apply()
+        sharedPreferences.edit().putString(OBSTACLE_SENSITIVITY, "%.1f".format(Locale.US, clamped)).apply()
     }
 
     fun getEnlargeFilter(): String {
@@ -314,7 +314,7 @@ class SettingsManager(private val context: Context) {
         settings[OCR_MODEL] = getOcrModel()
         settings[DETECTION_MODEL] = getDetectionModel()
         settings[PERF_MODE] = getPerfMode()
-        settings[OBSTACLE_SENSITIVITY] = "%.1f".format(getObstacleSensitivity())
+        settings[OBSTACLE_SENSITIVITY] = "%.1f".format(Locale.US, getObstacleSensitivity())
         settings[ENLARGE_FILTER] = getEnlargeFilter()
         settings[WAKE_WORD_ENABLED] = getWakeWordEnabled().toString()
         settings[SPEECH_RATE] = "%.1f".format(Locale.US, getSpeechRate())

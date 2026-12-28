@@ -4,8 +4,6 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
-import android.media.ExifInterface
-import android.os.Build
 import com.google.mediapipe.framework.image.BitmapImageBuilder
 import com.google.mediapipe.framework.image.MPImage
 import com.google.mediapipe.tasks.core.BaseOptions
@@ -14,11 +12,10 @@ import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarker
 import com.xgglass.core.HandPointerMath
 import com.xgglass.core.HandPointerResult
 import com.xgglass.core.NormalizedPoint
-import java.io.ByteArrayInputStream
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
@@ -34,7 +31,9 @@ object AndroidHandPointerDetector {
 
     @Volatile
     private var landmarker: HandLandmarker? = null
-    private val inferenceMutex = Mutex()
+    @Volatile
+    private var nativeLibraryUnavailable: Boolean = false
+    private val lock = ReentrantLock()
     private val availabilityCache = mutableMapOf<String, Boolean>()
 
     fun init(context: Context) {
@@ -53,27 +52,33 @@ object AndroidHandPointerDetector {
         }
     }
 
-    private fun getOrCreateLandmarker(assetPath: String): HandLandmarker {
+    private fun getOrCreateLandmarker(assetPath: String): HandLandmarker? {
+        if (nativeLibraryUnavailable) return null
         landmarker?.let { return it }
         val ctx = appContext ?: throw IllegalStateException("AndroidHandPointerDetector not initialized")
-        val baseOptions = BaseOptions.builder()
-            .setModelAssetPath(assetPath)
-            .build()
-        val options = HandLandmarker.HandLandmarkerOptions.builder()
-            .setBaseOptions(baseOptions)
-            .setRunningMode(RunningMode.IMAGE)
-            .setNumHands(1)
-            .setMinHandDetectionConfidence(0.45f)
-            .setMinHandPresenceConfidence(0.45f)
-            .build()
-        return HandLandmarker.createFromOptions(ctx, options).also { landmarker = it }
+        return try {
+            val baseOptions = BaseOptions.builder()
+                .setModelAssetPath(assetPath)
+                .build()
+            val options = HandLandmarker.HandLandmarkerOptions.builder()
+                .setBaseOptions(baseOptions)
+                .setRunningMode(RunningMode.IMAGE)
+                .setNumHands(1)
+                .setMinHandDetectionConfidence(0.45f)
+                .setMinHandPresenceConfidence(0.45f)
+                .build()
+            HandLandmarker.createFromOptions(ctx, options).also { landmarker = it }
+        } catch (_: LinkageError) {
+            nativeLibraryUnavailable = true
+            null
+        }
     }
 
     suspend fun detectPointer(
         jpegBytes: ByteArray,
         assetPath: String = DEFAULT_MODEL_ASSET,
     ): Result<HandPointerResult?> = withContext(Dispatchers.Default) {
-        if (jpegBytes.isEmpty()) return@withContext Result.success(null)
+        if (jpegBytes.isEmpty() || nativeLibraryUnavailable) return@withContext Result.success(null)
         if (!isModelAvailable(assetPath)) return@withContext Result.success(null)
 
         var decoded: Bitmap? = null
@@ -82,7 +87,7 @@ object AndroidHandPointerDetector {
         try {
             decoded = decodeSampledBitmap(jpegBytes, maxDim = 640)
                 ?: return@withContext Result.success(null)
-            val rotDeg = readExifRotationDegrees(jpegBytes)
+            val rotDeg = AndroidImageProcessor.readExifRotationDegrees(jpegBytes)
             upright = if (rotDeg != 0) {
                 val matrix = Matrix().apply { postRotate(rotDeg.toFloat()) }
                 Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
@@ -90,11 +95,11 @@ object AndroidHandPointerDetector {
                 decoded
             }
 
-            val result = inferenceMutex.withLock {
-                val lm = getOrCreateLandmarker(assetPath)
+            val result = lock.withLock {
+                val lm = getOrCreateLandmarker(assetPath) ?: return@withLock null
                 mpImage = BitmapImageBuilder(upright).build()
                 lm.detect(mpImage)
-            }
+            } ?: return@withContext Result.success(null)
 
             val firstHand = result.landmarks().firstOrNull() ?: return@withContext Result.success(null)
             val points = firstHand.map { NormalizedPoint(x = it.x(), y = it.y()) }
@@ -107,6 +112,9 @@ object AndroidHandPointerDetector {
             Result.success(pointer)
         } catch (ce: CancellationException) {
             throw ce
+        } catch (_: LinkageError) {
+            nativeLibraryUnavailable = true
+            Result.success(null)
         } catch (e: Exception) {
             Result.failure(e)
         } finally {
@@ -131,21 +139,8 @@ object AndroidHandPointerDetector {
         )
     }
 
-    private fun readExifRotationDegrees(jpegBytes: ByteArray): Int {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return 0
-        return runCatching {
-            val exif = ExifInterface(ByteArrayInputStream(jpegBytes))
-            when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
-                ExifInterface.ORIENTATION_ROTATE_90 -> 90
-                ExifInterface.ORIENTATION_ROTATE_180 -> 180
-                ExifInterface.ORIENTATION_ROTATE_270 -> 270
-                else -> 0
-            }
-        }.getOrDefault(0)
-    }
-
     fun close() {
-        synchronized(this) {
+        lock.withLock {
             runCatching { landmarker?.close() }
             landmarker = null
         }

@@ -2,6 +2,7 @@ package com.example.xgglassapp
 
 import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -22,6 +23,8 @@ import android.widget.TextView
 import android.widget.Toast
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -79,22 +82,28 @@ class MainActivity : AppCompatActivity() {
     private var client: SimulatorGlassesClient? = null
     private var stateJob: Job? = null
     private var eventsJob: Job? = null
+    private var probeJob: Job? = null
+    private var lastProbedKey: Triple<String, String, String>? = null
+    private var activeWakeWordLang: String? = null
     private var settingsManager: SettingsManager? = null
     private var hasAutoConnected = false
     private var volumeDownLongPressed = false
-    @Volatile
-    private var lastPreviewAtMs: Long = 0L
+    private val lastPreviewAtMs = AtomicLong(0L)
+    private val previewGeneration = AtomicLong(0L)
     private val logRing = ArrayDeque<String>(80)
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { grants ->
-        if (grants[Manifest.permission.CAMERA] == true &&
-            grants[Manifest.permission.RECORD_AUDIO] == true
-        ) {
+        val hasCamera = grants[Manifest.permission.CAMERA] == true ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        val hasAudio = grants[Manifest.permission.RECORD_AUDIO] == true ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (hasCamera && hasAudio) {
             connectSimulator()
         } else {
             tvStatus.text = "Camera and microphone permissions are required."
+            tvStatus.contentDescription = null
         }
     }
 
@@ -102,25 +111,52 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.GetContent(),
     ) { uri ->
         if (uri == null) return@registerForActivityResult
-        try {
-            val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
-            if (bytes == null || bytes.isEmpty()) {
-                Toast.makeText(this, "The selected image is empty.", Toast.LENGTH_SHORT).show()
-                return@registerForActivityResult
+        val gen = previewGeneration.incrementAndGet()
+        scope.launch {
+            try {
+                val loaded: Pair<ByteArray, Bitmap?>? = withContext(Dispatchers.IO) {
+                    val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: return@withContext null
+                    if (bytes.isEmpty()) return@withContext Pair(bytes, null)
+                    val bitmap = decodeSampledBitmap(bytes, maxDim = 1080, mutable = false)
+                        ?: return@withContext Pair(bytes, null)
+                    if (previewGeneration.get() == gen) {
+                        TestPhotoStore.setBytes(bytes)
+                        entry.latestDetections.set(0L to emptyList())
+                    }
+                    Pair(bytes, bitmap)
+                }
+                if (isFinishing || isDestroyed) {
+                    loaded?.second?.recycle()
+                    return@launch
+                }
+                if (loaded == null) {
+                    Toast.makeText(this@MainActivity, "Could not load the selected image.", Toast.LENGTH_SHORT).show()
+                    return@launch
+                }
+                val (bytes, bitmap) = loaded
+                if (bytes.isEmpty()) {
+                    Toast.makeText(this@MainActivity, "The selected image is empty.", Toast.LENGTH_SHORT).show()
+                    return@launch
+                }
+                if (bitmap == null) {
+                    Toast.makeText(this@MainActivity, "Could not read the selected image.", Toast.LENGTH_SHORT).show()
+                    return@launch
+                }
+                if (previewGeneration.get() == gen) {
+                    showPreview(bitmap)
+                    appendLog("Test photo loaded (${bytes.size / 1024} KB)")
+                } else {
+                    bitmap.recycle()
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.e("MainActivity", "Failed to load test photo", e)
+                if (!isFinishing && !isDestroyed) {
+                    Toast.makeText(this@MainActivity, "Could not load the selected image.", Toast.LENGTH_SHORT).show()
+                }
             }
-            TestPhotoStore.setBytes(bytes)
-            entry.latestDetections.set(0L to emptyList())
-            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-            if (bitmap == null) {
-                TestPhotoStore.clear()
-                Toast.makeText(this, "Could not read the selected image.", Toast.LENGTH_SHORT).show()
-                return@registerForActivityResult
-            }
-            showPreview(bitmap)
-            appendLog("Test photo loaded (${bytes.size / 1024} KB)")
-        } catch (e: Exception) {
-            Log.e("MainActivity", "Failed to load test photo", e)
-            Toast.makeText(this, "Could not load the selected image.", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -182,23 +218,26 @@ class MainActivity : AppCompatActivity() {
 
         entry.onSettingUpdated = { key, value ->
             settingsManager?.saveAllSettings(mapOf(key to value))
-            runOnUiThread { renderStatusBadges() }
+            val shouldProbe = key == "ai_api_base_url" || key == "ai_api_key" || key == "ai_api_model"
+            runOnUiThread { renderStatusBadges(probeAi = shouldProbe) }
         }
         entry.contextProvider = { client?.let { buildAppContext(it) } }
 
-        renderStatusBadges()
+        renderStatusBadges(probeAi = true)
 
         btnConnect.setOnClickListener { requestPermissionsThenConnect() }
         btnDisconnect.setOnClickListener { disconnectSimulator() }
 
         renderCommands(connected = false)
-        TestPhotoStore.loadBytesOrNull()?.let { bytes ->
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let(::showPreview)
-        }
+        loadAndShowSavedTestPhoto()
 
         if (settingsManager?.getAutoConnectEnabled() == true && !hasAutoConnected) {
             hasAutoConnected = true
-            btnConnect.post { if (client == null && !isFinishing) connectSimulator() }
+            btnConnect.post {
+                if (client == null && !isFinishing && !isDestroyed) {
+                    requestPermissionsThenConnect()
+                }
+            }
         }
     }
 
@@ -209,28 +248,43 @@ class MainActivity : AppCompatActivity() {
         val activeClient = client
         if (activeClient != null) {
             val enabled = settingsManager?.getWakeWordEnabled() == true
-            if (enabled && !entry.isWakeWordRunning()) {
+            val lang = settingsManager?.getLanguage()?.trim()?.lowercase() ?: "en"
+            if (enabled && (!entry.isWakeWordRunning() || activeWakeWordLang != lang)) {
+                if (entry.isWakeWordRunning()) {
+                    entry.stopWakeWord()
+                }
+                activeWakeWordLang = lang
                 entry.startWakeWord(buildAppContext(activeClient))
             } else if (!enabled && entry.isWakeWordRunning()) {
                 entry.stopWakeWord()
+                activeWakeWordLang = null
             }
         }
         // Rebuild the command list when returning from SettingsActivity (settings may have changed)
         if (::llCommands.isInitialized) renderCommands(connected = client != null)
         // Re-render the status badges so they always match the persisted settings.
-        renderStatusBadges()
+        val apiUrl = settingsManager?.getApiUrl()?.trim() ?: ""
+        val apiKey = settingsManager?.getApiKey()?.trim() ?: ""
+        val model = settingsManager?.getModel()?.trim() ?: ""
+        val currentKey = Triple(apiUrl, apiKey, model)
+        val alreadyProbingSameKey = probeJob?.isActive == true && lastProbedKey == currentKey
+        renderStatusBadges(probeAi = !alreadyProbingSameKey)
     }
 
     override fun onDestroy() {
         entry.stopWakeWord()
+        activeWakeWordLang = null
         entry.stopFindObject()
         AndroidMotionMonitor.stop()
         val activeClient = client
         client = null
+        eventsJob?.cancel()
+        stateJob?.cancel()
+        probeJob?.cancel()
         scope.cancel()
-        if (activeClient != null) {
-            CoroutineScope(SupervisorJob() + Dispatchers.Main).launch {
-                activeClient.disconnect()
+        if (activeClient != null && !isChangingConfigurations) {
+            CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).launch {
+                runCatching { activeClient.disconnect() }
             }
         }
         super.onDestroy()
@@ -331,6 +385,7 @@ class MainActivity : AppCompatActivity() {
         if (client != null) return
         btnConnect.isEnabled = false
         tvStatus.text = "Status: connecting to simulator..."
+        tvStatus.contentDescription = null
         scope.launch {
             val simulator = SimulatorGlassesClient(
                 activity = this@MainActivity,
@@ -349,6 +404,7 @@ class MainActivity : AppCompatActivity() {
             stateJob = launch {
                 simulator.state.collect { state ->
                     tvStatus.text = "Status: $state"
+                    tvStatus.contentDescription = null
                     btnDisconnect.visibility =
                         if (state is ConnectionState.Connected) View.VISIBLE else View.GONE
                 }
@@ -368,21 +424,29 @@ class MainActivity : AppCompatActivity() {
                 val result = simulator.connect()
                 if (result.isSuccess) {
                     tvStatus.text = "Status: connected (Simulator)"
+                    tvStatus.contentDescription = null
+                    btnDisconnect.visibility = View.VISIBLE
+                    tvInputPlaceholder.text = "Connected — waiting for camera frame or test photo."
                     renderCommands(connected = true)
-                    TestPhotoStore.loadBytesOrNull()?.let { bytes ->
-                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let(::showPreview)
-                    }
+                    loadAndShowSavedTestPhoto()
                     if (settingsManager?.getWakeWordEnabled() == true) {
+                        val lang = settingsManager?.getLanguage()?.trim()?.lowercase() ?: "en"
+                        activeWakeWordLang = lang
                         entry.startWakeWord(buildAppContext(simulator))
                     }
                     launch {
                         entry.announceConnected(buildAppContext(simulator))
                     }
-                    tvStatus.contentDescription = "Blind Helper connected and ready"
                 } else {
                     appendLog("Simulator connection failed: ${result.exceptionOrNull()?.message ?: "unknown error"}")
+                    eventsJob?.cancel()
+                    stateJob?.cancel()
                     simulator.disconnect()
                     client = null
+                    btnDisconnect.visibility = View.GONE
+                    tvStatus.text = "Status: connection failed"
+                    tvStatus.contentDescription = null
+                    tvInputPlaceholder.text = "Connect glasses to see the camera feed here."
                     renderCommands(connected = false)
                 }
             } catch (ce: CancellationException) {
@@ -390,8 +454,14 @@ class MainActivity : AppCompatActivity() {
             } catch (e: Exception) {
                 Log.e("MainActivity", "Simulator connection failed", e)
                 appendLog("Simulator connection failed: ${e.message ?: e.javaClass.simpleName}")
+                eventsJob?.cancel()
+                stateJob?.cancel()
                 simulator.disconnect()
                 client = null
+                btnDisconnect.visibility = View.GONE
+                tvStatus.text = "Status: connection failed"
+                tvStatus.contentDescription = null
+                tvInputPlaceholder.text = "Connect glasses to see the camera feed here."
                 renderCommands(connected = false)
             } finally {
                 btnConnect.isEnabled = true
@@ -405,17 +475,22 @@ class MainActivity : AppCompatActivity() {
         scope.launch {
             try {
                 entry.stopWakeWord()
+                activeWakeWordLang = null
                 entry.stopFindObject()
                 entry.stopObstacleMode(buildAppContext(activeClient))
                 eventsJob?.cancel()
                 stateJob?.cancel()
                 activeClient.disconnect()
                 client = null
+                btnDisconnect.visibility = View.GONE
                 tvStatus.text = "Status: idle"
+                tvStatus.contentDescription = null
+                tvInputPlaceholder.text = "Connect glasses to see the camera feed here."
                 renderCommands(connected = false)
             } catch (e: Exception) {
                 Log.e("MainActivity", "Failed to disconnect simulator", e)
                 tvStatus.text = "Status: disconnect failed"
+                tvStatus.contentDescription = null
             } finally {
                 btnDisconnect.isEnabled = true
             }
@@ -434,9 +509,16 @@ class MainActivity : AppCompatActivity() {
             text = "Clear Test Photo"
             contentDescription = "Clear loaded test photo"
             setOnClickListener {
-                TestPhotoStore.clear()
+                previewGeneration.incrementAndGet()
+                scope.launch(Dispatchers.IO) { TestPhotoStore.clear() }
                 entry.latestDetections.set(0L to emptyList())
                 ivPreview.setImageDrawable(null)
+                ivPreview.contentDescription = "No image loaded"
+                tvInputPlaceholder.text = if (client != null) {
+                    "Connected — waiting for camera frame or test photo."
+                } else {
+                    "Connect glasses to see the camera feed here."
+                }
                 tvInputPlaceholder.visibility = View.VISIBLE
                 tvInputPlaceholder.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
                 appendLog("Test photo cleared")
@@ -489,7 +571,7 @@ class MainActivity : AppCompatActivity() {
      * page always shows the same backend the obstacle monitor / OCR command actually use. The
      * AI-model badge additionally probes the configured API endpoint in the background.
      */
-    private fun renderStatusBadges() {
+    private fun renderStatusBadges(probeAi: Boolean = true) {
         val settings = settingsManager
         try {
             // Object-detection backend, from the dedicated detection-model setting.
@@ -506,6 +588,9 @@ class MainActivity : AppCompatActivity() {
             val apiKey = settings?.getApiKey()?.trim() ?: ""
             val model = settings?.getModel()?.trim() ?: ""
             if (apiUrl.isBlank() || apiKey.isBlank()) {
+                probeJob?.cancel()
+                probeJob = null
+                lastProbedKey = null
                 renderAiAvailability(
                     tvAiModelBadge,
                     tvAiModelHint,
@@ -515,10 +600,12 @@ class MainActivity : AppCompatActivity() {
                     model = model,
                 )
                 tvAiModelBadge.contentDescription = "AI model status: ${tvAiModelBadge.text}"
-            } else {
+            } else if (probeAi || lastProbedKey != Triple(apiUrl, apiKey, model)) {
+                probeJob?.cancel()
+                lastProbedKey = Triple(apiUrl, apiKey, model)
                 tvAiModelBadge.text = "Checking..."
                 tvAiModelBadge.contentDescription = "AI model status: Checking"
-                scope.launch {
+                probeJob = scope.launch {
                     val online = probeAiOnline(apiUrl, apiKey)
                     renderAiAvailability(
                         tvAiModelBadge,
@@ -627,25 +714,12 @@ class MainActivity : AppCompatActivity() {
         },
         onCapturedImage = { image ->
             val now = System.currentTimeMillis()
-            if (now - lastPreviewAtMs >= 66L) {
-                lastPreviewAtMs = now
+            val prev = lastPreviewAtMs.get()
+            if (now - prev >= 66L && lastPreviewAtMs.compareAndSet(prev, now)) {
+                val gen = previewGeneration.get()
                 scope.launch {
                     val bitmap = withContext(Dispatchers.IO) {
-                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                        BitmapFactory.decodeByteArray(image.jpegBytes, 0, image.jpegBytes.size, bounds)
-                        var sample = 1
-                        while (bounds.outWidth / (sample * 2) >= 720 && bounds.outHeight / (sample * 2) >= 720) {
-                            sample *= 2
-                        }
-                        val decoded = BitmapFactory.decodeByteArray(
-                            image.jpegBytes,
-                            0,
-                            image.jpegBytes.size,
-                            BitmapFactory.Options().apply {
-                                inSampleSize = sample
-                                inMutable = true
-                            },
-                        )
+                        val decoded = decodeSampledBitmap(image.jpegBytes, maxDim = 720, mutable = true)
                         val (detTs, detItems) = entry.latestDetections.get()
                         if (decoded != null && detItems.isNotEmpty() && (System.currentTimeMillis() - detTs) <= 1_500L) {
                             drawDetectionBoxes(decoded, detItems)
@@ -653,7 +727,13 @@ class MainActivity : AppCompatActivity() {
                             decoded
                         }
                     }
-                    if (bitmap != null) showPreview(bitmap)
+                    if (bitmap != null && !isFinishing && !isDestroyed) {
+                        if (previewGeneration.get() == gen) {
+                            showPreview(bitmap)
+                        } else {
+                            bitmap.recycle()
+                        }
+                    }
                 }
             }
         },
@@ -700,7 +780,7 @@ class MainActivity : AppCompatActivity() {
             val confPct = (item.confidence * 100f).toInt().coerceIn(0, 100)
             val distSuffix = item.estimatedDistanceM
                 ?.takeIf { it.isFinite() && it in 0.2f..5.0f }
-                ?.let { " · ${"%.1f".format(it)}m" }
+                ?.let { " · ${"%.1f".format(Locale.US, it)}m" }
                 ?: ""
             val labelText = "${item.label} $confPct%$distSuffix"
             val pillW = textPaint.measureText(labelText) + padH * 2f
@@ -712,6 +792,49 @@ class MainActivity : AppCompatActivity() {
             canvas.drawText(labelText, pillRect.left + padH, pillRect.top + padV - fm.ascent, textPaint)
         }
         return mutable
+    }
+
+    private fun decodeSampledBitmap(
+        bytes: ByteArray,
+        maxDim: Int = 1080,
+        mutable: Boolean = false,
+    ): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= maxDim && bounds.outHeight / (sample * 2) >= maxDim) {
+            sample *= 2
+        }
+        while (maxOf(bounds.outWidth / sample, bounds.outHeight / sample) > maxDim * 2) {
+            sample *= 2
+        }
+        return BitmapFactory.decodeByteArray(
+            bytes,
+            0,
+            bytes.size,
+            BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inMutable = mutable
+            },
+        )
+    }
+
+    private fun loadAndShowSavedTestPhoto() {
+        val gen = previewGeneration.get()
+        scope.launch {
+            val bitmap = withContext(Dispatchers.IO) {
+                val bytes = TestPhotoStore.loadBytesOrNull() ?: return@withContext null
+                decodeSampledBitmap(bytes, maxDim = 1080, mutable = false)
+            }
+            if (bitmap != null && !isFinishing && !isDestroyed) {
+                if (previewGeneration.get() == gen) {
+                    showPreview(bitmap)
+                } else {
+                    bitmap.recycle()
+                }
+            }
+        }
     }
 
     private fun showPreview(bitmap: Bitmap) {

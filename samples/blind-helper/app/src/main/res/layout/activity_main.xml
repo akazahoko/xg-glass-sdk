@@ -184,12 +184,14 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
+                android:minHeight="48dp"
                 android:contentDescription="Select glasses device" />
 
             <Button
                 android:id="@+id/btnConnect"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:layout_marginEnd="6dp"
                 android:contentDescription="Connect to selected glasses device"
                 android:text="Connect" />
 

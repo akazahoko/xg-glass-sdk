@@ -12,6 +12,7 @@ import com.xgglass.core.GlassesError
 import com.xgglass.core.OcrModel
 import com.xgglass.core.OcrOptions
 import com.xgglass.core.OcrResult
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
@@ -140,43 +141,53 @@ object AndroidOcrEngine {
             GlassesError.Transport("Failed to decode image bytes for text box detection")
         )
         val rotationDegrees = AndroidImageProcessor.readExifRotationDegrees(data)
+        val recycled = AtomicBoolean(false)
+        fun recycleOnce() {
+            if (recycled.compareAndSet(false, true)) {
+                bitmap.recycle()
+            }
+        }
         return try {
             val swapDims = rotationDegrees == 90 || rotationDegrees == 270
             val uprightW = (if (swapDims) bitmap.height else bitmap.width).coerceAtLeast(1)
             val uprightH = (if (swapDims) bitmap.width else bitmap.height).coerceAtLeast(1)
             val inputImage = InputImage.fromBitmap(bitmap, rotationDegrees)
             val boxes = suspendCancellableCoroutine<List<BoundingBoxNorm>> { cont ->
-                getChineseRecognizer().process(inputImage)
-                    .addOnSuccessListener { visionText ->
-                        if (cont.isActive) {
-                            val mapped = visionText.textBlocks.mapNotNull { block ->
-                                val rect = block.boundingBox ?: return@mapNotNull null
-                                val left = rect.left.coerceIn(0, uprightW)
-                                val top = rect.top.coerceIn(0, uprightH)
-                                val right = rect.right.coerceIn(0, uprightW)
-                                val bottom = rect.bottom.coerceIn(0, uprightH)
-                                if (right <= left || bottom <= top) return@mapNotNull null
-                                BoundingBoxNorm(
-                                    left = (left.toFloat() / uprightW).coerceIn(0f, 1f),
-                                    top = (top.toFloat() / uprightH).coerceIn(0f, 1f),
-                                    right = (right.toFloat() / uprightW).coerceIn(0f, 1f),
-                                    bottom = (bottom.toFloat() / uprightH).coerceIn(0f, 1f),
-                                )
+                try {
+                    getChineseRecognizer().process(inputImage)
+                        .addOnSuccessListener { visionText ->
+                            if (cont.isActive) {
+                                val mapped = visionText.textBlocks.mapNotNull { block ->
+                                    val rect = block.boundingBox ?: return@mapNotNull null
+                                    val left = rect.left.coerceIn(0, uprightW)
+                                    val top = rect.top.coerceIn(0, uprightH)
+                                    val right = rect.right.coerceIn(0, uprightW)
+                                    val bottom = rect.bottom.coerceIn(0, uprightH)
+                                    if (right <= left || bottom <= top) return@mapNotNull null
+                                    BoundingBoxNorm(
+                                        left = (left.toFloat() / uprightW).coerceIn(0f, 1f),
+                                        top = (top.toFloat() / uprightH).coerceIn(0f, 1f),
+                                        right = (right.toFloat() / uprightW).coerceIn(0f, 1f),
+                                        bottom = (bottom.toFloat() / uprightH).coerceIn(0f, 1f),
+                                    )
+                                }
+                                cont.resume(mapped)
                             }
-                            cont.resume(mapped)
                         }
-                    }
-                    .addOnFailureListener { e ->
-                        if (cont.isActive) cont.resumeWithException(e)
-                    }
+                        .addOnFailureListener { e ->
+                            if (cont.isActive) cont.resumeWithException(e)
+                        }
+                        .addOnCompleteListener { recycleOnce() }
+                } catch (e: Throwable) {
+                    recycleOnce()
+                    if (cont.isActive) cont.resumeWithException(e)
+                }
             }
             Result.success(boxes)
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
             Result.failure(GlassesError.Transport(e.message ?: "Text box detection failed", e))
-        } finally {
-            bitmap.recycle()
         }
     }
 
@@ -202,17 +213,30 @@ object AndroidOcrEngine {
             BitmapFactory.decodeByteArray(data, 0, data.size)
         } ?: return Result.failure(GlassesError.Transport("Failed to decode image bytes for OCR"))
 
+        val rotationDegrees = AndroidImageProcessor.readExifRotationDegrees(data)
+        val recycled = AtomicBoolean(false)
+        fun recycleOnce() {
+            if (recycled.compareAndSet(false, true)) {
+                bitmap.recycle()
+            }
+        }
         return try {
             val recognizer = if (useChinese) getChineseRecognizer() else getLatinRecognizer()
-            val inputImage = InputImage.fromBitmap(bitmap, 0)
+            val inputImage = InputImage.fromBitmap(bitmap, rotationDegrees)
             val extractedText = suspendCancellableCoroutine<String> { cont ->
-                recognizer.process(inputImage)
-                    .addOnSuccessListener { visionText ->
-                        if (cont.isActive) cont.resume(visionText.text.trim())
-                    }
-                    .addOnFailureListener { e ->
-                        if (cont.isActive) cont.resumeWithException(e)
-                    }
+                try {
+                    recognizer.process(inputImage)
+                        .addOnSuccessListener { visionText ->
+                            if (cont.isActive) cont.resume(visionText.text.trim())
+                        }
+                        .addOnFailureListener { e ->
+                            if (cont.isActive) cont.resumeWithException(e)
+                        }
+                        .addOnCompleteListener { recycleOnce() }
+                } catch (e: Throwable) {
+                    recycleOnce()
+                    if (cont.isActive) cont.resumeWithException(e)
+                }
             }
             val latencyMs = System.currentTimeMillis() - startMs
             val language = detectLang(extractedText)
@@ -229,8 +253,6 @@ object AndroidOcrEngine {
             throw ce
         } catch (e: Exception) {
             Result.failure(GlassesError.Transport(e.message ?: "OCR extraction failed", e))
-        } finally {
-            bitmap.recycle()
         }
     }
 

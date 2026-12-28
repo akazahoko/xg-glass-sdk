@@ -22,7 +22,7 @@ data class BadgeSpec(
  * token persisted by [com.example.xgglassapp.SettingsManager].
  */
 fun detectionBackend(raw: String): BadgeSpec = when (raw.trim().lowercase()) {
-    "ai", "vision-ai", "llm", "online" -> BadgeSpec(
+    "ai", "vision-ai", "vision_ai", "llm", "online" -> BadgeSpec(
         label = "Cloud Vision AI",
         hint = "Object detection runs on the cloud vision API. Requires network access.",
         color = "#E3F2FD",

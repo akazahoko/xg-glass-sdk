@@ -11,6 +11,7 @@ import com.xgglass.core.GlassesError
 import com.xgglass.core.GlassesModel
 import com.xgglass.core.MicrophoneOptions
 import com.xgglass.core.MicrophoneSession
+import com.xgglass.core.OcrResult
 import com.xgglass.core.PlayAudioOptions
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
@@ -48,6 +49,7 @@ class RokidConnectionPublicationTest {
         override suspend fun display(text: String, options: DisplayOptions): Result<Unit> = Result.failure(GlassesError.NotConnected)
         override suspend fun playAudio(source: AudioSource, options: PlayAudioOptions): Result<Unit> = Result.failure(GlassesError.NotConnected)
         override suspend fun startMicrophone(options: MicrophoneOptions): Result<MicrophoneSession> = Result.failure(GlassesError.NotConnected)
+        override suspend fun ocrExtract(data: ByteArray): Result<OcrResult> = Result.failure(GlassesError.NotConnected)
     }
 
     @Test fun disconnectAfterSetupBeforePublicationCannotBecomeConnected() = runTest {

@@ -65,16 +65,20 @@ import com.xgglass.core.android.AndroidSpatialAudioPlayer
 import com.xgglass.core.android.AndroidSpeechRecognizer
 import com.xgglass.core.android.AndroidWakeWordListener
 import com.xgglass.core.android.VisionAiClient
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.isActive
@@ -109,6 +113,10 @@ class BlindHelperEntry : UniversalAppEntrySimple {
     private var findObjectJob: Job? = null
     @Volatile
     private var findObjectSession: VideoStreamSession? = null
+    private val findObjectStarting = AtomicBoolean(false)
+    private val detectorSessionLock = Any()
+    private var activeDetectorSessions = 0
+    private var pendingDetectorClose = false
     private val activeSpeechCount = AtomicInteger(0)
     private val speechLock = Any()
     private val speechMutex = Mutex()
@@ -145,6 +153,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         data object ReadText : LastAction()
         data class EnlargeView(val targetObject: String?) : LastAction()
         data class AskQa(val question: String) : LastAction()
+        data class FollowUpQa(val question: String) : LastAction()
         data class FindObject(val target: String) : LastAction()
         data object CheckCrosswalk : LastAction()
         data object CheckCurrency : LastAction()
@@ -183,11 +192,14 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 }
                 freshCtx.log("Wake word \"${match.wakePhrase}\" detected")
                 playEarconAsync(freshCtx, EarconType.LISTENING)
-                val trailing = match.trailingCommand
-                if (!trailing.isNullOrBlank()) {
-                    handleVoiceQuery(freshCtx, trailing)
-                } else {
-                    askVoiceCommand().run(freshCtx)
+                val wakeScope = freshCtx.scope ?: runScope
+                wakeScope.launch(Dispatchers.Default) {
+                    val trailing = match.trailingCommand
+                    if (!trailing.isNullOrBlank()) {
+                        handleVoiceQuery(freshCtx, trailing)
+                    } else {
+                        askVoiceCommand().run(freshCtx)
+                    }
                 }
             },
             onLog = { msg -> (contextProvider?.invoke() ?: ctx).log(msg) },
@@ -212,6 +224,13 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 key = KEY_OCR_MODEL,
                 label = "OCR Model",
                 hint = "Select OCR backend",
+                defaultValue = "hybrid",
+                inputType = UserSettingInputType.TEXT,
+            ),
+            UserSettingField(
+                key = KEY_DETECTION_MODEL,
+                label = "Detection Model",
+                hint = "hybrid, yolo, mlkit, or vision-ai",
                 defaultValue = "hybrid",
                 inputType = UserSettingInputType.TEXT,
             ),
@@ -333,7 +352,48 @@ class BlindHelperEntry : UniversalAppEntrySimple {
     fun isObstacleModeRunning(): Boolean =
         obstacleState == ObstacleModeState.RUNNING
 
-    fun isFindObjectRunning(): Boolean = findObjectJob?.isActive == true
+    fun isFindObjectRunning(): Boolean = findObjectStarting.get() || findObjectJob?.isActive == true
+
+    private fun acquireDetectorSession() {
+        synchronized(detectorSessionLock) {
+            activeDetectorSessions += 1
+        }
+    }
+
+    private fun releaseDetectorSession(
+        requestClose: Boolean,
+        onError: ((Throwable) -> Unit)? = null,
+    ) {
+        val shouldClose = synchronized(detectorSessionLock) {
+            if (requestClose) pendingDetectorClose = true
+            if (activeDetectorSessions > 0) activeDetectorSessions -= 1
+            if (activeDetectorSessions == 0 && pendingDetectorClose) {
+                pendingDetectorClose = false
+                true
+            } else {
+                false
+            }
+        }
+        if (shouldClose) {
+            runCatching { AndroidObjectDetector.close() }
+                .onFailure { err -> onError?.invoke(err) }
+        }
+    }
+
+    private suspend fun stopFindObjectAndWait() {
+        val job = findObjectJob
+        val session = findObjectSession
+        findObjectJob = null
+        findObjectSession = null
+        job?.cancel()
+        if (job != null) {
+            runCatching { withTimeoutOrNull(3_000L) { job.join() } }
+        }
+        if (session != null) {
+            runCatching { session.stop() }
+        }
+        latestDetections.set(0L to emptyList())
+    }
 
     fun stopFindObject() {
         val job = findObjectJob
@@ -386,6 +446,9 @@ class BlindHelperEntry : UniversalAppEntrySimple {
 
     private fun quietObstacleEnabled(settings: Map<String, String>): Boolean =
         runtimeQuietOverride.get() ?: settings[KEY_QUIET_OBSTACLE].equals("true", ignoreCase = true)
+
+    private fun effectiveObstacleSensitivity(baseSensitivity: Float): Float =
+        (runtimeSensitivityOverride.get() ?: baseSensitivity).coerceIn(0.5f, 2.0f)
 
     private fun docFramingEnabled(settings: Map<String, String>): Boolean =
         settings[KEY_DOC_FRAMING].equals("true", ignoreCase = true)
@@ -504,6 +567,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         speechRate: Float = 1.0f,
     ): Boolean {
         val jobToCancel: Job?
+        val newJob: Job
         synchronized(speechLock) {
             val current = activeSpeakJob
             val isRunning = current?.isActive == true
@@ -519,21 +583,18 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             jobToCancel = if (isRunning) current else null
             activeSpeakPriority = priority
             activeSpeakStartedAtMs = System.currentTimeMillis()
-        }
-        jobToCancel?.cancel()
-        val newJob = scope.launch(Dispatchers.Default) {
-            if (jobToCancel != null) {
-                runCatching { ctx.client.stopAudio() }
-                runCatching { jobToCancel.join() }
+            newJob = scope.launch(context = Dispatchers.Default, start = CoroutineStart.LAZY) {
+                if (jobToCancel != null) {
+                    runCatching { ctx.client.stopAudio() }
+                    runCatching { jobToCancel.join() }
+                }
+                if (displayText != null && ctx.client.capabilities.canDisplayText) {
+                    ctx.client.display(displayText, DisplayOptions())
+                }
+                speechMutex.withLock {
+                    speakOnly(ctx, text, speechRate = speechRate)
+                }
             }
-            if (displayText != null && ctx.client.capabilities.canDisplayText) {
-                ctx.client.display(displayText, DisplayOptions())
-            }
-            speechMutex.withLock {
-                speakOnly(ctx, text, speechRate = speechRate)
-            }
-        }
-        synchronized(speechLock) {
             activeSpeakJob = newJob
         }
         newJob.invokeOnCompletion {
@@ -544,6 +605,8 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 }
             }
         }
+        jobToCancel?.cancel()
+        newJob.start()
         return true
     }
 
@@ -610,24 +673,43 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         }
     }
 
-    private suspend fun announce(ctx: UniversalAppContext, text: String) {
-        val jobToCancel = synchronized(speechLock) {
+    private suspend fun announce(
+        ctx: UniversalAppContext,
+        text: String,
+        displayText: String? = text,
+    ) = coroutineScope {
+        val jobToCancel: Job?
+        val speakJob: Job
+        synchronized(speechLock) {
             val current = activeSpeakJob
-            activeSpeakJob = null
             activeSpeakPriority = SpeechPriority.NORMAL
             activeSpeakStartedAtMs = System.currentTimeMillis()
-            current
+            jobToCancel = if (current?.isActive == true) current else null
+            speakJob = launch(start = CoroutineStart.LAZY) {
+                if (jobToCancel != null) {
+                    runCatching { ctx.client.stopAudio() }
+                    runCatching { jobToCancel.join() }
+                }
+                if (displayText != null && ctx.client.capabilities.canDisplayText) {
+                    ctx.client.display(displayText, DisplayOptions())
+                }
+                speechMutex.withLock {
+                    speakOnly(ctx, text)
+                }
+            }
+            activeSpeakJob = speakJob
         }
-        if (jobToCancel?.isActive == true) {
-            jobToCancel.cancel()
-            runCatching { ctx.client.stopAudio() }
+        speakJob.invokeOnCompletion {
+            synchronized(speechLock) {
+                if (activeSpeakJob === speakJob) {
+                    activeSpeakJob = null
+                    activeSpeakPriority = SpeechPriority.LOW
+                }
+            }
         }
-        if (ctx.client.capabilities.canDisplayText) {
-            ctx.client.display(text, DisplayOptions())
-        }
-        speechMutex.withLock {
-            speakOnly(ctx, text)
-        }
+        jobToCancel?.cancel()
+        speakJob.start()
+        speakJob.join()
     }
 
     private fun stopAudioCommand(): UniversalCommand = object : UniversalCommand {
@@ -663,6 +745,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                     "Welcome to Blind Helper. Text-to-speech is working in demo mode."
                 }
             }
+            recordSpoken(message)
             announce(ctx, message)
             return Result.success(Unit)
         }
@@ -770,7 +853,9 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         ctx: UniversalAppContext,
         cantonese: Boolean,
     ): Result<CapturedImage> {
-        if (TestPhotoStore.loadBytesOrNull() != null ||
+        val hasTestPhoto = ctx.environment.model == GlassesModel.SIMULATOR &&
+            TestPhotoStore.hasPhoto()
+        if (hasTestPhoto ||
             !docFramingEnabled(ctx.settings) ||
             !ctx.client.capabilities.canStreamVideo
         ) {
@@ -828,9 +913,12 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 if (receiveResult.isClosed) break
                 val frameBytes = receiveResult.getOrNull() ?: continue
 
-                val boxes = AndroidOcrEngine.detectTextBoxes(frameBytes).getOrDefault(emptyList())
+                val detectRemainingMs = (maxDurationMs - (System.currentTimeMillis() - startMs)).coerceAtLeast(100L)
+                val boxes = withTimeoutOrNull(detectRemainingMs) {
+                    AndroidOcrEngine.detectTextBoxes(frameBytes)
+                }?.getOrDefault(emptyList()) ?: continue
                 val quality = AndroidImageProcessor.assessCaptureQuality(frameBytes)
-                val sharpness = quality?.sharpnessScore ?: 40f
+                val sharpness = quality?.sharpnessScore ?: 0f
                 val assessment = DocumentFramingMath.assess(boxes, sharpness)
 
                 val isBetter = bestBytes == null ||
@@ -869,6 +957,12 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         } finally {
             frameChannel.close()
             collectorJob.cancel()
+            if (lastCoachAtMs > 0L) {
+                cancelActiveSpeech()
+                withContext(NonCancellable) {
+                    runCatching { ctx.client.stopAudio() }
+                }
+            }
             withContext(NonCancellable) {
                 runCatching { session.stop() }
             }
@@ -1031,13 +1125,18 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         includeOcr: Boolean,
     ): String? {
         val languageHint = LanguageHelper.ocrLanguageHint(modelLanguage(ctx.settings))
-        val detResult = ctx.client.detectorExtraction(
-            jpegBytes,
-            DetectionOptions(
-                model = DetectionModel.YOLO_OPEN_VOCAB,
-                languageHint = languageHint,
-            ),
-        )
+        acquireDetectorSession()
+        val detResult = try {
+            ctx.client.detectorExtraction(
+                jpegBytes,
+                DetectionOptions(
+                    model = DetectionModel.YOLO_OPEN_VOCAB,
+                    languageHint = languageHint,
+                ),
+            )
+        } finally {
+            releaseDetectorSession(requestClose = false)
+        }
         val topItems = detResult.getOrNull()?.items
             .orEmpty()
             .sortedByDescending { item ->
@@ -1165,15 +1264,13 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                             OcrModel.HYBRID -> "Hybrid"
                         }
                         ctx.log("read_text: [$sourceBadge] $elapsed ms (lang=${ocr.language}, ${ocr.text.length} chars)")
-                        if (ctx.client.capabilities.canDisplayText) {
-                            ctx.client.display(
-                                "[OCR: $sourceBadge · ${ocr.language} · ${elapsed} ms]\n${ocr.text}",
-                                DisplayOptions(),
-                            )
-                        }
                         recordConversation(image.jpegBytes, "read text", ocr.text)
                         recordSpoken(ocr.text)
-                        speakOnly(ctx, ocr.text)
+                        announce(
+                            ctx,
+                            ocr.text,
+                            displayText = "[OCR: $sourceBadge · ${ocr.language} · ${elapsed} ms]\n${ocr.text}",
+                        )
                     }
                     Result.success(Unit)
                 },
@@ -1194,12 +1291,9 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                                 "Offline OCR: ${fallbackOcr.text}"
                             }
                             ctx.log("read_text: offline OCR succeeded (${fallbackOcr.text.length} chars)")
-                            if (ctx.client.capabilities.canDisplayText) {
-                                ctx.client.display(fallbackMsg, DisplayOptions())
-                            }
                             recordConversation(image.jpegBytes, "read text", fallbackOcr.text)
                             recordSpoken(fallbackMsg)
-                            speakOnly(ctx, fallbackMsg)
+                            announce(ctx, fallbackMsg)
                             return@fold Result.success(Unit)
                         }
                     }
@@ -1319,7 +1413,8 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             } else {
                 if (cantonese) "已經放大畫面中央 2.2 倍並顯示。" else "Enlarged center view displayed at 2.2x zoom."
             }
-            speakOnly(ctx, msg)
+            recordSpoken(msg)
+            announce(ctx, msg, displayText = null)
             return Result.success(Unit)
         }
 
@@ -1384,7 +1479,9 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         return result.fold(
             onSuccess = { res ->
                 ctx.log("enlarge_view: AI ${res.latencyMs} ms (${res.resolvedModel})")
-                speakOnly(ctx, res.text)
+                recordConversation(aiBytes, userPrompt, res.text)
+                recordSpoken(res.text)
+                announce(ctx, res.text, displayText = null)
                 Result.success(Unit)
             },
             onFailure = { error ->
@@ -1395,7 +1492,8 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 } else {
                     if (cantonese) "已經放大畫面中央 2.2 倍並顯示，但 AI 描述失敗。" else "Enlarged center view displayed at 2.2x zoom, but AI description failed."
                 }
-                speakOnly(ctx, fallback)
+                recordSpoken(fallback)
+                announce(ctx, fallback, displayText = null)
                 Result.success(Unit)
             },
         )
@@ -1424,6 +1522,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 LastAction.ReadText -> readTextCommand().run(ctx)
                 is LastAction.EnlargeView -> runEnlargeView(ctx, action.targetObject)
                 is LastAction.AskQa -> runAskQa(ctx, action.question)
+                is LastAction.FollowUpQa -> runFollowUpQa(ctx, action.question)
                 is LastAction.FindObject -> runFindObject(ctx, action.target)
                 LastAction.CheckCrosswalk -> checkCrosswalkCommand().run(ctx)
                 LastAction.CheckCurrency -> checkCurrencyCommand().run(ctx)
@@ -1462,13 +1561,18 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         cantonese: Boolean,
     ): String? {
         val languageHint = LanguageHelper.ocrLanguageHint(modelLanguage(ctx.settings))
-        val detItems = ctx.client.detectorExtraction(
-            croppedBytes,
-            DetectionOptions(
-                model = DetectionModel.YOLO_OPEN_VOCAB,
-                languageHint = languageHint,
-            ),
-        ).getOrNull()?.items.orEmpty()
+        acquireDetectorSession()
+        val detItems = try {
+            ctx.client.detectorExtraction(
+                croppedBytes,
+                DetectionOptions(
+                    model = DetectionModel.YOLO_OPEN_VOCAB,
+                    languageHint = languageHint,
+                ),
+            ).getOrNull()?.items.orEmpty()
+        } finally {
+            releaseDetectorSession(requestClose = false)
+        }
         val topItem = detItems.maxByOrNull { item ->
             val area = ((item.box.right - item.box.left).coerceAtLeast(0f)) *
                 ((item.box.bottom - item.box.top).coerceAtLeast(0f))
@@ -1684,8 +1788,18 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             AssistMode.REPEAT_LAST -> repeatLastCommand().run(ctx)
             AssistMode.HELP -> speakVoiceHelp(ctx)
             AssistMode.FOLLOW_UP -> {
-                val followUpQuestion = parsedIntent.targetObject?.trim()?.takeIf { it.isNotEmpty() } ?: question
-                runFollowUpQa(ctx, followUpQuestion)
+                val followUpQuestion = extractFollowUpPrompt(parsedIntent.targetObject, question)
+                if (followUpQuestion.isEmpty()) {
+                    val prompt = if (cantonese) {
+                        "你想追問咩問題？"
+                    } else {
+                        "What follow-up question would you like to ask?"
+                    }
+                    announce(ctx, prompt)
+                    Result.success(Unit)
+                } else {
+                    runFollowUpQa(ctx, followUpQuestion)
+                }
             }
             AssistMode.SET_QUIET_MODE -> {
                 val enable = parsedIntent.quietMode ?: true
@@ -1710,7 +1824,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             AssistMode.SET_SENSITIVITY -> {
                 val newVal = (parsedIntent.sensitivity ?: 1.0f).coerceIn(0.5f, 2.0f)
                 runtimeSensitivityOverride.set(newVal)
-                val formatted = "%.1f".format(newVal)
+                val formatted = formatSensitivity(newVal)
                 onSettingUpdated?.invoke(KEY_OBSTACLE_SENSITIVITY, formatted)
                 val msg = if (cantonese) {
                     "障礙靈敏度已調校至 $formatted 倍。"
@@ -1736,24 +1850,36 @@ class BlindHelperEntry : UniversalAppEntrySimple {
     }
 
     private suspend fun runFollowUpQa(ctx: UniversalAppContext, question: String): Result<Unit> {
+        val trimmedQuestion = question.trim()
+        if (trimmedQuestion.isEmpty()) {
+            val cantonese = LanguageHelper.isCantoneseModelLanguage(modelLanguage(ctx.settings))
+            val prompt = if (cantonese) {
+                "你想追問咩問題？"
+            } else {
+                "What follow-up question would you like to ask?"
+            }
+            announce(ctx, prompt)
+            return Result.success(Unit)
+        }
         val now = System.currentTimeMillis()
         val activeImage = conversationContext.activeImageBytes(now)
         val activeHistory = conversationContext.activeHistory(now)
         if (activeImage == null || activeHistory.isEmpty()) {
             ctx.log("follow_up: no active conversation context, falling back to fresh Q&A")
-            return runAskQa(ctx, question)
+            return runAskQa(ctx, trimmedQuestion)
         }
 
-        lastAction = LastAction.AskQa(question)
+        lastAction = LastAction.FollowUpQa(trimmedQuestion)
         val language = modelLanguage(ctx.settings)
         val cantonese = LanguageHelper.isCantoneseModelLanguage(language)
         val config = buildAiConfig(ctx.settings)
         if (config.apiKey.isBlank()) {
             val demoMsg = if (cantonese) {
-                "追問：$question。示範模式：請喺 AI 設定輸入金鑰以啟用 AI 回答。"
+                "追問：$trimmedQuestion。示範模式：請喺 AI 設定輸入金鑰以啟用 AI 回答。"
             } else {
-                "Follow-up: $question. Demo mode: add an API key in AI Settings for AI answers."
+                "Follow-up: $trimmedQuestion. Demo mode: add an API key in AI Settings for AI answers."
             }
+            recordSpoken(demoMsg)
             announce(ctx, demoMsg)
             return Result.success(Unit)
         }
@@ -1772,7 +1898,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             config = config,
             jpegBytes = activeImage,
             systemPrompt = systemPrompt,
-            userPrompt = question,
+            userPrompt = trimmedQuestion,
             maxTokens = 1024,
             detail = "high",
             history = activeHistory,
@@ -1782,7 +1908,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 ctx.log(
                     "follow_up: AI ${res.latencyMs} ms (${res.resolvedModel}, ${res.compressedBytes / 1024} KB)"
                 )
-                recordConversation(activeImage, question, res.text)
+                recordConversation(activeImage, trimmedQuestion, res.text)
                 recordSpoken(res.text)
                 announce(ctx, res.text)
                 Result.success(Unit)
@@ -1905,13 +2031,18 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         val language = modelLanguage(ctx.settings)
         val cantonese = LanguageHelper.isCantoneseModelLanguage(language)
 
-        if (isFindObjectRunning()) {
-            stopFindObject()
+        if (findObjectJob?.isActive == true) {
+            stopFindObjectAndWait()
             announce(ctx, if (cantonese) "已停止搜尋。" else "Stopped searching.")
             return Result.success(Unit)
         }
+        if (!findObjectStarting.compareAndSet(false, true)) {
+            ctx.log("find_object: already starting, ignoring duplicate trigger")
+            return Result.success(Unit)
+        }
 
-        val target = if (initialTarget.isNullOrBlank()) {
+        try {
+            val target = if (initialTarget.isNullOrBlank()) {
             announce(ctx, if (cantonese) "你想搵咩？" else "What should I look for?")
             val langTag = LanguageHelper.recognitionLanguage(language)
             ctx.log("find_object: listening for target ($langTag)...")
@@ -1968,7 +2099,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             if (cantonese) "開始搵$target，請慢慢轉動視線。" else "Searching for $target. Pan slowly.",
         )
 
-        val launchedJob = runScope.launch(Dispatchers.Default) {
+        val launchedJob = runScope.launch(context = Dispatchers.Default, start = CoroutineStart.LAZY) {
             val myJob = coroutineContext[Job]
             val frameChannel = Channel<Pair<Long, ByteArray>>(Channel.CONFLATED)
             val streamEnded = AtomicReference(false)
@@ -1976,8 +2107,11 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             var collectorJob: Job? = null
             var photoFallbackJob: Job? = null
             var foundAndCentered = false
+            var detectorAcquired = false
 
             try {
+                acquireDetectorSession()
+                detectorAcquired = true
                 if (canStream) {
                     val streamRes = ctx.client.startVideoStream(
                         VideoStreamOptions(
@@ -2187,14 +2321,21 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                         if (unseenMs >= 6_000L && config.apiKey.isNotBlank() && !cloudTried) {
                             cloudTried = true
                             ctx.log("find_object: trying one-shot cloud locate for \"$target\"")
-                            val cloudMatch = AndroidObjectLocator.locate(
-                                jpegBytes = frameBytes,
-                                targetQuery = target,
-                                aiConfig = config,
-                                languageHint = languageHint,
-                            ).onFailure { err ->
+                            val locateRemainingMs = (maxScanMs - (System.currentTimeMillis() - scanStartMs)).coerceAtLeast(1_000L)
+                            val locateRes = withTimeoutOrNull(locateRemainingMs) {
+                                AndroidObjectLocator.locate(
+                                    jpegBytes = frameBytes,
+                                    targetQuery = target,
+                                    aiConfig = config,
+                                    languageHint = languageHint,
+                                )
+                            }
+                            if (locateRes == null) {
+                                ctx.log("find_object: cloud locate timed out after ${locateRemainingMs} ms")
+                            }
+                            val cloudMatch = locateRes?.onFailure { err ->
                                 ctx.log("find_object: cloud locate warning: ${err.message ?: err::class.simpleName}")
-                            }.getOrNull()
+                            }?.getOrNull()
                             if (cloudMatch != null) {
                                 val cx = cloudMatch.centerXNorm
                                 val pan = (cx * 2f - 1f).coerceIn(-1f, 1f)
@@ -2265,12 +2406,20 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 }
                 if (findObjectSession === session) findObjectSession = null
                 if (findObjectJob === myJob) findObjectJob = null
-                AndroidObjectDetector.close()
+                if (detectorAcquired) {
+                    releaseDetectorSession(requestClose = true) { err ->
+                        ctx.log("find_object: detector close error: ${err.message ?: err::class.simpleName}")
+                    }
+                }
                 latestDetections.set(0L to emptyList())
             }
         }
         findObjectJob = launchedJob
+        launchedJob.start()
         return Result.success(Unit)
+        } finally {
+            findObjectStarting.set(false)
+        }
     }
 
     private suspend fun runOfflineOcrFallback(
@@ -2579,45 +2728,135 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         }
     }
 
+    private data class ObstacleRunConfig(
+        val canStream: Boolean,
+        val canPhoto: Boolean,
+        val language: String,
+        val cantonese: Boolean,
+        val useOfflineFallback: Boolean,
+        val usePowerSaver: Boolean,
+        val aiConfig: VisionAiClient.VisionAiConfig,
+        val obstacleOptions: DetectionOptions,
+        val selectedDetectionModel: DetectionModel,
+        val perfMode: String,
+        val baseObstacleSensitivity: Float,
+        val depthIntervalMs: Long,
+        val enableDepth: Boolean,
+        val isOfflineOnly: Boolean,
+        val systemPrompt: String,
+        val userPrompt: String,
+    )
+
+    private class ObstacleRunState(
+        val myJob: Job?,
+    ) {
+        val frameChannel = Channel<Pair<Long, ByteArray>>(Channel.CONFLATED)
+        val streamEnded = AtomicReference(false)
+        @Volatile var session: VideoStreamSession? = null
+        @Volatile var collectorJob: Job? = null
+        @Volatile var photoFallbackJob: Job? = null
+        @Volatile var depthJob: Job? = null
+        @Volatile var cloudJob: Job? = null
+        @Volatile var detectorAcquired: Boolean = false
+        @Volatile var finalState: ObstacleModeState = ObstacleModeState.IDLE
+        val modeStartMs: Long = System.currentTimeMillis()
+        @Volatile var loopStartMs: Long = modeStartMs
+        val approachTracker = ApproachTracker()
+        val lastApproachAlertAtMsRef = AtomicReference(0L)
+        val consecutiveCloudErrors = AtomicInteger(0)
+        val runtimeFallbackToOffline = AtomicBoolean(false)
+        var wasStationary: Boolean = false
+        val localCheckCount = AtomicInteger(0)
+        val localLatencyTotalMs = AtomicLong(0L)
+        val localUrgentCount = AtomicInteger(0)
+        val depthCheckCount = AtomicInteger(0)
+        val depthLatencyTotalMs = AtomicLong(0L)
+        var lastDepthCheckAtMs: Long = 0L
+        val cloudCheckCount = AtomicInteger(0)
+        val cloudLatencyTotalMs = AtomicLong(0L)
+        var lastCloudStartedAtMs: Long = 0L
+        val latestDepthRef = AtomicReference<Pair<Long, DepthEstimate>?>(null)
+        val lastLocalKeyRef = AtomicReference("")
+        val lastLocalDistRef = AtomicReference<Float?>(null)
+        val lastLocalAlertAtMsRef = AtomicReference(0L)
+        val lastSideBeepLeftAtMsRef = AtomicReference(0L)
+        val lastSideBeepRightAtMsRef = AtomicReference(0L)
+        val lastSafeAnnouncedAtMsRef = AtomicReference(0L)
+        val hadObstacleOrJustStartedRef = AtomicReference(true)
+        var lastCloudWarning: String = ""
+        var lastCloudWarningAtMs: Long = 0L
+        @Volatile var lastDemoDisplayAtMs: Long = 0L
+    }
+
+    private fun buildObstacleRunConfig(ctx: UniversalAppContext): ObstacleRunConfig {
+        val language = modelLanguage(ctx.settings)
+        val cantonese = LanguageHelper.isCantoneseModelLanguage(language)
+        val aiConfig = buildAiConfig(ctx.settings)
+        val obstacleOptions = buildObstacleOptions(ctx.settings)
+        val selectedDetectionModel = obstacleOptions.model
+        val perfMode = when (ctx.settings[KEY_PERF_MODE]?.trim()?.lowercase()) {
+            "fast", "fast_depth" -> "fast_depth"
+            "high_accuracy", "high", "oiv7", "ov" -> "high_accuracy"
+            else -> "balanced"
+        }
+        val baseObstacleSensitivity = (ctx.settings[KEY_OBSTACLE_SENSITIVITY]?.toFloatOrNull() ?: 1.0f)
+            .coerceIn(0.5f, 2.0f)
+        val depthIntervalMs = if (perfMode == "fast_depth") 900L else 800L
+        val enableDepth = selectedDetectionModel != DetectionModel.VISION_AI
+        val isOfflineOnly = aiConfig.apiKey.isBlank() ||
+            selectedDetectionModel == DetectionModel.MLKIT ||
+            selectedDetectionModel == DetectionModel.YOLO ||
+            selectedDetectionModel == DetectionModel.YOLO_OPEN_VOCAB ||
+            selectedDetectionModel == DetectionModel.FAST_LITE ||
+            selectedDetectionModel == DetectionModel.BALANCED_LITE2
+        val systemPrompt = if (cantonese) {
+            "你係智能眼鏡實時障礙物助手。只報清晰擋路嘅實體障礙或危險（樓梯、路緣、濕滑地面、斑馬線、玻璃門、人、袋、車）。唔好估。方向以用戶視角為準：左邊、左前、正前、右前、右邊。如果暢通或唔肯定，只答「SAFE」。否則用六個字內極簡回覆：方向、約略米數（如可估）同物件，用廣東話繁體字。"
+        } else {
+            "You are a real-time walking obstacle detector inside smart glasses. Report only clearly visible obstacles or hazards blocking the path (stairs, curbs, wet floors, crosswalks, glass doors, person, bag, bike, vehicle). NEVER guess. Use viewer perspective plain directions: left, front left, front, front right, right. If clear or unsure, reply ONLY SAFE. Otherwise reply in 6 words or fewer: object, direction, and rough meters if visible."
+        }
+        val userPrompt = if (cantonese) {
+            "檢查畫面有冇清晰擋路障礙物、樓梯、路緣或者人。唔肯定就答 SAFE。"
+        } else {
+            "Check this frame for any clearly visible obstacle, stairs, curb, or person blocking the path. If unsure or clear, reply SAFE."
+        }
+        return ObstacleRunConfig(
+            canStream = ctx.client.capabilities.canStreamVideo,
+            canPhoto = ctx.client.capabilities.canCapturePhoto,
+            language = language,
+            cantonese = cantonese,
+            useOfflineFallback = offlineFallbackEnabled(ctx.settings),
+            usePowerSaver = powerSaverEnabled(ctx.settings),
+            aiConfig = aiConfig,
+            obstacleOptions = obstacleOptions,
+            selectedDetectionModel = selectedDetectionModel,
+            perfMode = perfMode,
+            baseObstacleSensitivity = baseObstacleSensitivity,
+            depthIntervalMs = depthIntervalMs,
+            enableDepth = enableDepth,
+            isOfflineOnly = isOfflineOnly,
+            systemPrompt = systemPrompt,
+            userPrompt = userPrompt,
+        )
+    }
+
     private fun startObstacleModeCommand(): UniversalCommand = object : UniversalCommand {
         override val id: String = "obstacle_start"
         override val title: String = "Start Obstacle Mode"
 
         override suspend fun run(ctx: UniversalAppContext): Result<Unit> {
-            val canStream = ctx.client.capabilities.canStreamVideo
-            val canPhoto = ctx.client.capabilities.canCapturePhoto
-            if (!canStream && !canPhoto) {
+            val config = buildObstacleRunConfig(ctx)
+            if (!config.canStream && !config.canPhoto) {
                 return Result.failure(
                     IllegalStateException("obstacle_start: selected device supports neither video streaming nor photo capture")
                 )
             }
-
-            val language = modelLanguage(ctx.settings)
-            val cantonese = LanguageHelper.isCantoneseModelLanguage(language)
-            val useOfflineFallback = offlineFallbackEnabled(ctx.settings)
-            val usePowerSaver = powerSaverEnabled(ctx.settings)
-            val config = buildAiConfig(ctx.settings)
-            val obstacleOptions = buildObstacleOptions(ctx.settings)
-            val selectedDetectionModel = obstacleOptions.model
-            val perfMode = when (ctx.settings[KEY_PERF_MODE]?.trim()?.lowercase()) {
-                "fast", "fast_depth" -> "fast_depth"
-                "high_accuracy", "high", "oiv7", "ov" -> "high_accuracy"
-                else -> "balanced"
-            }
-            val obstacleSensitivity = (
-                runtimeSensitivityOverride.get()
-                    ?: (ctx.settings[KEY_OBSTACLE_SENSITIVITY]?.toFloatOrNull() ?: 1.0f)
-                ).coerceIn(0.5f, 2.0f)
-            val depthIntervalMs = if (perfMode == "fast_depth") 900L else 800L
-            val enableDepth = selectedDetectionModel != DetectionModel.VISION_AI
-            val isOfflineOnly = config.apiKey.isBlank() ||
-                selectedDetectionModel == DetectionModel.MLKIT ||
-                selectedDetectionModel == DetectionModel.YOLO ||
-                selectedDetectionModel == DetectionModel.YOLO_OPEN_VOCAB ||
-                selectedDetectionModel == DetectionModel.FAST_LITE ||
-                selectedDetectionModel == DetectionModel.BALANCED_LITE2
             val runScope = ctx.scope ?: CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
+            if (isFindObjectRunning()) {
+                stopFindObjectAndWait()
+            }
+
+            var jobToStart: Job? = null
             val alreadyActive = obstacleStateMutex.withLock {
                 if (obstacleState == ObstacleModeState.RUNNING ||
                     obstacleState == ObstacleModeState.STARTING ||
@@ -2626,457 +2865,592 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                     true
                 } else {
                     obstacleState = ObstacleModeState.STARTING
-                    obstacleJob = runScope.launch(Dispatchers.Default) {
-                        val frameChannel = Channel<Pair<Long, ByteArray>>(Channel.CONFLATED)
-                        val streamEnded = AtomicReference(false)
-                        var session: VideoStreamSession? = null
-                        var collectorJob: Job? = null
-                        var photoFallbackJob: Job? = null
-
-                        if (canStream) {
-                            val streamRes = ctx.client.startVideoStream(
-                                VideoStreamOptions(
-                                    preferredWidth = 640,
-                                    preferredHeight = 480,
-                                    frameRateTier = if (isOfflineOnly) {
-                                        VideoFrameRateTier.NATIVE
-                                    } else {
-                                        VideoFrameRateTier.HIGH
-                                    },
-                                )
-                            )
-                            session = streamRes.getOrNull()
-                            if (session == null) {
-                                ctx.log(
-                                    "obstacle_start: video stream failed (${streamRes.exceptionOrNull()?.message ?: "unknown"}), checking photo-capture fallback"
-                                )
-                            }
-                        }
-
-                        if (session != null) {
-                            activeVideoSession = session
-                            val activeSession = session
-                            collectorJob = launch {
-                                try {
-                                    activeSession.frames.collect { frame ->
-                                        if (!frame.endOfStream && frame.bytes.isNotEmpty()) {
-                                            frameChannel.trySend(System.currentTimeMillis() to frame.bytes)
-                                        } else if (frame.endOfStream) {
-                                            streamEnded.set(true)
-                                            ctx.log("obstacle_start: video stream ended")
-                                        }
-                                    }
-                                } catch (ce: CancellationException) {
-                                    throw ce
-                                } catch (e: Exception) {
-                                    ctx.log("obstacle_start: frame collector error: ${e.message ?: e::class.simpleName}")
-                                } finally {
-                                    streamEnded.set(true)
-                                    frameChannel.close()
-                                }
-                            }
-                        } else if (canPhoto) {
-                            ctx.log("Obstacle mode using photo-capture fallback (device has no video stream)")
-                            photoFallbackJob = launch {
-                                var consecutiveErrors = 0
-                                try {
-                                    while (isActive && !streamEnded.get()) {
-                                        val photoRes = ctx.client.capturePhoto(
-                                            CaptureOptions(
-                                                photoQuality = PhotoQuality.LOW,
-                                                targetWidth = 640,
-                                                targetHeight = 480,
-                                                timeoutMs = 8_000L,
-                                            )
-                                        )
-                                        photoRes.fold(
-                                            onSuccess = { img ->
-                                                consecutiveErrors = 0
-                                                if (img.jpegBytes.isNotEmpty()) {
-                                                    frameChannel.trySend(System.currentTimeMillis() to img.jpegBytes)
-                                                }
-                                            },
-                                            onFailure = { err ->
-                                                if (err is CancellationException) throw err
-                                                consecutiveErrors += 1
-                                                ctx.log("obstacle photo fallback error: ${err.message ?: err::class.simpleName}")
-                                                if (consecutiveErrors >= 5) {
-                                                    streamEnded.set(true)
-                                                } else {
-                                                    delay(300L)
-                                                }
-                                            },
-                                        )
-                                        delay(30L)
-                                    }
-                                } finally {
-                                    frameChannel.close()
-                                }
-                            }
-                        } else {
-                            frameChannel.close()
-                            obstacleState = ObstacleModeState.FAILED
-                            obstacleJob = null
-                            val failureText = if (cantonese) {
-                                "障礙物偵測開唔到：裝置唔支援串流或者影相。"
-                            } else {
-                                "Unable to start obstacle mode: device does not support video stream or photo capture."
-                            }
-                            announce(ctx, failureText)
-                            return@launch
-                        }
-
-                        obstacleState = ObstacleModeState.RUNNING
-                        if (usePowerSaver) AndroidMotionMonitor.start()
-
-                val modeStartMs = System.currentTimeMillis()
-                var loopStartMs = modeStartMs
-                val approachTracker = ApproachTracker()
-                val lastApproachAlertAtMsRef = AtomicReference(0L)
-                val consecutiveCloudErrors = AtomicInteger(0)
-                val runtimeFallbackToOffline = AtomicBoolean(false)
-                var wasStationary = false
-                var depthJob: Job? = null
-                var cloudJob: Job? = null
-                var localCheckCount = 0
-                var localLatencyTotalMs = 0L
-                var localUrgentCount = 0
-                var depthCheckCount = 0
-                var depthLatencyTotalMs = 0L
-                var lastDepthCheckAtMs = 0L
-                var cloudCheckCount = 0
-                var cloudLatencyTotalMs = 0L
-                var lastCloudStartedAtMs = 0L
-                val latestDepthRef = AtomicReference<Pair<Long, DepthEstimate>?>(null)
-                val lastLocalKeyRef = AtomicReference("")
-                val lastLocalDistRef = AtomicReference<Float?>(null)
-                val lastLocalAlertAtMsRef = AtomicReference(0L)
-                val lastSideBeepLeftAtMsRef = AtomicReference(0L)
-                val lastSideBeepRightAtMsRef = AtomicReference(0L)
-                val lastSafeAnnouncedAtMsRef = AtomicReference(0L)
-                val hadObstacleOrJustStartedRef = AtomicReference(true)
-                var lastCloudWarning = ""
-                var lastCloudWarningAtMs = 0L
-                var lastDemoDisplayAtMs = 0L
-
-                suspend fun maybeAnnounceSafe(displayText: String, throttleDisplay: Boolean) {
-                    val nowSafe = System.currentTimeMillis()
-                    if (nowSafe - lastLocalAlertAtMsRef.get() < 3_000L) return
-                    val shouldDisplay = !throttleDisplay || (nowSafe - lastDemoDisplayAtMs >= 1_500L)
-                    if (shouldDisplay && ctx.client.capabilities.canDisplayText) {
-                        if (throttleDisplay) lastDemoDisplayAtMs = nowSafe
-                        ctx.client.display(displayText, DisplayOptions())
+                    val launched = runScope.launch(context = Dispatchers.Default, start = CoroutineStart.LAZY) {
+                        runObstacleSession(this, ctx, config)
                     }
-                    val firstClear = hadObstacleOrJustStartedRef.get() && (nowSafe - loopStartMs) >= 3_000L
-                    val periodicClear = (nowSafe - lastSafeAnnouncedAtMsRef.get()) >= 20_000L
-                    if (firstClear || periodicClear) {
-                        if (quietObstacleEnabled(ctx.settings)) {
-                            lastSafeAnnouncedAtMsRef.set(nowSafe)
-                            hadObstacleOrJustStartedRef.set(false)
-                        } else {
-                            val safeSpoken = if (cantonese) "前方安全" else "Path clear"
-                            val dispatched = dispatchSpeech(this, ctx, safeSpoken, SpeechPriority.LOW)
-                            if (dispatched) {
-                                lastSafeAnnouncedAtMsRef.set(nowSafe)
-                                hadObstacleOrJustStartedRef.set(false)
-                            }
-                        }
-                    }
-                }
-
-                val systemPrompt = if (cantonese) {
-                    "你係智能眼鏡實時障礙物助手。只報清晰擋路嘅實體障礙或危險（樓梯、路緣、濕滑地面、斑馬線、玻璃門、人、袋、車）。唔好估。方向以用戶視角為準：左邊、左前、正前、右前、右邊。如果暢通或唔肯定，只答「SAFE」。否則用六個字內極簡回覆：方向、約略米數（如可估）同物件，用廣東話繁體字。"
-                } else {
-                    "You are a real-time walking obstacle detector inside smart glasses. Report only clearly visible obstacles or hazards blocking the path (stairs, curbs, wet floors, crosswalks, glass doors, person, bag, bike, vehicle). NEVER guess. Use viewer perspective plain directions: left, front left, front, front right, right. If clear or unsure, reply ONLY SAFE. Otherwise reply in 6 words or fewer: object, direction, and rough meters if visible."
-                }
-                val userPrompt = if (cantonese) {
-                    "檢查畫面有冇清晰擋路障礙物、樓梯、路緣或者人。唔肯定就答 SAFE。"
-                } else {
-                    "Check this frame for any clearly visible obstacle, stairs, curb, or person blocking the path. If unsure or clear, reply SAFE."
-                }
-
-                try {
-                    val startMsg = when {
-                        selectedDetectionModel == DetectionModel.VISION_AI ->
-                            if (cantonese) "雲端障礙偵測開始" else "Cloud obstacle on"
-                        isOfflineOnly ->
-                            if (cantonese) "障礙偵測開始" else "Obstacle mode on"
-                        else ->
-                            if (cantonese) "混合障礙偵測開始" else "Hybrid obstacle on"
-                    }
-                    announce(ctx, startMsg)
-                    latestDetections.set(0L to emptyList())
-                    loopStartMs = System.currentTimeMillis()
-
-                    while (isActive && !streamEnded.get()) {
-                        val frameSample = frameChannel.receiveCatching().getOrNull() ?: break
-                        val frameAgeMs = System.currentTimeMillis() - frameSample.first
-                        if (frameAgeMs > 1_200L) {
-                            continue
-                        }
-                        val frameBytes = frameSample.second
-
-                        val loopStart = System.currentTimeMillis()
-                        val isStill = usePowerSaver &&
-                            AndroidMotionMonitor.isStationary() &&
-                            (loopStart - lastLocalAlertAtMsRef.get()) >= 3_000L
-                        if (isStill != wasStationary) {
-                            wasStationary = isStill
-                            if (isStill) {
-                                ctx.log("Power saver: stationary, reducing obstacle check rate")
-                            } else {
-                                ctx.log("Power saver: movement detected, resuming full rate")
-                            }
-                        }
-                        val effectiveDepthIntervalMs = if (isStill) depthIntervalMs * 2L else depthIntervalMs
-                        val fallbackOfflineActive = runtimeFallbackToOffline.get()
-                        val useLocalNow = selectedDetectionModel != DetectionModel.VISION_AI || fallbackOfflineActive
-                        val effectiveEnableDepth = enableDepth || fallbackOfflineActive
-
-                        // 1) Fast on-device SDK Object Detection + SpatialMath (Lite0 / Lite2 / 70-class Open-Vocab 320px / ML Kit)
-                        val localStep = runLocalObstacleStep(
-                            scope = this,
-                            ctx = ctx,
-                            frameBytes = frameBytes,
-                            loopStart = loopStart,
-                            obstacleOptions = obstacleOptions,
-                            selectedDetectionModel = selectedDetectionModel,
-                            perfMode = perfMode,
-                            language = language,
-                            cantonese = cantonese,
-                            obstacleSensitivity = obstacleSensitivity,
-                            isOfflineOnly = isOfflineOnly,
-                            fallbackOfflineActive = fallbackOfflineActive,
-                            useLocalNow = useLocalNow,
-                            approachTracker = approachTracker,
-                            latestDepthRef = latestDepthRef,
-                            lastApproachAlertAtMsRef = lastApproachAlertAtMsRef,
-                            lastLocalAlertAtMsRef = lastLocalAlertAtMsRef,
-                            lastLocalKeyRef = lastLocalKeyRef,
-                            lastLocalDistRef = lastLocalDistRef,
-                            hadObstacleOrJustStartedRef = hadObstacleOrJustStartedRef,
-                            lastSideBeepLeftAtMsRef = lastSideBeepLeftAtMsRef,
-                            lastSideBeepRightAtMsRef = lastSideBeepRightAtMsRef,
-                            maybeAnnounceSafe = ::maybeAnnounceSafe,
-                        )
-                        if (localStep.checked) {
-                            localCheckCount += 1
-                            localLatencyTotalMs += localStep.latencyMs
-                            localUrgentCount += localStep.urgent
-                        }
-
-                        // 1b) Async Monocular Depth check (MiDaS-small) — never blocks object detection/stream
-                        val nowForDepth = System.currentTimeMillis()
-                        if (effectiveEnableDepth &&
-                            depthJob?.isActive != true &&
-                            (nowForDepth - lastDepthCheckAtMs) >= effectiveDepthIntervalMs
-                        ) {
-                            lastDepthCheckAtMs = nowForDepth
-                            depthJob = launch {
-                                val depthResult = ctx.client.estimateDepth(frameBytes, obstacleSensitivity)
-                                depthResult.onFailure { err ->
-                                    ctx.log("Depth estimator error: ${err.message ?: err::class.simpleName}")
-                                }
-                                depthResult.onSuccess { depth ->
-                                    depthCheckCount += 1
-                                    depthLatencyTotalMs += depth.latencyMs
-                                    latestDepthRef.set(System.currentTimeMillis() to depth)
-                                    val depthAlert = DepthAnalyzer.toSpatialAlert(depth)
-                                    val stabilizedDepth = stabilizeSpatialAlert(depthAlert, trackingId = null, minFramesOverride = 2)
-                                    val nowDepth = System.currentTimeMillis()
-                                    val recentObjectAlert = (nowDepth - lastLocalAlertAtMsRef.get()) < 1_000L
-                                    if (stabilizedDepth != null && stabilizedDepth.isUrgent && !recentObjectAlert) {
-                                        localUrgentCount += 1
-                                        val message = formatSpatialWarning(stabilizedDepth, cantonese)
-                                        val alertKey = "${stabilizedDepth.label.lowercase()}-${stabilizedDepth.direction.name}"
-                                        val currDist = stabilizedDepth.distanceM
-                                        val prevDist = lastLocalDistRef.get()
-                                        val jumpedCloser = prevDist != null && currDist != null && (prevDist - currDist) >= 0.5f
-                                        val sameAlert = alertKey == lastLocalKeyRef.get() && !jumpedCloser
-                                        val cooldownMs = if (sameAlert) 2_500L else 1_100L
-                                        if (nowDepth - lastLocalAlertAtMsRef.get() >= cooldownMs) {
-                                            val dirTag = formatDirectionTag(stabilizedDepth.direction, cantonese)
-                                            val distLog = currDist?.let { "%.1fm".format(it) } ?: "?"
-                                            val displayText = "DEPTH (${depth.latencyMs} ms, $dirTag, $distLog): $message"
-                                            val urgentHaptic = stabilizedDepth.distanceLevel == DistanceLevel.CLOSE ||
-                                                stabilizedDepth.label.equals("drop_off", ignoreCase = true)
-                                            if (quietObstacleEnabled(ctx.settings)) {
-                                                if (ctx.client.capabilities.canDisplayText) {
-                                                    ctx.client.display(displayText, DisplayOptions())
-                                                }
-                                                lastLocalKeyRef.set(alertKey)
-                                                lastLocalDistRef.set(currDist)
-                                                lastLocalAlertAtMsRef.set(nowDepth)
-                                                hadObstacleOrJustStartedRef.set(true)
-                                                launch {
-                                                    AndroidSpatialAudioPlayer.playDirectionalBeep(
-                                                        pan = stabilizedDepth.pan,
-                                                        urgent = urgentHaptic,
-                                                    )
-                                                }
-                                                triggerObstacleHaptic(ctx, urgentDouble = urgentHaptic)
-                                                ctx.log(
-                                                    "DEPTH [QUIET] (${depth.latencyMs} ms, dir=${stabilizedDepth.direction}, dist=$distLog, flat=${depth.isFlatCloseSurface}): $message"
-                                                )
-                                            } else {
-                                                val dispatched = dispatchSpeech(
-                                                    scope = this,
-                                                    ctx = ctx,
-                                                    text = message,
-                                                    priority = SpeechPriority.URGENT,
-                                                    displayText = displayText,
-                                                    speechRate = 1.15f,
-                                                )
-                                                if (dispatched) {
-                                                    lastLocalKeyRef.set(alertKey)
-                                                    lastLocalDistRef.set(currDist)
-                                                    lastLocalAlertAtMsRef.set(nowDepth)
-                                                    hadObstacleOrJustStartedRef.set(true)
-                                                    triggerObstacleHaptic(ctx, urgentDouble = urgentHaptic)
-                                                    ctx.log(
-                                                        "DEPTH (${depth.latencyMs} ms, dir=${stabilizedDepth.direction}, dist=$distLog, flat=${depth.isFlatCloseSurface}): $message"
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // 2) Background Cloud VLM context check every ~3.5s for stairs, curbs, wet floors, walls/doors
-                        val now = System.currentTimeMillis()
-                        if (selectedDetectionModel != DetectionModel.MLKIT &&
-                            selectedDetectionModel != DetectionModel.YOLO &&
-                            selectedDetectionModel != DetectionModel.YOLO_OPEN_VOCAB &&
-                            selectedDetectionModel != DetectionModel.FAST_LITE &&
-                            selectedDetectionModel != DetectionModel.BALANCED_LITE2 &&
-                            config.apiKey.isNotBlank() &&
-                            cloudJob?.isActive != true &&
-                            now - lastCloudStartedAtMs >= 3_500L
-                        ) {
-                            lastCloudStartedAtMs = now
-                            cloudJob = launch {
-                                val result = VisionAiClient.analyzeImage(
-                                    config = config,
-                                    jpegBytes = frameBytes,
-                                    systemPrompt = systemPrompt,
-                                    userPrompt = userPrompt,
-                                    maxTokens = 512,
-                                    detail = "low",
-                                    maxWidth = 384,
-                                )
-                                result.fold(
-                                    onSuccess = { res ->
-                                        consecutiveCloudErrors.set(0)
-                                        cloudCheckCount += 1
-                                        cloudLatencyTotalMs += res.latencyMs
-                                        val answer = res.text.trim()
-                                        val isSafe = answer.equals("SAFE", ignoreCase = true) ||
-                                            answer.startsWith("SAFE", ignoreCase = true) ||
-                                            answer == "安全"
-                                        ctx.log("Cloud VLM #$cloudCheckCount (${res.latencyMs} ms, ${res.resolvedModel}): $answer")
-
-                                        val currentNow = System.currentTimeMillis()
-                                        val recentLocalAlert = (currentNow - lastLocalAlertAtMsRef.get()) < 1_500L
-                                        if (isSafe) {
-                                            val avgLocal = if (localCheckCount > 0) localLatencyTotalMs / localCheckCount else 0L
-                                            val clearText = if (cantonese) {
-                                                "前方安全 (本機 ${avgLocal}ms / 雲端 ${res.latencyMs}ms)"
-                                            } else {
-                                                "Path clear (Local ${avgLocal}ms / Cloud ${res.latencyMs}ms)"
-                                            }
-                                            maybeAnnounceSafe(clearText, throttleDisplay = false)
-                                        } else {
-                                            val isRepeat = answer.equals(lastCloudWarning, ignoreCase = true) &&
-                                                (currentNow - lastCloudWarningAtMs) < 5_000L
-                                            if (!isRepeat && !recentLocalAlert) {
-                                                val dispatched = dispatchSpeech(
-                                                    scope = this,
-                                                    ctx = ctx,
-                                                    text = answer,
-                                                    priority = SpeechPriority.URGENT,
-                                                    displayText = answer,
-                                                    speechRate = 1.15f,
-                                                )
-                                                if (dispatched) {
-                                                    lastCloudWarning = answer
-                                                    lastCloudWarningAtMs = currentNow
-                                                    hadObstacleOrJustStartedRef.set(true)
-                                                } else {
-                                                    ctx.log("Cloud VLM warning (speech skipped): $answer")
-                                                }
-                                            }
-                                        }
-                                    },
-                                    onFailure = { err ->
-                                        ctx.log("Cloud VLM error: ${err.message ?: err::class.simpleName}")
-                                        val errCount = consecutiveCloudErrors.incrementAndGet()
-                                        if (selectedDetectionModel == DetectionModel.VISION_AI &&
-                                            useOfflineFallback &&
-                                            errCount >= 2 &&
-                                            runtimeFallbackToOffline.compareAndSet(false, true)
-                                        ) {
-                                            val fallbackMsg = if (cantonese) {
-                                                "網絡中斷，已自動切換至離線障礙偵測。"
-                                            } else {
-                                                "Network lost, switched to offline obstacle mode."
-                                            }
-                                            ctx.log("Obstacle mode: switching to offline fallback after $errCount cloud errors")
-                                            dispatchSpeech(
-                                                scope = this,
-                                                ctx = ctx,
-                                                text = fallbackMsg,
-                                                priority = SpeechPriority.URGENT,
-                                                displayText = fallbackMsg,
-                                            )
-                                        }
-                                    },
-                                )
-                            }
-                        }
-                        if (isStill) delay(380L)
-                    }
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (e: Exception) {
-                    ctx.log("Obstacle mode error: ${e.message ?: e::class.simpleName}")
-                } finally {
-                    cleanupObstacleRun(
-                        ctx = ctx,
-                        frameChannel = frameChannel,
-                        depthJob = depthJob,
-                        cloudJob = cloudJob,
-                        photoFallbackJob = photoFallbackJob,
-                        collectorJob = collectorJob,
-                        session = session,
-                        modeStartMs = modeStartMs,
-                        approachTracker = approachTracker,
-                        perfMode = perfMode,
-                        obstacleSensitivity = obstacleSensitivity,
-                        localCheckCount = localCheckCount,
-                        localLatencyTotalMs = localLatencyTotalMs,
-                        localUrgentCount = localUrgentCount,
-                        depthCheckCount = depthCheckCount,
-                        depthLatencyTotalMs = depthLatencyTotalMs,
-                        cloudCheckCount = cloudCheckCount,
-                        cloudLatencyTotalMs = cloudLatencyTotalMs,
-                    )
+                    obstacleJob = launched
+                    jobToStart = launched
+                    false
                 }
             }
-                false
-            }
-            }
+            jobToStart?.start()
 
             if (alreadyActive) {
-            val alreadyMsg = if (cantonese) {
-                "障礙物偵測已經開啟緊。"
-            } else {
-                "Obstacle mode is already running."
-            }
-            announce(ctx, alreadyMsg)
+                val alreadyMsg = if (config.cantonese) {
+                    "障礙物偵測已經開啟緊。"
+                } else {
+                    "Obstacle mode is already running."
+                }
+                announce(ctx, alreadyMsg)
             }
             return Result.success(Unit)
+        }
+    }
+
+    private suspend fun runObstacleSession(
+        scope: CoroutineScope,
+        ctx: UniversalAppContext,
+        config: ObstacleRunConfig,
+    ) {
+        val state = ObstacleRunState(myJob = scope.coroutineContext[Job])
+        try {
+            acquireDetectorSession()
+            state.detectorAcquired = true
+
+            if (!openObstacleStreamOrFallback(scope, ctx, config, state)) {
+                return
+            }
+
+            val movedToRunning = obstacleStateMutex.withLock {
+                if (obstacleState == ObstacleModeState.STARTING) {
+                    obstacleState = ObstacleModeState.RUNNING
+                    true
+                } else {
+                    false
+                }
+            }
+            if (!movedToRunning) return
+
+            if (config.usePowerSaver) AndroidMotionMonitor.start()
+            announceObstacleModeStart(ctx, config)
+            latestDetections.set(0L to emptyList())
+            state.loopStartMs = System.currentTimeMillis()
+            runObstacleLoop(scope, ctx, config, state)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            ctx.log("Obstacle mode error: ${e.message ?: e::class.simpleName}")
+        } finally {
+            cleanupObstacleRun(ctx, config, state)
+        }
+    }
+
+    private suspend fun openObstacleStreamOrFallback(
+        scope: CoroutineScope,
+        ctx: UniversalAppContext,
+        config: ObstacleRunConfig,
+        state: ObstacleRunState,
+    ): Boolean {
+        if (config.canStream) {
+            val streamRes = ctx.client.startVideoStream(
+                VideoStreamOptions(
+                    preferredWidth = 640,
+                    preferredHeight = 480,
+                    frameRateTier = if (config.isOfflineOnly) {
+                        VideoFrameRateTier.NATIVE
+                    } else {
+                        VideoFrameRateTier.HIGH
+                    },
+                )
+            )
+            state.session = streamRes.getOrNull()
+            if (state.session == null) {
+                ctx.log(
+                    "obstacle_start: video stream failed (${streamRes.exceptionOrNull()?.message ?: "unknown"}), checking photo-capture fallback"
+                )
+            }
+        }
+
+        val activeSession = state.session
+        if (activeSession != null) {
+            activeVideoSession = activeSession
+            state.collectorJob = scope.launch {
+                collectObstacleStreamFrames(ctx, activeSession, state)
+            }
+            return true
+        }
+        if (config.canPhoto) {
+            ctx.log("Obstacle mode using photo-capture fallback (device has no video stream)")
+            state.photoFallbackJob = scope.launch {
+                runObstaclePhotoFallback(this, ctx, state)
+            }
+            return true
+        }
+        state.finalState = ObstacleModeState.FAILED
+        val failureText = if (config.cantonese) {
+            "障礙物偵測開唔到：裝置唔支援串流或者影相。"
+        } else {
+            "Unable to start obstacle mode: device does not support video stream or photo capture."
+        }
+        announce(ctx, failureText)
+        return false
+    }
+
+    private suspend fun collectObstacleStreamFrames(
+        ctx: UniversalAppContext,
+        activeSession: VideoStreamSession,
+        state: ObstacleRunState,
+    ) {
+        try {
+            activeSession.frames.collect { frame ->
+                if (!frame.endOfStream && frame.bytes.isNotEmpty()) {
+                    state.frameChannel.trySend(System.currentTimeMillis() to frame.bytes)
+                } else if (frame.endOfStream) {
+                    state.streamEnded.set(true)
+                    ctx.log("obstacle_start: video stream ended")
+                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            ctx.log("obstacle_start: frame collector error: ${e.message ?: e::class.simpleName}")
+        } finally {
+            state.streamEnded.set(true)
+            state.frameChannel.close()
+        }
+    }
+
+    private suspend fun runObstaclePhotoFallback(
+        scope: CoroutineScope,
+        ctx: UniversalAppContext,
+        state: ObstacleRunState,
+    ) {
+        var consecutiveErrors = 0
+        try {
+            while (scope.isActive && !state.streamEnded.get()) {
+                val photoRes = ctx.client.capturePhoto(
+                    CaptureOptions(
+                        photoQuality = PhotoQuality.LOW,
+                        targetWidth = 640,
+                        targetHeight = 480,
+                        timeoutMs = 8_000L,
+                    )
+                )
+                photoRes.fold(
+                    onSuccess = { img ->
+                        consecutiveErrors = 0
+                        if (img.jpegBytes.isNotEmpty()) {
+                            state.frameChannel.trySend(System.currentTimeMillis() to img.jpegBytes)
+                        }
+                    },
+                    onFailure = { err ->
+                        if (err is CancellationException) throw err
+                        consecutiveErrors += 1
+                        ctx.log("obstacle photo fallback error: ${err.message ?: err::class.simpleName}")
+                        if (consecutiveErrors >= 5) {
+                            state.streamEnded.set(true)
+                        } else {
+                            delay(300L)
+                        }
+                    },
+                )
+                delay(30L)
+            }
+        } finally {
+            state.frameChannel.close()
+        }
+    }
+
+    private suspend fun announceObstacleModeStart(
+        ctx: UniversalAppContext,
+        config: ObstacleRunConfig,
+    ) {
+        val startMsg = when {
+            config.selectedDetectionModel == DetectionModel.VISION_AI ->
+                if (config.cantonese) "雲端障礙偵測開始" else "Cloud obstacle on"
+            config.isOfflineOnly ->
+                if (config.cantonese) "障礙偵測開始" else "Obstacle mode on"
+            else ->
+                if (config.cantonese) "混合障礙偵測開始" else "Hybrid obstacle on"
+        }
+        announce(ctx, startMsg)
+    }
+
+    private suspend fun runObstacleLoop(
+        scope: CoroutineScope,
+        ctx: UniversalAppContext,
+        config: ObstacleRunConfig,
+        state: ObstacleRunState,
+    ) {
+        while (scope.isActive && !state.streamEnded.get()) {
+            val frameSample = state.frameChannel.receiveCatching().getOrNull() ?: break
+            if (System.currentTimeMillis() - frameSample.first > 1_200L) {
+                continue
+            }
+            runObstacleLoopIteration(scope, ctx, config, state, frameSample.second)
+        }
+    }
+
+    private suspend fun runObstacleLoopIteration(
+        scope: CoroutineScope,
+        ctx: UniversalAppContext,
+        config: ObstacleRunConfig,
+        state: ObstacleRunState,
+        frameBytes: ByteArray,
+    ) {
+        val loopStart = System.currentTimeMillis()
+        val isStill = config.usePowerSaver &&
+            AndroidMotionMonitor.isStationary() &&
+            (loopStart - state.lastLocalAlertAtMsRef.get()) >= 3_000L
+        if (isStill != state.wasStationary) {
+            state.wasStationary = isStill
+            if (isStill) {
+                ctx.log("Power saver: stationary, reducing obstacle check rate")
+            } else {
+                ctx.log("Power saver: movement detected, resuming full rate")
+            }
+        }
+        val effectiveDepthIntervalMs = if (isStill) config.depthIntervalMs * 2L else config.depthIntervalMs
+        val fallbackOfflineActive = state.runtimeFallbackToOffline.get()
+        val useLocalNow = config.selectedDetectionModel != DetectionModel.VISION_AI || fallbackOfflineActive
+        val effectiveEnableDepth = config.enableDepth || fallbackOfflineActive
+        val currentSensitivity = effectiveObstacleSensitivity(config.baseObstacleSensitivity)
+
+        // 1) Fast on-device SDK Object Detection + SpatialMath
+        val localStep = runLocalObstacleStep(
+            scope = scope,
+            ctx = ctx,
+            frameBytes = frameBytes,
+            loopStart = loopStart,
+            obstacleOptions = config.obstacleOptions,
+            selectedDetectionModel = config.selectedDetectionModel,
+            perfMode = config.perfMode,
+            language = config.language,
+            cantonese = config.cantonese,
+            obstacleSensitivity = currentSensitivity,
+            isOfflineOnly = config.isOfflineOnly,
+            fallbackOfflineActive = fallbackOfflineActive,
+            useLocalNow = useLocalNow,
+            approachTracker = state.approachTracker,
+            latestDepthRef = state.latestDepthRef,
+            lastApproachAlertAtMsRef = state.lastApproachAlertAtMsRef,
+            lastLocalAlertAtMsRef = state.lastLocalAlertAtMsRef,
+            lastLocalKeyRef = state.lastLocalKeyRef,
+            lastLocalDistRef = state.lastLocalDistRef,
+            hadObstacleOrJustStartedRef = state.hadObstacleOrJustStartedRef,
+            lastSideBeepLeftAtMsRef = state.lastSideBeepLeftAtMsRef,
+            lastSideBeepRightAtMsRef = state.lastSideBeepRightAtMsRef,
+            maybeAnnounceSafe = { text, throttle ->
+                maybeAnnounceSafe(scope, ctx, config, state, text, throttle)
+            },
+        )
+        if (localStep.checked) {
+            state.localCheckCount.incrementAndGet()
+            state.localLatencyTotalMs.addAndGet(localStep.latencyMs)
+            if (localStep.urgent != 0) state.localUrgentCount.addAndGet(localStep.urgent)
+        }
+
+        // 1b) Async Monocular Depth check (MiDaS-small) — never blocks object detection/stream
+        maybeLaunchObstacleDepthCheck(
+            scope = scope,
+            ctx = ctx,
+            config = config,
+            state = state,
+            frameBytes = frameBytes,
+            effectiveEnableDepth = effectiveEnableDepth,
+            effectiveDepthIntervalMs = effectiveDepthIntervalMs,
+        )
+
+        // 2) Background Cloud VLM context check every ~3.5s
+        maybeLaunchObstacleCloudCheck(scope, ctx, config, state, frameBytes)
+
+        if (isStill) delay(380L)
+    }
+
+    private suspend fun maybeAnnounceSafe(
+        scope: CoroutineScope,
+        ctx: UniversalAppContext,
+        config: ObstacleRunConfig,
+        state: ObstacleRunState,
+        displayText: String,
+        throttleDisplay: Boolean,
+    ) {
+        val nowSafe = System.currentTimeMillis()
+        if (nowSafe - state.lastLocalAlertAtMsRef.get() < 3_000L) return
+        val shouldDisplay = !throttleDisplay || (nowSafe - state.lastDemoDisplayAtMs >= 1_500L)
+        if (shouldDisplay && ctx.client.capabilities.canDisplayText) {
+            if (throttleDisplay) state.lastDemoDisplayAtMs = nowSafe
+            ctx.client.display(displayText, DisplayOptions())
+        }
+        val firstClear = state.hadObstacleOrJustStartedRef.get() && (nowSafe - state.loopStartMs) >= 3_000L
+        val periodicClear = (nowSafe - state.lastSafeAnnouncedAtMsRef.get()) >= 20_000L
+        if (firstClear || periodicClear) {
+            if (quietObstacleEnabled(ctx.settings)) {
+                state.lastSafeAnnouncedAtMsRef.set(nowSafe)
+                state.hadObstacleOrJustStartedRef.set(false)
+            } else {
+                val safeSpoken = if (config.cantonese) "前方安全" else "Path clear"
+                val dispatched = dispatchSpeech(scope, ctx, safeSpoken, SpeechPriority.LOW)
+                if (dispatched) {
+                    state.lastSafeAnnouncedAtMsRef.set(nowSafe)
+                    state.hadObstacleOrJustStartedRef.set(false)
+                }
+            }
+        }
+    }
+
+    private fun maybeLaunchObstacleDepthCheck(
+        scope: CoroutineScope,
+        ctx: UniversalAppContext,
+        config: ObstacleRunConfig,
+        state: ObstacleRunState,
+        frameBytes: ByteArray,
+        effectiveEnableDepth: Boolean,
+        effectiveDepthIntervalMs: Long,
+    ) {
+        val nowForDepth = System.currentTimeMillis()
+        if (!effectiveEnableDepth ||
+            state.depthJob?.isActive == true ||
+            (nowForDepth - state.lastDepthCheckAtMs) < effectiveDepthIntervalMs
+        ) {
+            return
+        }
+        state.lastDepthCheckAtMs = nowForDepth
+        state.depthJob = scope.launch {
+            runObstacleDepthCheck(this, ctx, config, state, frameBytes)
+        }
+    }
+
+    private suspend fun runObstacleDepthCheck(
+        jobScope: CoroutineScope,
+        ctx: UniversalAppContext,
+        config: ObstacleRunConfig,
+        state: ObstacleRunState,
+        frameBytes: ByteArray,
+    ) {
+        val depthSensitivity = effectiveObstacleSensitivity(config.baseObstacleSensitivity)
+        val depthResult = ctx.client.estimateDepth(frameBytes, depthSensitivity)
+        depthResult.onFailure { err ->
+            ctx.log("Depth estimator error: ${err.message ?: err::class.simpleName}")
+        }
+        val depth = depthResult.getOrNull() ?: return
+        state.depthCheckCount.incrementAndGet()
+        state.depthLatencyTotalMs.addAndGet(depth.latencyMs)
+        state.latestDepthRef.set(System.currentTimeMillis() to depth)
+        val depthAlert = DepthAnalyzer.toSpatialAlert(depth)
+        val stabilizedDepth = stabilizeSpatialAlert(depthAlert, trackingId = null, minFramesOverride = 2)
+        val nowDepth = System.currentTimeMillis()
+        val recentObjectAlert = (nowDepth - state.lastLocalAlertAtMsRef.get()) < 1_000L
+        if (stabilizedDepth == null || !stabilizedDepth.isUrgent || recentObjectAlert) return
+
+        state.localUrgentCount.incrementAndGet()
+        val alertKey = "${stabilizedDepth.label.lowercase()}-${stabilizedDepth.direction.name}"
+        val currDist = stabilizedDepth.distanceM
+        val prevDist = state.lastLocalDistRef.get()
+        val jumpedCloser = prevDist != null && currDist != null && (prevDist - currDist) >= 0.5f
+        val sameAlert = alertKey == state.lastLocalKeyRef.get() && !jumpedCloser
+        val cooldownMs = if (sameAlert) 2_500L else 1_100L
+        if (nowDepth - state.lastLocalAlertAtMsRef.get() < cooldownMs) return
+
+        emitObstacleDepthAlert(jobScope, ctx, config, state, depth, stabilizedDepth, alertKey, nowDepth)
+    }
+
+    private suspend fun emitObstacleDepthAlert(
+        jobScope: CoroutineScope,
+        ctx: UniversalAppContext,
+        config: ObstacleRunConfig,
+        state: ObstacleRunState,
+        depth: DepthEstimate,
+        stabilizedDepth: SpatialAlert,
+        alertKey: String,
+        nowDepth: Long,
+    ) {
+        val message = formatSpatialWarning(stabilizedDepth, config.cantonese)
+        val currDist = stabilizedDepth.distanceM
+        val dirTag = formatDirectionTag(stabilizedDepth.direction, config.cantonese)
+        val distLog = currDist?.let { "%.1fm".format(it) } ?: "?"
+        val displayText = "DEPTH (${depth.latencyMs} ms, $dirTag, $distLog): $message"
+        val urgentHaptic = stabilizedDepth.distanceLevel == DistanceLevel.CLOSE ||
+            stabilizedDepth.label.equals("drop_off", ignoreCase = true)
+        if (quietObstacleEnabled(ctx.settings)) {
+            if (ctx.client.capabilities.canDisplayText) {
+                ctx.client.display(displayText, DisplayOptions())
+            }
+            state.lastLocalKeyRef.set(alertKey)
+            state.lastLocalDistRef.set(currDist)
+            state.lastLocalAlertAtMsRef.set(nowDepth)
+            state.hadObstacleOrJustStartedRef.set(true)
+            jobScope.launch {
+                AndroidSpatialAudioPlayer.playDirectionalBeep(
+                    pan = stabilizedDepth.pan,
+                    urgent = urgentHaptic,
+                )
+            }
+            triggerObstacleHaptic(ctx, urgentDouble = urgentHaptic)
+            ctx.log(
+                "DEPTH [QUIET] (${depth.latencyMs} ms, dir=${stabilizedDepth.direction}, dist=$distLog, flat=${depth.isFlatCloseSurface}): $message"
+            )
+            return
+        }
+        val dispatched = dispatchSpeech(
+            scope = jobScope,
+            ctx = ctx,
+            text = message,
+            priority = SpeechPriority.URGENT,
+            displayText = displayText,
+            speechRate = 1.15f,
+        )
+        if (dispatched) {
+            state.lastLocalKeyRef.set(alertKey)
+            state.lastLocalDistRef.set(currDist)
+            state.lastLocalAlertAtMsRef.set(nowDepth)
+            state.hadObstacleOrJustStartedRef.set(true)
+            triggerObstacleHaptic(ctx, urgentDouble = urgentHaptic)
+            ctx.log(
+                "DEPTH (${depth.latencyMs} ms, dir=${stabilizedDepth.direction}, dist=$distLog, flat=${depth.isFlatCloseSurface}): $message"
+            )
+        }
+    }
+
+    private fun maybeLaunchObstacleCloudCheck(
+        scope: CoroutineScope,
+        ctx: UniversalAppContext,
+        config: ObstacleRunConfig,
+        state: ObstacleRunState,
+        frameBytes: ByteArray,
+    ) {
+        val now = System.currentTimeMillis()
+        val model = config.selectedDetectionModel
+        if (model == DetectionModel.MLKIT ||
+            model == DetectionModel.YOLO ||
+            model == DetectionModel.YOLO_OPEN_VOCAB ||
+            model == DetectionModel.FAST_LITE ||
+            model == DetectionModel.BALANCED_LITE2 ||
+            config.aiConfig.apiKey.isBlank() ||
+            state.cloudJob?.isActive == true ||
+            now - state.lastCloudStartedAtMs < 3_500L
+        ) {
+            return
+        }
+        state.lastCloudStartedAtMs = now
+        state.cloudJob = scope.launch {
+            runObstacleCloudCheck(sessionScope = scope, jobScope = this, ctx = ctx, config = config, state = state, frameBytes = frameBytes)
+        }
+    }
+
+    private suspend fun runObstacleCloudCheck(
+        sessionScope: CoroutineScope,
+        jobScope: CoroutineScope,
+        ctx: UniversalAppContext,
+        config: ObstacleRunConfig,
+        state: ObstacleRunState,
+        frameBytes: ByteArray,
+    ) {
+        val result = VisionAiClient.analyzeImage(
+            config = config.aiConfig,
+            jpegBytes = frameBytes,
+            systemPrompt = config.systemPrompt,
+            userPrompt = config.userPrompt,
+            maxTokens = 512,
+            detail = "low",
+            maxWidth = 384,
+        )
+        result.fold(
+            onSuccess = { res ->
+                handleObstacleCloudSuccess(
+                    sessionScope = sessionScope,
+                    jobScope = jobScope,
+                    ctx = ctx,
+                    config = config,
+                    state = state,
+                    answer = res.text.trim(),
+                    latencyMs = res.latencyMs,
+                    resolvedModel = res.resolvedModel,
+                )
+            },
+            onFailure = { err ->
+                handleObstacleCloudFailure(jobScope, ctx, config, state, err)
+            },
+        )
+    }
+
+    private suspend fun handleObstacleCloudSuccess(
+        sessionScope: CoroutineScope,
+        jobScope: CoroutineScope,
+        ctx: UniversalAppContext,
+        config: ObstacleRunConfig,
+        state: ObstacleRunState,
+        answer: String,
+        latencyMs: Long,
+        resolvedModel: String,
+    ) {
+        state.consecutiveCloudErrors.set(0)
+        val cloudNum = state.cloudCheckCount.incrementAndGet()
+        state.cloudLatencyTotalMs.addAndGet(latencyMs)
+        val isSafe = answer.equals("SAFE", ignoreCase = true) ||
+            answer.startsWith("SAFE", ignoreCase = true) ||
+            answer == "安全"
+        ctx.log("Cloud VLM #$cloudNum ($latencyMs ms, $resolvedModel): $answer")
+
+        val currentNow = System.currentTimeMillis()
+        val recentLocalAlert = (currentNow - state.lastLocalAlertAtMsRef.get()) < 1_500L
+        if (isSafe) {
+            val curLocalCount = state.localCheckCount.get()
+            val avgLocal = if (curLocalCount > 0) state.localLatencyTotalMs.get() / curLocalCount else 0L
+            val clearText = if (config.cantonese) {
+                "前方安全 (本機 ${avgLocal}ms / 雲端 ${latencyMs}ms)"
+            } else {
+                "Path clear (Local ${avgLocal}ms / Cloud ${latencyMs}ms)"
+            }
+            maybeAnnounceSafe(sessionScope, ctx, config, state, clearText, throttleDisplay = false)
+            return
+        }
+
+        val isRepeat = answer.equals(state.lastCloudWarning, ignoreCase = true) &&
+            (currentNow - state.lastCloudWarningAtMs) < 5_000L
+        if (isRepeat || recentLocalAlert) return
+
+        if (quietObstacleEnabled(ctx.settings)) {
+            if (ctx.client.capabilities.canDisplayText) {
+                ctx.client.display(answer, DisplayOptions())
+            }
+            state.lastCloudWarning = answer
+            state.lastCloudWarningAtMs = currentNow
+            state.hadObstacleOrJustStartedRef.set(true)
+            jobScope.launch {
+                AndroidSpatialAudioPlayer.playDirectionalBeep(
+                    pan = 0f,
+                    urgent = true,
+                )
+            }
+            triggerObstacleHaptic(ctx, urgentDouble = false)
+            ctx.log("Cloud VLM [QUIET]: $answer")
+            return
+        }
+        val dispatched = dispatchSpeech(
+            scope = jobScope,
+            ctx = ctx,
+            text = answer,
+            priority = SpeechPriority.URGENT,
+            displayText = answer,
+            speechRate = 1.15f,
+        )
+        if (dispatched) {
+            state.lastCloudWarning = answer
+            state.lastCloudWarningAtMs = currentNow
+            state.hadObstacleOrJustStartedRef.set(true)
+        } else {
+            ctx.log("Cloud VLM warning (speech skipped): $answer")
+        }
+    }
+
+    private fun handleObstacleCloudFailure(
+        jobScope: CoroutineScope,
+        ctx: UniversalAppContext,
+        config: ObstacleRunConfig,
+        state: ObstacleRunState,
+        err: Throwable,
+    ) {
+        ctx.log("Cloud VLM error: ${err.message ?: err::class.simpleName}")
+        val errCount = state.consecutiveCloudErrors.incrementAndGet()
+        if (config.selectedDetectionModel == DetectionModel.VISION_AI &&
+            config.useOfflineFallback &&
+            errCount >= 2 &&
+            state.runtimeFallbackToOffline.compareAndSet(false, true)
+        ) {
+            val fallbackMsg = if (config.cantonese) {
+                "網絡中斷，已自動切換至離線障礙偵測。"
+            } else {
+                "Network lost, switched to offline obstacle mode."
+            }
+            ctx.log("Obstacle mode: switching to offline fallback after $errCount cloud errors")
+            dispatchSpeech(
+                scope = jobScope,
+                ctx = ctx,
+                text = fallbackMsg,
+                priority = SpeechPriority.URGENT,
+                displayText = fallbackMsg,
+            )
         }
     }
 
@@ -3118,13 +3492,11 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             )
             return LocalObstacleStepResult()
         }
-        val localBackendModel = when {
-            fallbackOfflineActive -> DetectionModel.BALANCED_LITE2
-            selectedDetectionModel == DetectionModel.MLKIT -> DetectionModel.MLKIT
-            perfMode == "fast_depth" -> DetectionModel.FAST_LITE
-            perfMode == "high_accuracy" -> DetectionModel.YOLO_OPEN_VOCAB
-            else -> DetectionModel.BALANCED_LITE2
-        }
+        val localBackendModel = selectLocalBackendModel(
+            fallbackOfflineActive = fallbackOfflineActive,
+            selectedDetectionModel = selectedDetectionModel,
+            perfMode = perfMode,
+        )
         val localResult = ctx.client.detectorExtraction(
             frameBytes,
             obstacleOptions.copy(
@@ -3347,30 +3719,20 @@ class BlindHelperEntry : UniversalAppEntrySimple {
 
     private suspend fun cleanupObstacleRun(
         ctx: UniversalAppContext,
-        frameChannel: Channel<Pair<Long, ByteArray>>,
-        depthJob: Job?,
-        cloudJob: Job?,
-        photoFallbackJob: Job?,
-        collectorJob: Job?,
-        session: VideoStreamSession?,
-        modeStartMs: Long,
-        approachTracker: ApproachTracker,
-        perfMode: String,
-        obstacleSensitivity: Float,
-        localCheckCount: Int,
-        localLatencyTotalMs: Long,
-        localUrgentCount: Int,
-        depthCheckCount: Int,
-        depthLatencyTotalMs: Long,
-        cloudCheckCount: Int,
-        cloudLatencyTotalMs: Long,
+        config: ObstacleRunConfig,
+        state: ObstacleRunState,
     ) {
-        frameChannel.close()
+        val depthJob = state.depthJob
+        val cloudJob = state.cloudJob
+        val session = state.session
+        val finalState = state.finalState
+        val detectorAcquired = state.detectorAcquired
+        state.frameChannel.close()
         depthJob?.cancel()
         cloudJob?.cancel()
         cancelActiveSpeech()
-        photoFallbackJob?.cancel()
-        collectorJob?.cancel()
+        state.photoFallbackJob?.cancel()
+        state.collectorJob?.cancel()
         withContext(NonCancellable) {
             session?.let {
                 runCatching { it.stop() }
@@ -3382,16 +3744,40 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             runCatching { withTimeoutOrNull(2_000L) { cloudJob?.join() } }
             runCatching { AndroidMotionMonitor.stop() }
                 .onFailure { err -> ctx.log("Obstacle cleanup error (motion): ${err.message ?: err::class.simpleName}") }
-            runCatching { approachTracker.clear() }
+            runCatching { state.approachTracker.clear() }
                 .onFailure { err -> ctx.log("Obstacle cleanup error (tracker): ${err.message ?: err::class.simpleName}") }
-            runCatching { AndroidObjectDetector.close() }
-                .onFailure { err -> ctx.log("Obstacle cleanup error (detector): ${err.message ?: err::class.simpleName}") }
+            if (detectorAcquired) {
+                if (depthJob?.isActive == true) {
+                    ctx.log("Obstacle cleanup: depthJob still active after timeout; deferring detector close")
+                    depthJob.invokeOnCompletion {
+                        releaseDetectorSession(requestClose = true) { err ->
+                            ctx.log("Obstacle cleanup error (deferred detector close): ${err.message ?: err::class.simpleName}")
+                        }
+                    }
+                } else {
+                    releaseDetectorSession(requestClose = true) { err ->
+                        ctx.log("Obstacle cleanup error (detector): ${err.message ?: err::class.simpleName}")
+                    }
+                }
+            }
             latestDetections.set(0L to emptyList())
             synchronized(spatialTracks) { spatialTracks.clear() }
-            activeVideoSession = null
-            obstacleJob = null
-            obstacleState = ObstacleModeState.IDLE
-            val elapsedMs = (System.currentTimeMillis() - modeStartMs).coerceAtLeast(1L)
+            obstacleStateMutex.withLock {
+                if (obstacleJob === state.myJob) {
+                    activeVideoSession = null
+                    obstacleJob = null
+                    obstacleState = finalState
+                }
+            }
+            val localCheckCount = state.localCheckCount.get()
+            val localLatencyTotalMs = state.localLatencyTotalMs.get()
+            val localUrgentCount = state.localUrgentCount.get()
+            val depthCheckCount = state.depthCheckCount.get()
+            val depthLatencyTotalMs = state.depthLatencyTotalMs.get()
+            val cloudCheckCount = state.cloudCheckCount.get()
+            val cloudLatencyTotalMs = state.cloudLatencyTotalMs.get()
+            val obstacleSensitivity = effectiveObstacleSensitivity(config.baseObstacleSensitivity)
+            val elapsedMs = (System.currentTimeMillis() - state.modeStartMs).coerceAtLeast(1L)
             val elapsedSecTenths = (elapsedMs / 100L) / 10.0
             val localFpsTenths = ((localCheckCount * 10_000L) / elapsedMs) / 10.0
             val avgLocalMs = if (localCheckCount > 0) localLatencyTotalMs / localCheckCount else 0L
@@ -3399,7 +3785,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             val avgCloudMs = if (cloudCheckCount > 0) cloudLatencyTotalMs / cloudCheckCount else 0L
             val sourceMode = if (session != null) "stream" else "photo-fallback"
             ctx.log(
-                "Hybrid obstacle summary (${elapsedSecTenths}s, $sourceMode, perf=$perfMode, sens=${"%.1f".format(obstacleSensitivity)}x): " +
+                "Hybrid obstacle summary (${elapsedSecTenths}s, $sourceMode, perf=${config.perfMode}, sens=${formatSensitivity(obstacleSensitivity)}x): " +
                     "Local=$localCheckCount checks (~${localFpsTenths} FPS, avg ${avgLocalMs} ms, $localUrgentCount urgent), " +
                     "Depth=$depthCheckCount checks (avg ${avgDepthMs} ms), " +
                     "Cloud=$cloudCheckCount checks (avg ${avgCloudMs} ms)"
@@ -3414,26 +3800,21 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         override suspend fun run(ctx: UniversalAppContext): Result<Unit> {
             val language = modelLanguage(ctx.settings)
             val cantonese = LanguageHelper.isCantoneseModelLanguage(language)
-            val stopped = obstacleStateMutex.withLock {
+            val jobToStop: Job? = obstacleStateMutex.withLock {
                 val job = obstacleJob
                 if (obstacleState == ObstacleModeState.IDLE ||
                     obstacleState == ObstacleModeState.FAILED ||
                     obstacleState == ObstacleModeState.STOPPING ||
                     job == null
                 ) {
-                    false
+                    null
                 } else {
                     obstacleState = ObstacleModeState.STOPPING
-                    job.cancel()
-                    job.join()
-                    activeVideoSession = null
-                    obstacleJob = null
-                    obstacleState = ObstacleModeState.IDLE
-                    true
+                    job
                 }
             }
 
-            if (!stopped) {
+            if (jobToStop == null) {
                 val msg = if (cantonese) {
                     "障礙物偵測未開啟。"
                 } else {
@@ -3441,6 +3822,18 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 }
                 announce(ctx, msg)
                 return Result.success(Unit)
+            }
+
+            jobToStop.cancel()
+            jobToStop.join()
+            obstacleStateMutex.withLock {
+                if (obstacleJob === jobToStop) {
+                    activeVideoSession = null
+                    obstacleJob = null
+                    if (obstacleState == ObstacleModeState.STOPPING) {
+                        obstacleState = ObstacleModeState.IDLE
+                    }
+                }
             }
 
             val stoppedMsg = if (cantonese) {
@@ -3735,5 +4128,30 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         const val KEY_AUTO_CONNECT = "blind_helper_auto_connect"
         const val KEY_QUIET_OBSTACLE = "blind_helper_quiet_obstacle"
         const val KEY_DOC_FRAMING = "blind_helper_doc_framing"
+
+        private val FOLLOW_UP_PREFIX_REGEX =
+            Regex("^(?:follow[- ]?up|ask again|追問)[\\s:：,，.。]*", RegexOption.IGNORE_CASE)
+
+        internal fun formatSensitivity(value: Float): String =
+            "%.1f".format(Locale.US, value.coerceIn(0.5f, 2.0f))
+
+        internal fun selectLocalBackendModel(
+            fallbackOfflineActive: Boolean,
+            selectedDetectionModel: DetectionModel,
+            perfMode: String,
+        ): DetectionModel = when {
+            fallbackOfflineActive -> DetectionModel.BALANCED_LITE2
+            selectedDetectionModel == DetectionModel.MLKIT -> DetectionModel.MLKIT
+            selectedDetectionModel == DetectionModel.YOLO -> DetectionModel.YOLO
+            perfMode == "fast_depth" -> DetectionModel.FAST_LITE
+            perfMode == "high_accuracy" -> DetectionModel.YOLO_OPEN_VOCAB
+            else -> DetectionModel.BALANCED_LITE2
+        }
+
+        internal fun extractFollowUpPrompt(targetObject: String?, rawQuestion: String): String {
+            val candidate = targetObject?.trim()?.takeIf { it.isNotEmpty() }
+                ?: rawQuestion.trim().replace(FOLLOW_UP_PREFIX_REGEX, "")
+            return candidate.trim(' ', ':', '：', ',', '，', '.', '。', '?', '？')
+        }
     }
 }

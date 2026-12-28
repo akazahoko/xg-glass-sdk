@@ -1051,8 +1051,8 @@ class VisionAssistCoreTest {
         assertEquals(AssistMode.REPEAT_LAST, IntentParser.parse("講多次").mode)
         assertEquals(AssistMode.REPEAT_LAST, IntentParser.parse("再講一次").mode)
         assertEquals(AssistMode.REPEAT_LAST, IntentParser.parse("重讀").mode)
+        assertEquals(AssistMode.REPEAT_LAST, IntentParser.parse("repeat that").mode)
         // Existing RETRY behavior preserved
-        assertEquals(AssistMode.RETRY, IntentParser.parse("repeat that").mode)
         assertEquals(AssistMode.RETRY, IntentParser.parse("try again").mode)
         assertEquals(AssistMode.RETRY, IntentParser.parse("wrong answer, retake").mode)
 
@@ -1286,5 +1286,81 @@ class VisionAssistCoreTest {
         val mixedRes = assertNotNull(ColorIdentifierMath.identifyFromArgbPixels(mixed, w, h))
         assertEquals("blue", mixedRes.englishName)
         assertEquals("#0000FF", mixedRes.hexApprox)
+    }
+
+    @Test
+    fun `intent parser handles quiet mode negations without enabling quiet mode`() {
+        for (phrase in listOf(
+            "turn off quiet mode",
+            "disable silent mode",
+            "exit quiet mode",
+            "stop haptic only",
+            "關閉靜音模式",
+            "熄靜音模式",
+            "唔要震動模式",
+            "停震動模式",
+        )) {
+            val parsed = IntentParser.parse(phrase)
+            assertEquals(AssistMode.SET_QUIET_MODE, parsed.mode, "Expected SET_QUIET_MODE for '$phrase'")
+            assertEquals(false, parsed.quietMode, "Expected quietMode=false for '$phrase'")
+        }
+        val quietObstacle = IntentParser.parse("quiet obstacle mode")
+        assertEquals(AssistMode.SET_QUIET_MODE, quietObstacle.mode)
+        assertEquals(true, quietObstacle.quietMode)
+    }
+
+    @Test
+    fun `intent parser avoids shadowing across domain, follow up, sensitivity, and help queries`() {
+        assertEquals(AssistMode.REPEAT_LAST, IntentParser.parse("repeat that").mode)
+        assertEquals(AssistMode.CHECK_EXPIRY, IntentParser.parse("read this medicine label").mode)
+        assertEquals(AssistMode.CHECK_EXPIRY, IntentParser.parse("讀出到期日").mode)
+        assertEquals(AssistMode.CHECK_EXPIRY, IntentParser.parse("描述藥樽").mode)
+        assertEquals(AssistMode.CHECK_CURRENCY, IntentParser.parse("read this price tag").mode)
+        assertEquals(AssistMode.CHECK_CURRENCY, IntentParser.parse("讀出銀紙").mode)
+        assertEquals(AssistMode.CHECK_CURRENCY, IntentParser.parse("呢個係咩價錢").mode)
+        assertEquals(AssistMode.CHECK_CROSSWALK, IntentParser.parse("describe the traffic light").mode)
+        assertEquals(AssistMode.CHECK_CROSSWALK, IntentParser.parse("what color is this traffic light?").mode)
+
+        val followUpColor = IntentParser.parse("follow up: what color is it?")
+        assertEquals(AssistMode.FOLLOW_UP, followUpColor.mode)
+        assertEquals("what color is it?", followUpColor.targetObject)
+
+        val followUpDoor = IntentParser.parse("follow up: where is the door?")
+        assertEquals(AssistMode.FOLLOW_UP, followUpDoor.mode)
+        assertEquals("where is the door?", followUpDoor.targetObject)
+
+        val followUpYue = IntentParser.parse("追問有冇過期？")
+        assertEquals(AssistMode.FOLLOW_UP, followUpYue.mode)
+        assertEquals("有冇過期？", followUpYue.targetObject)
+
+        val followUpYueFind = IntentParser.parse("追問你搵到咩")
+        assertEquals(AssistMode.FOLLOW_UP, followUpYueFind.mode)
+        assertEquals("你搵到咩", followUpYueFind.targetObject)
+
+        val tooSensitive = IntentParser.parse("too sensitive")
+        assertEquals(AssistMode.SET_SENSITIVITY, tooSensitive.mode)
+        assertEquals(0.7f, assertNotNull(tooSensitive.sensitivity), 0.001f)
+
+        val helpCross = IntentParser.parse("can you help me cross?")
+        assertEquals(AssistMode.ASK_QA, helpCross.mode)
+
+        // Single-char 搵 inside unrelated Cantonese sentence must not falsely trigger FIND_OBJECT
+        assertEquals(AssistMode.ASK_QA, IntentParser.parse("你搵到咩").mode)
+    }
+
+    @Test
+    fun `object locator parser avoids substring false match between cart and car`() {
+        val carOnly = listOf(DetectedItem("car", 0.9f, BoundingBoxNorm(0.20f, 0.30f, 0.60f, 0.80f)))
+        assertNull(ObjectLocatorParser.matchLocalItem(carOnly, "cart"))
+
+        val cartOnly = listOf(DetectedItem("cart", 0.9f, BoundingBoxNorm(0.20f, 0.30f, 0.60f, 0.80f)))
+        assertNull(ObjectLocatorParser.matchLocalItem(cartOnly, "car"))
+
+        val both = listOf(
+            DetectedItem("car", 0.95f, BoundingBoxNorm(0.10f, 0.20f, 0.40f, 0.70f)),
+            DetectedItem("cart", 0.70f, BoundingBoxNorm(0.50f, 0.30f, 0.80f, 0.80f)),
+        )
+        assertEquals("cart", assertNotNull(ObjectLocatorParser.matchLocalItem(both, "cart")).label)
+        assertEquals("car", assertNotNull(ObjectLocatorParser.matchLocalItem(both, "car")).label)
     }
 }

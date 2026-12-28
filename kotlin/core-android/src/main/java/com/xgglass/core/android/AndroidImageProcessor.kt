@@ -29,108 +29,119 @@ object AndroidImageProcessor {
         val original = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size)
             ?: return@withContext null
         try {
-            val box = options.box
-            val cropW: Int
-            val cropH: Int
-            val startX: Int
-            val startY: Int
-            if (box != null) {
-                startX = (box.left * original.width).toInt().coerceIn(0, original.width - 1)
-                startY = (box.top * original.height).toInt().coerceIn(0, original.height - 1)
-                cropW = ((box.right - box.left) * original.width).toInt()
-                    .coerceIn(1, original.width - startX)
-                cropH = ((box.bottom - box.top) * original.height).toInt()
-                    .coerceIn(1, original.height - startY)
+            val rotationDeg = readExifRotationDegrees(jpegBytes)
+            val upright = if (rotationDeg != 0) {
+                val matrix = Matrix().apply { postRotate(rotationDeg.toFloat()) }
+                Bitmap.createBitmap(original, 0, 0, original.width, original.height, matrix, true)
             } else {
-                val fraction = options.fallbackCenterFraction.coerceIn(0.05f, 1f)
-                cropW = (original.width * fraction).toInt().coerceIn(1, original.width)
-                cropH = (original.height * fraction).toInt().coerceIn(1, original.height)
-                startX = ((original.width - cropW) / 2).coerceAtLeast(0)
-                startY = ((original.height - cropH) / 2).coerceAtLeast(0)
+                original
             }
-
-            val cropped = Bitmap.createBitmap(original, startX, startY, cropW, cropH)
             try {
-                val outW = options.targetWidth.coerceAtLeast(1)
-                val outH = (cropH * (outW.toFloat() / cropW)).toInt().coerceAtLeast(1)
-                var scaled = if ((options.superResSharpen || options.filter == LowVisionFilter.SHARPEN) && outW > cropW * 1.8f) {
-                    val midW = ((cropW + outW) / 2).coerceAtLeast(1)
-                    val midH = ((cropH + outH) / 2).coerceAtLeast(1)
-                    val mid = Bitmap.createScaledBitmap(cropped, midW, midH, true)
-                    try {
-                        Bitmap.createScaledBitmap(mid, outW, outH, true)
-                    } finally {
-                        if (mid !== cropped && mid !== original) mid.recycle()
-                    }
+                val box = options.box
+                val cropW: Int
+                val cropH: Int
+                val startX: Int
+                val startY: Int
+                if (box != null) {
+                    startX = (box.left * upright.width).toInt().coerceIn(0, upright.width - 1)
+                    startY = (box.top * upright.height).toInt().coerceIn(0, upright.height - 1)
+                    cropW = ((box.right - box.left) * upright.width).toInt()
+                        .coerceIn(1, upright.width - startX)
+                    cropH = ((box.bottom - box.top) * upright.height).toInt()
+                        .coerceIn(1, upright.height - startY)
                 } else {
-                    Bitmap.createScaledBitmap(cropped, outW, outH, true)
+                    val fraction = options.fallbackCenterFraction.coerceIn(0.05f, 1f)
+                    cropW = (upright.width * fraction).toInt().coerceIn(1, upright.width)
+                    cropH = (upright.height * fraction).toInt().coerceIn(1, upright.height)
+                    startX = ((upright.width - cropW) / 2).coerceAtLeast(0)
+                    startY = ((upright.height - cropH) / 2).coerceAtLeast(0)
                 }
-                try {
-                    fun swap(next: Bitmap) {
-                        if (next !== scaled) {
-                            if (scaled !== cropped && scaled !== original) scaled.recycle()
-                            scaled = next
-                        }
-                    }
 
-                    when (options.filter) {
-                        LowVisionFilter.NORMAL -> {
-                            if (options.enhanceContrast) {
-                                swap(applyColorMatrix(scaled, contrastMatrix(contrast = 1.25f, saturation = 1.05f)))
+                val cropped = Bitmap.createBitmap(upright, startX, startY, cropW, cropH)
+                try {
+                    val outW = options.targetWidth.coerceAtLeast(1)
+                    val outH = (cropH * (outW.toFloat() / cropW)).toInt().coerceAtLeast(1)
+                    var scaled = if ((options.superResSharpen || options.filter == LowVisionFilter.SHARPEN) && outW > cropW * 1.8f) {
+                        val midW = ((cropW + outW) / 2).coerceAtLeast(1)
+                        val midH = ((cropH + outH) / 2).coerceAtLeast(1)
+                        val mid = Bitmap.createScaledBitmap(cropped, midW, midH, true)
+                        try {
+                            Bitmap.createScaledBitmap(mid, outW, outH, true)
+                        } finally {
+                            if (mid !== cropped && mid !== upright && mid !== original) mid.recycle()
+                        }
+                    } else {
+                        Bitmap.createScaledBitmap(cropped, outW, outH, true)
+                    }
+                    try {
+                        fun swap(next: Bitmap) {
+                            if (next !== scaled) {
+                                if (scaled !== cropped && scaled !== upright && scaled !== original) scaled.recycle()
+                                scaled = next
                             }
-                            if (options.superResSharpen) {
+                        }
+
+                        when (options.filter) {
+                            LowVisionFilter.NORMAL -> {
+                                if (options.enhanceContrast) {
+                                    swap(applyColorMatrix(scaled, contrastMatrix(contrast = 1.25f, saturation = 1.05f)))
+                                }
+                                if (options.superResSharpen) {
+                                    swap(applyPixelFilter(scaled) { pixels, w, h ->
+                                        ImageFilterMath.applyUnsharpMask(pixels, w, h, amount = 0.55f)
+                                    })
+                                }
+                            }
+
+                            LowVisionFilter.SHARPEN -> {
+                                swap(applyColorMatrix(scaled, contrastMatrix(contrast = 1.15f, saturation = 1.0f)))
                                 swap(applyPixelFilter(scaled) { pixels, w, h ->
-                                    ImageFilterMath.applyUnsharpMask(pixels, w, h, amount = 0.55f)
+                                    ImageFilterMath.applyUnsharpMask(pixels, w, h, amount = 0.85f)
+                                })
+                            }
+
+                            LowVisionFilter.HIGH_CONTRAST -> {
+                                swap(applyColorMatrix(scaled, contrastMatrix(contrast = 1.75f, saturation = 1.0f)))
+                                swap(applyPixelFilter(scaled) { pixels, w, h ->
+                                    ImageFilterMath.applyUnsharpMask(pixels, w, h, amount = 0.65f)
+                                })
+                            }
+
+                            LowVisionFilter.INVERT -> {
+                                val invert = ColorMatrix(floatArrayOf(
+                                    -1f, 0f, 0f, 0f, 255f,
+                                    0f, -1f, 0f, 0f, 255f,
+                                    0f, 0f, -1f, 0f, 255f,
+                                    0f, 0f, 0f, 1f, 0f,
+                                )).apply {
+                                    postConcat(contrastMatrix(contrast = 1.2f, saturation = 1.0f))
+                                }
+                                swap(applyColorMatrix(scaled, invert))
+                            }
+
+                            LowVisionFilter.YELLOW_ON_BLACK -> {
+                                swap(applyPixelFilter(scaled) { pixels, _, _ ->
+                                    ImageFilterMath.applyYellowOnBlack(pixels)
                                 })
                             }
                         }
 
-                        LowVisionFilter.SHARPEN -> {
-                            swap(applyColorMatrix(scaled, contrastMatrix(contrast = 1.15f, saturation = 1.0f)))
-                            swap(applyPixelFilter(scaled) { pixels, w, h ->
-                                ImageFilterMath.applyUnsharpMask(pixels, w, h, amount = 0.85f)
-                            })
+                        ByteArrayOutputStream().use {
+                            scaled.compress(
+                                Bitmap.CompressFormat.JPEG,
+                                options.jpegQuality.coerceIn(1, 100),
+                                it,
+                            )
+                            it.toByteArray()
                         }
-
-                        LowVisionFilter.HIGH_CONTRAST -> {
-                            swap(applyColorMatrix(scaled, contrastMatrix(contrast = 1.75f, saturation = 1.0f)))
-                            swap(applyPixelFilter(scaled) { pixels, w, h ->
-                                ImageFilterMath.applyUnsharpMask(pixels, w, h, amount = 0.65f)
-                            })
-                        }
-
-                        LowVisionFilter.INVERT -> {
-                            val invert = ColorMatrix(floatArrayOf(
-                                -1f, 0f, 0f, 0f, 255f,
-                                0f, -1f, 0f, 0f, 255f,
-                                0f, 0f, -1f, 0f, 255f,
-                                0f, 0f, 0f, 1f, 0f,
-                            )).apply {
-                                postConcat(contrastMatrix(contrast = 1.2f, saturation = 1.0f))
-                            }
-                            swap(applyColorMatrix(scaled, invert))
-                        }
-
-                        LowVisionFilter.YELLOW_ON_BLACK -> {
-                            swap(applyPixelFilter(scaled) { pixels, _, _ ->
-                                ImageFilterMath.applyYellowOnBlack(pixels)
-                            })
-                        }
-                    }
-
-                    ByteArrayOutputStream().use {
-                        scaled.compress(
-                            Bitmap.CompressFormat.JPEG,
-                            options.jpegQuality.coerceIn(1, 100),
-                            it,
-                        )
-                        it.toByteArray()
+                    } finally {
+                        if (scaled !== cropped && scaled !== upright && scaled !== original) scaled.recycle()
                     }
                 } finally {
-                    if (scaled !== cropped && scaled !== original) scaled.recycle()
+                    if (cropped !== upright && cropped !== original) cropped.recycle()
                 }
             } finally {
-                if (cropped !== original) cropped.recycle()
+                if (upright !== original) upright.recycle()
             }
         } finally {
             original.recycle()
@@ -191,11 +202,11 @@ object AndroidImageProcessor {
         }
     }
 
-    fun identifyCenterColor(jpegBytes: ByteArray): ColorResult? {
-        if (jpegBytes.isEmpty()) return null
+    suspend fun identifyCenterColor(jpegBytes: ByteArray): ColorResult? = withContext(Dispatchers.Default) {
+        if (jpegBytes.isEmpty()) return@withContext null
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
         var sample = 1
         while (bounds.outWidth / sample > 128 || bounds.outHeight / sample > 128) {
             sample *= 2
@@ -205,70 +216,76 @@ object AndroidImageProcessor {
             0,
             jpegBytes.size,
             BitmapFactory.Options().apply { inSampleSize = sample },
-        ) ?: return null
-        val rotationDeg = readExifRotationDegrees(jpegBytes)
-        val upright = if (rotationDeg != 0) {
-            val matrix = Matrix().apply { postRotate(rotationDeg.toFloat()) }
-            Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
-        } else {
-            decoded
-        }
-        return try {
-            val w = upright.width
-            val h = upright.height
-            if (w <= 0 || h <= 0) return null
-            val pixels = IntArray(w * h)
-            upright.getPixels(pixels, 0, w, 0, 0, w, h)
-            ColorIdentifierMath.identifyFromArgbPixels(pixels, w, h)
+        ) ?: return@withContext null
+        try {
+            val rotationDeg = readExifRotationDegrees(jpegBytes)
+            val upright = if (rotationDeg != 0) {
+                val matrix = Matrix().apply { postRotate(rotationDeg.toFloat()) }
+                Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+            } else {
+                decoded
+            }
+            try {
+                val w = upright.width
+                val h = upright.height
+                if (w <= 0 || h <= 0) return@withContext null
+                val pixels = IntArray(w * h)
+                upright.getPixels(pixels, 0, w, 0, 0, w, h)
+                ColorIdentifierMath.identifyFromArgbPixels(pixels, w, h)
+            } finally {
+                if (upright !== decoded) upright.recycle()
+            }
         } finally {
-            if (upright !== decoded) upright.recycle()
             decoded.recycle()
         }
     }
 
-    fun cropCenterForItem(jpegBytes: ByteArray): ByteArray {
-        if (jpegBytes.isEmpty()) return jpegBytes
+    suspend fun cropCenterForItem(jpegBytes: ByteArray): ByteArray = withContext(Dispatchers.Default) {
+        if (jpegBytes.isEmpty()) return@withContext jpegBytes
         val original = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size)
-            ?: return jpegBytes
-        val rotationDeg = readExifRotationDegrees(jpegBytes)
-        val upright = if (rotationDeg != 0) {
-            val matrix = Matrix().apply { postRotate(rotationDeg.toFloat()) }
-            Bitmap.createBitmap(original, 0, 0, original.width, original.height, matrix, true)
-        } else {
-            original
-        }
-        return try {
-            val cropW = (upright.width * 0.55f).toInt().coerceIn(1, upright.width)
-            val cropH = (upright.height * 0.55f).toInt().coerceIn(1, upright.height)
-            val startX = ((upright.width - cropW) / 2).coerceAtLeast(0)
-            val startY = ((upright.height - cropH) / 2).coerceAtLeast(0)
-            val cropped = Bitmap.createBitmap(upright, startX, startY, cropW, cropH)
+            ?: return@withContext jpegBytes
+        try {
+            val rotationDeg = readExifRotationDegrees(jpegBytes)
+            val upright = if (rotationDeg != 0) {
+                val matrix = Matrix().apply { postRotate(rotationDeg.toFloat()) }
+                Bitmap.createBitmap(original, 0, 0, original.width, original.height, matrix, true)
+            } else {
+                original
+            }
             try {
-                val maxDim = maxOf(cropped.width, cropped.height)
-                val scaled = if (maxDim > 800) {
-                    val scale = 800f / maxDim.toFloat()
-                    val targetW = (cropped.width * scale).toInt().coerceIn(1, 800)
-                    val targetH = (cropped.height * scale).toInt().coerceIn(1, 800)
-                    Bitmap.createScaledBitmap(cropped, targetW, targetH, true)
-                } else {
-                    cropped
-                }
+                val cropW = (upright.width * 0.55f).toInt().coerceIn(1, upright.width)
+                val cropH = (upright.height * 0.55f).toInt().coerceIn(1, upright.height)
+                val startX = ((upright.width - cropW) / 2).coerceAtLeast(0)
+                val startY = ((upright.height - cropH) / 2).coerceAtLeast(0)
+                val cropped = Bitmap.createBitmap(upright, startX, startY, cropW, cropH)
                 try {
-                    val encoded = ByteArrayOutputStream().use { out ->
-                        scaled.compress(Bitmap.CompressFormat.JPEG, 85, out)
-                        out.toByteArray()
+                    val maxDim = maxOf(cropped.width, cropped.height)
+                    val scaled = if (maxDim > 800) {
+                        val scale = 800f / maxDim.toFloat()
+                        val targetW = (cropped.width * scale).toInt().coerceIn(1, 800)
+                        val targetH = (cropped.height * scale).toInt().coerceIn(1, 800)
+                        Bitmap.createScaledBitmap(cropped, targetW, targetH, true)
+                    } else {
+                        cropped
                     }
-                    if (encoded.isNotEmpty()) encoded else jpegBytes
+                    try {
+                        val encoded = ByteArrayOutputStream().use { out ->
+                            scaled.compress(Bitmap.CompressFormat.JPEG, 85, out)
+                            out.toByteArray()
+                        }
+                        if (encoded.isNotEmpty()) encoded else jpegBytes
+                    } finally {
+                        if (scaled !== cropped && scaled !== upright && scaled !== original) {
+                            scaled.recycle()
+                        }
+                    }
                 } finally {
-                    if (scaled !== cropped && scaled !== upright && scaled !== original) {
-                        scaled.recycle()
-                    }
+                    if (cropped !== upright && cropped !== original) cropped.recycle()
                 }
             } finally {
-                if (cropped !== upright && cropped !== original) cropped.recycle()
+                if (upright !== original) upright.recycle()
             }
         } finally {
-            if (upright !== original) upright.recycle()
             original.recycle()
         }
     }
@@ -287,11 +304,11 @@ object AndroidImageProcessor {
         }.getOrDefault(0)
     }
 
-    private fun hasExifApp1(jpegBytes: ByteArray): Boolean {
+    internal fun hasExifApp1(jpegBytes: ByteArray): Boolean {
         if (jpegBytes.size < 4 || (jpegBytes[0].toInt() and 0xFF) != 0xFF || (jpegBytes[1].toInt() and 0xFF) != 0xD8) {
             return false
         }
-        val limit = minOf(jpegBytes.size - 1, 128)
+        val limit = jpegBytes.size - 1
         var i = 2
         while (i < limit) {
             if ((jpegBytes[i].toInt() and 0xFF) != 0xFF) break
@@ -302,6 +319,10 @@ object AndroidImageProcessor {
             }
             if (marker == 0xE1) return true
             if (marker == 0xDA || marker == 0xD9) return false
+            if (marker == 0x01 || marker in 0xD0..0xD7) {
+                i += 2
+                continue
+            }
             if (i + 3 >= jpegBytes.size) return false
             val segLen = ((jpegBytes[i + 2].toInt() and 0xFF) shl 8) or (jpegBytes[i + 3].toInt() and 0xFF)
             if (segLen < 2) return false

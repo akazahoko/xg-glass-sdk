@@ -10,6 +10,7 @@ class ConversationContext(
     private val maxTurns: Int = 3,
     private val ttlMs: Long = 60_000L,
 ) {
+    private val lock = NonSuspendingLock()
     private var imageBytes: ByteArray? = null
     private val turns: MutableList<ConversationTurn> = mutableListOf()
 
@@ -18,7 +19,7 @@ class ConversationContext(
         userPrompt: String,
         assistantReply: String,
         nowMs: Long,
-    ) {
+    ) = lock.withLock {
         pruneExpired(nowMs)
         val currentImage = imageBytes
         if (currentImage == null || !currentImage.contentEquals(jpegBytes)) {
@@ -27,7 +28,7 @@ class ConversationContext(
         }
         if (maxTurns <= 0) {
             turns.clear()
-            return
+            return@withLock
         }
         turns.add(ConversationTurn(userPrompt = userPrompt, assistantReply = assistantReply, timestampMs = nowMs))
         while (turns.size > maxTurns) {
@@ -35,22 +36,22 @@ class ConversationContext(
         }
     }
 
-    fun activeImageBytes(nowMs: Long): ByteArray? {
+    fun activeImageBytes(nowMs: Long): ByteArray? = lock.withLock {
         pruneExpired(nowMs)
-        return imageBytes?.copyOf()
+        imageBytes?.copyOf()
     }
 
-    fun activeHistory(nowMs: Long): List<Pair<String, String>> {
+    fun activeHistory(nowMs: Long): List<Pair<String, String>> = lock.withLock {
         pruneExpired(nowMs)
-        return turns.map { it.userPrompt to it.assistantReply }
+        turns.map { it.userPrompt to it.assistantReply }
     }
 
-    fun hasActiveSession(nowMs: Long): Boolean {
+    fun hasActiveSession(nowMs: Long): Boolean = lock.withLock {
         pruneExpired(nowMs)
-        return imageBytes != null && turns.isNotEmpty()
+        imageBytes != null && turns.isNotEmpty()
     }
 
-    fun clear() {
+    fun clear() = lock.withLock {
         imageBytes = null
         turns.clear()
     }

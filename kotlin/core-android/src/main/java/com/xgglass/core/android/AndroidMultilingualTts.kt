@@ -53,19 +53,80 @@ object AndroidMultilingualTts {
         return withContext(Dispatchers.Main) {
             tts?.let { return@withContext it }
             suspendCancellableCoroutine { cont ->
+                val initLock = Any()
                 var engine: TextToSpeech? = null
-                engine = TextToSpeech(ctx) { status ->
-                    val inst = engine ?: return@TextToSpeech
-                    if (!cont.isActive) return@TextToSpeech
-                    if (status != TextToSpeech.SUCCESS) {
-                        runCatching { inst.shutdown() }
-                        cont.resumeWithException(IllegalStateException("TextToSpeech init failed: $status"))
-                    } else {
-                        tts = inst
-                        cont.resume(inst)
+                var pendingStatus: Int? = null
+                var settled = false
+                var cancelled = false
+
+                fun completeInit(inst: TextToSpeech, status: Int) {
+                    val shouldShutdown: Boolean
+                    val shouldResumeSuccess: Boolean
+                    val shouldResumeError: Boolean
+                    synchronized(initLock) {
+                        if (cancelled || !cont.isActive || settled) {
+                            shouldShutdown = tts !== inst
+                            shouldResumeSuccess = false
+                            shouldResumeError = false
+                        } else {
+                            settled = true
+                            if (status != TextToSpeech.SUCCESS) {
+                                shouldShutdown = true
+                                shouldResumeSuccess = false
+                                shouldResumeError = true
+                            } else {
+                                tts = inst
+                                shouldShutdown = false
+                                shouldResumeSuccess = true
+                                shouldResumeError = false
+                            }
+                        }
+                    }
+                    when {
+                        shouldResumeSuccess -> cont.resume(inst)
+                        shouldResumeError -> {
+                            runCatching { inst.shutdown() }
+                            cont.resumeWithException(IllegalStateException("TextToSpeech init failed: $status"))
+                        }
+                        shouldShutdown -> runCatching { inst.shutdown() }
                     }
                 }
-                cont.invokeOnCancellation { runCatching { engine?.shutdown() } }
+
+                val newEngine = TextToSpeech(ctx) { status ->
+                    val inst = synchronized(initLock) {
+                        val current = engine
+                        if (current == null) {
+                            pendingStatus = status
+                        }
+                        current
+                    }
+                    if (inst != null) {
+                        completeInit(inst, status)
+                    }
+                }
+                val immediateStatus = synchronized(initLock) {
+                    engine = newEngine
+                    val s = pendingStatus
+                    pendingStatus = null
+                    s
+                }
+                if (immediateStatus != null) {
+                    completeInit(newEngine, immediateStatus)
+                }
+                cont.invokeOnCancellation {
+                    val shouldShutdown = synchronized(initLock) {
+                        cancelled = true
+                        if (!settled && tts !== newEngine) {
+                            settled = true
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    if (shouldShutdown) {
+                        runCatching { newEngine.shutdown() }
+                    }
+                }
             }
         }
     }
@@ -77,14 +138,17 @@ object AndroidMultilingualTts {
             (language.equals("zh", true) && country.equals("HK", true))
     }
 
+    private fun isCantoneseTag(languageTag: String?): Boolean =
+        languageTag?.lowercase()?.let {
+            it.startsWith("yue") || it.startsWith("zh-hk") || it.startsWith("zh-hant")
+        } == true
+
     private fun selectVoice(
         engine: TextToSpeech,
         languageTag: String?,
         allowZhFallback: Boolean = false,
     ): Pair<Boolean, String> {
-        val cantonese = languageTag?.lowercase()?.let {
-            it.startsWith("yue") || it.startsWith("zh-hk") || it.startsWith("zh-hant")
-        } == true
+        val cantonese = isCantoneseTag(languageTag)
         if (!cantonese) {
             val normalizedTag = when {
                 languageTag.isNullOrBlank() || languageTag.equals("en", ignoreCase = true) -> "en-US"
@@ -152,9 +216,7 @@ object AndroidMultilingualTts {
                     if (ok && desc.isNotBlank()) Unit
                 }
             }
-            val cantonese = languageTag?.lowercase()?.let {
-                it.startsWith("yue") || it.startsWith("zh-hk")
-            } == true
+            val cantonese = isCantoneseTag(languageTag)
             if (cantonese && !available) {
                 return@withLock Result.failure(IllegalStateException("Cantonese voice data is not installed"))
             }

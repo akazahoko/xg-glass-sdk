@@ -49,53 +49,32 @@ object IntentParser {
         val sensitivity = parseSensitivity(text, lower)
         val quietMode = parseQuietMode(text, lower)
         val mode = when {
+            isPrefixedFollowUpQuery(text, lower) -> AssistMode.FOLLOW_UP
+            quietMode != null -> AssistMode.SET_QUIET_MODE
             lower.contains("stop obstacle") || lower.contains("stop warning") ||
                 text.contains("停止障礙") || text.contains("停障礙") ||
                 text.contains("關閉障礙") -> AssistMode.OBSTACLE_STOP
             lower.contains("start obstacle") || lower.contains("obstacle mode") ||
                 text.contains("開障礙") || text.contains("障礙物偵測") -> AssistMode.OBSTACLE_START
-            quietMode != null -> AssistMode.SET_QUIET_MODE
-            lower.contains("read text") || lower.contains("read this") ||
-                lower.contains("read sign") || text.contains("讀字") ||
-                text.contains("讀文字") || text.contains("讀出") -> AssistMode.OCR
             lower.contains("enlarge") || lower.contains("zoom") ||
                 lower.contains("what am i pointing") || lower.contains("what is this i'm pointing") ||
                 text.contains("放大") || text.contains("指住") ||
                 text.contains("我指緊") || text.contains("我指") -> AssistMode.ENLARGE
+            isCrosswalkQuery(text, lower) -> AssistMode.CHECK_CROSSWALK
+            isCurrencyQuery(text, lower) -> AssistMode.CHECK_CURRENCY
+            isExpiryQuery(text, lower) -> AssistMode.CHECK_EXPIRY
+            lower.contains("read text") || lower.contains("read this") ||
+                lower.contains("read sign") || text.contains("讀字") ||
+                text.contains("讀文字") || text.contains("讀出") -> AssistMode.OCR
             isIdentifyItemQuery(text, lower) -> AssistMode.IDENTIFY_ITEM
             lower.contains("describe") || lower.contains("what is in front") ||
                 lower.contains("what's in front") || text.contains("描述") ||
                 text.contains("前面有咩") -> AssistMode.DESCRIBE_SCENE
-            lower.contains("traffic light") || lower.contains("crosswalk") ||
-                lower.contains("crossing") || lower.contains("can i cross") ||
-                lower.contains("green man") || lower.contains("red light") ||
-                text.contains("紅綠燈") || text.contains("過馬路") ||
-                text.contains("斑馬線") || text.contains("綠公仔") ||
-                text.contains("紅公仔") -> AssistMode.CHECK_CROSSWALK
-            lower.contains("banknote") || lower.contains("what bill") ||
-                lower.contains("what note") || lower.contains("check money") ||
-                lower.contains("how much money") || lower.contains("currency") ||
-                lower.contains("hkd") || lower.contains("octopus") ||
-                lower.contains("price tag") || lower.contains("check price") ||
-                text.contains("銀紙") || text.contains("紙幣") ||
-                text.contains("八達通") || text.contains("睇價錢") ||
-                text.contains("幾多錢一張") -> AssistMode.CHECK_CURRENCY
-            lower.contains("expiry") || lower.contains("expiration") ||
-                lower.contains("expire") || lower.contains("best before") ||
-                lower.contains("use by") || lower.contains("medicine") ||
-                lower.contains("dosage") || text.contains("到期") ||
-                text.contains("過期") || text.contains("食用日期") ||
-                text.contains("食藥") || text.contains("藥樽") ||
-                text.contains("藥袋") -> AssistMode.CHECK_EXPIRY
-            lower.contains("find ") || lower == "find" ||
-                lower.contains("where is ") || lower.contains("locate ") ||
-                lower.contains("search for ") || lower.contains("look for ") ||
-                text.contains("幫我搵") || text.contains("邊度有") ||
-                text.contains("搵") -> AssistMode.FIND_OBJECT
-            isHelpQuery(text, lower) -> AssistMode.HELP
-            isRetryQuery(text, lower) -> AssistMode.RETRY
+            isFindObjectQuery(text, lower) -> AssistMode.FIND_OBJECT
             isRepeatLastQuery(text, lower) -> AssistMode.REPEAT_LAST
+            isRetryQuery(text, lower) -> AssistMode.RETRY
             isFollowUpQuery(text, lower) -> AssistMode.FOLLOW_UP
+            isHelpQuery(text, lower) -> AssistMode.HELP
             sensitivity != null -> AssistMode.SET_SENSITIVITY
             text.isNotBlank() -> AssistMode.ASK_QA
             else -> AssistMode.UNKNOWN
@@ -116,15 +95,65 @@ object IntentParser {
         )
     }
 
-    private fun parseQuietMode(text: String, lower: String): Boolean? = when {
-        lower.contains("voice alerts") || lower.contains("unmute obstacle") ||
-            lower.contains("normal audio") || lower.contains("loud mode") ||
-            text.contains("開返語音") || text.contains("取消靜音") -> false
-        lower.contains("quiet mode") || lower.contains("silent mode") ||
-            lower.contains("haptic only") || lower.contains("mute obstacle") ||
-            text.contains("靜音模式") || text.contains("震動模式") -> true
-        else -> null
+    private fun parseQuietMode(text: String, lower: String): Boolean? {
+        val hasQuietTermEn = lower.contains("quiet") || lower.contains("silent") ||
+            lower.contains("haptic") || lower.contains("mute")
+        val hasNegationEn = lower.contains("turn off") || lower.contains("disable") ||
+            lower.contains("exit") || lower.contains("stop") ||
+            lower.contains("switch off") || lower.contains("end ")
+        val hasQuietTermYue = text.contains("靜音") || text.contains("震動")
+        val hasNegationYue = text.contains("關閉") || text.contains("熄") ||
+            text.contains("唔要") || text.contains("停") || text.contains("退出")
+        return when {
+            lower.contains("voice alerts") || lower.contains("unmute obstacle") ||
+                lower.contains("normal audio") || lower.contains("loud mode") ||
+                (hasNegationEn && hasQuietTermEn) ||
+                text.contains("開返語音") || text.contains("取消靜音") ||
+                (hasNegationYue && hasQuietTermYue) -> false
+            lower.contains("quiet mode") || lower.contains("silent mode") ||
+                lower.contains("haptic only") || lower.contains("mute obstacle") ||
+                lower.contains("quiet obstacle") || lower.contains("silent obstacle") ||
+                text.contains("靜音模式") || text.contains("震動模式") ||
+                text.contains("靜音障礙") || text.contains("震動障礙") -> true
+            else -> null
+        }
     }
+
+    private fun isCrosswalkQuery(text: String, lower: String): Boolean =
+        lower.contains("traffic light") || lower.contains("crosswalk") ||
+            lower.contains("crossing") || lower.contains("can i cross") ||
+            lower.contains("green man") || lower.contains("red light") ||
+            text.contains("紅綠燈") || text.contains("過馬路") ||
+            text.contains("斑馬線") || text.contains("綠公仔") ||
+            text.contains("紅公仔")
+
+    private fun isCurrencyQuery(text: String, lower: String): Boolean =
+        lower.contains("banknote") || lower.contains("what bill") ||
+            lower.contains("what note") || lower.contains("check money") ||
+            lower.contains("how much money") || lower.contains("currency") ||
+            lower.contains("hkd") || lower.contains("octopus") ||
+            lower.contains("price tag") || lower.contains("check price") ||
+            text.contains("銀紙") || text.contains("紙幣") ||
+            text.contains("八達通") || text.contains("睇價錢") ||
+            text.contains("咩價錢") || text.contains("幾多錢一張")
+
+    private fun isExpiryQuery(text: String, lower: String): Boolean =
+        lower.contains("expiry") || lower.contains("expiration") ||
+            lower.contains("expire") || lower.contains("best before") ||
+            lower.contains("use by") || lower.contains("medicine") ||
+            lower.contains("dosage") || text.contains("到期") ||
+            text.contains("過期") || text.contains("食用日期") ||
+            text.contains("食藥") || text.contains("藥樽") ||
+            text.contains("藥袋")
+
+    private fun isFindObjectQuery(text: String, lower: String): Boolean =
+        lower.contains("find ") || lower == "find" ||
+            lower.contains("where is ") || lower.contains("locate ") ||
+            lower.contains("search for ") || lower.contains("look for ") ||
+            text.contains("幫我搵") || text.contains("邊度有") ||
+            text.contains("同我搵") || text.contains("想搵") ||
+            (text.startsWith("搵") && text.length > 1) ||
+            text == "搵"
 
     private fun isIdentifyItemQuery(text: String, lower: String): Boolean =
         lower.contains("what color") ||
@@ -137,20 +166,27 @@ object IntentParser {
             text.contains("我揸住咩") ||
             text.contains("呢個係咩")
 
-    private fun isHelpQuery(text: String, lower: String): Boolean =
-        lower.contains("what can you do") ||
+    private fun isHelpQuery(text: String, lower: String): Boolean {
+        val normalized = lower.trimEnd('.', '?', '!', '。', '？', '！', ',', '，').trim()
+        return lower.contains("what can you do") ||
             lower.contains("what can i say") ||
             lower.contains("voice commands") ||
-            lower.contains("help") ||
+            normalized == "help" ||
+            normalized == "help me" ||
+            normalized == "i need help" ||
+            normalized == "need help" ||
+            normalized == "show help" ||
             text.contains("有咩功能") ||
             text.contains("點用") ||
             text.contains("功能清單")
+    }
 
     private fun isRepeatLastQuery(text: String, lower: String): Boolean {
         val exactNormalized = lower.trimEnd('.', '?', '!', '。', '？', '！', ',', '，').trim()
         return exactNormalized == "repeat" ||
             exactNormalized == "repeat please" ||
             exactNormalized == "repeat, please" ||
+            lower.contains("repeat that") ||
             lower.contains("repeat last") ||
             lower.contains("repeat answer") ||
             lower.contains("say that again") ||
@@ -159,6 +195,15 @@ object IntentParser {
             text.contains("再講一次") ||
             text.contains("重讀")
     }
+
+    private fun isPrefixedFollowUpQuery(text: String, lower: String): Boolean =
+        lower.startsWith("ask follow up") ||
+            lower.startsWith("follow up") ||
+            lower.startsWith("follow-up") ||
+            lower.startsWith("more about that") ||
+            text.startsWith("繼續問") ||
+            text.startsWith("追問") ||
+            text.startsWith("再問")
 
     private fun isFollowUpQuery(text: String, lower: String): Boolean =
         lower.contains("ask follow up") ||
@@ -195,8 +240,10 @@ object IntentParser {
 
     private fun parseSensitivity(text: String, lower: String): Float? = when {
         lower.contains("less sensitive") || lower.contains("lower sensitivity") ||
+            lower.contains("too sensitive") || lower.contains("not so sensitive") ||
             lower.contains("warn closer") || text.contains("唔好咁敏感") ||
-            text.contains("近啲先提") || text.contains("降低敏感") -> 0.7f
+            text.contains("太敏感") || text.contains("近啲先提") ||
+            text.contains("降低敏感") -> 0.7f
         lower.contains("normal sensitivity") || lower.contains("reset sensitivity") ||
             lower.contains("default sensitivity") || text.contains("正常敏感") ||
             text.contains("重設敏感") -> 1.0f
@@ -213,7 +260,6 @@ object IntentParser {
             lower.contains("retake") ||
             lower.contains("redo") ||
             lower.contains("do that again") ||
-            lower.contains("repeat that") ||
             lower.contains("scan again") ||
             lower.contains("wrong answer") ||
             lower.contains("not right") ||
@@ -260,6 +306,8 @@ object IntentParser {
     private fun extractFindTarget(text: String, lower: String): String? {
         val raw = when {
             text.contains("幫我搵") -> text.substringAfter("幫我搵", missingDelimiterValue = "")
+            text.contains("同我搵") -> text.substringAfter("同我搵", missingDelimiterValue = "")
+            text.contains("想搵") -> text.substringAfter("想搵", missingDelimiterValue = "")
             text.contains("邊度有") -> text.substringAfter("邊度有", missingDelimiterValue = "")
             text.contains("搵") -> text.substringAfter("搵", missingDelimiterValue = "")
             else -> {

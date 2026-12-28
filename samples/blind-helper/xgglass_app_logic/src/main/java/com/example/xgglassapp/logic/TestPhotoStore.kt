@@ -28,6 +28,14 @@ object TestPhotoStore {
         }
     }
 
+    fun hasPhoto(): Boolean {
+        val ctx = appContext ?: return false
+        return runCatching {
+            val file = File(ctx.filesDir, FILE_NAME)
+            file.exists() && file.length() > 0L
+        }.getOrDefault(false)
+    }
+
     fun loadBytesOrNull(): ByteArray? {
         val ctx = appContext ?: return null
         return runCatching {

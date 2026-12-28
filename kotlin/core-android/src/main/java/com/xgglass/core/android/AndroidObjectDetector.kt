@@ -2,8 +2,6 @@ package com.xgglass.core.android
 
 import android.content.Context
 import android.graphics.BitmapFactory
-import android.media.ExifInterface
-import android.os.Build
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.objects.DetectedObject
 import com.google.mlkit.vision.objects.ObjectDetection
@@ -14,7 +12,7 @@ import com.xgglass.core.DetectionModel
 import com.xgglass.core.DetectionOptions
 import com.xgglass.core.DetectionResult
 import com.xgglass.core.DetectedItem
-import java.io.ByteArrayInputStream
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -23,8 +21,12 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 object AndroidObjectDetector {
+    private val stateLock = Any()
+
     @Volatile
     private var detector: ObjectDetector? = null
+    private var inFlightCount: Int = 0
+    private var closePending: Boolean = false
 
     fun init(context: Context) {
         AndroidYoloDetector.init(context)
@@ -33,17 +35,31 @@ object AndroidObjectDetector {
         AndroidHandPointerDetector.init(context)
     }
 
-    private fun getOrCreateDetector(): ObjectDetector {
-        detector?.let { return it }
-        return synchronized(this) {
-            detector?.let { it } ?: run {
-                val options = ObjectDetectorOptions.Builder()
-                    .setDetectorMode(ObjectDetectorOptions.SINGLE_IMAGE_MODE)
-                    .enableMultipleObjects()
-                    .enableClassification()
-                    .build()
-                ObjectDetection.getClient(options).also { detector = it }
+    private fun acquireDetector(): ObjectDetector = synchronized(stateLock) {
+        closePending = false
+        inFlightCount += 1
+        detector ?: run {
+            val options = ObjectDetectorOptions.Builder()
+                .setDetectorMode(ObjectDetectorOptions.SINGLE_IMAGE_MODE)
+                .enableMultipleObjects()
+                .enableClassification()
+                .build()
+            ObjectDetection.getClient(options).also { detector = it }
+        }
+    }
+
+    private fun releaseDetector() {
+        val toClose = synchronized(stateLock) {
+            inFlightCount = (inFlightCount - 1).coerceAtLeast(0)
+            if (closePending && inFlightCount == 0) {
+                closePending = false
+                detector.also { detector = null }
+            } else {
+                null
             }
+        }
+        if (toClose != null) {
+            runCatching { toClose.close() }
         }
     }
 
@@ -58,15 +74,35 @@ object AndroidObjectDetector {
         val bitmap = withContext(Dispatchers.Default) {
             BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size)
         } ?: return Result.failure(IllegalStateException("Failed to decode frame JPEG"))
-        val rotationDegrees = readExifRotationDegrees(jpegBytes)
+        val rotationDegrees = AndroidImageProcessor.readExifRotationDegrees(jpegBytes)
+        val released = AtomicBoolean(false)
+        fun releaseResources() {
+            if (released.compareAndSet(false, true)) {
+                bitmap.recycle()
+                releaseDetector()
+            }
+        }
         return try {
             val swapDims = rotationDegrees == 90 || rotationDegrees == 270
             val width = (if (swapDims) bitmap.height else bitmap.width).coerceAtLeast(1)
             val height = (if (swapDims) bitmap.width else bitmap.height).coerceAtLeast(1)
             val objects = suspendCancellableCoroutine<List<DetectedObject>> { cont ->
-                getOrCreateDetector().process(InputImage.fromBitmap(bitmap, rotationDegrees))
-                    .addOnSuccessListener { if (cont.isActive) cont.resume(it) }
-                    .addOnFailureListener { if (cont.isActive) cont.resumeWithException(it) }
+                var acquired = false
+                try {
+                    val activeDetector = acquireDetector()
+                    acquired = true
+                    activeDetector.process(InputImage.fromBitmap(bitmap, rotationDegrees))
+                        .addOnSuccessListener { if (cont.isActive) cont.resume(it) }
+                        .addOnFailureListener { if (cont.isActive) cont.resumeWithException(it) }
+                        .addOnCompleteListener { releaseResources() }
+                } catch (e: Throwable) {
+                    if (acquired) {
+                        releaseResources()
+                    } else if (released.compareAndSet(false, true)) {
+                        bitmap.recycle()
+                    }
+                    if (cont.isActive) cont.resumeWithException(e)
+                }
             }
             val items = objects.mapNotNull { obj ->
                 val box = obj.boundingBox
@@ -105,28 +141,21 @@ object AndroidObjectDetector {
             throw ce
         } catch (e: Exception) {
             Result.failure(e)
-        } finally {
-            bitmap.recycle()
         }
     }
 
-    private fun readExifRotationDegrees(jpegBytes: ByteArray): Int {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return 0
-        return runCatching {
-            val exif = ExifInterface(ByteArrayInputStream(jpegBytes))
-            when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
-                ExifInterface.ORIENTATION_ROTATE_90 -> 90
-                ExifInterface.ORIENTATION_ROTATE_180 -> 180
-                ExifInterface.ORIENTATION_ROTATE_270 -> 270
-                else -> 0
-            }
-        }.getOrDefault(0)
-    }
-
     fun close() {
-        synchronized(this) {
-            runCatching { detector?.close() }
-            detector = null
+        val toClose = synchronized(stateLock) {
+            if (inFlightCount > 0) {
+                closePending = true
+                null
+            } else {
+                closePending = false
+                detector.also { detector = null }
+            }
+        }
+        if (toClose != null) {
+            runCatching { toClose.close() }
         }
         AndroidYoloDetector.close()
         AndroidLiteObjectDetector.close()
