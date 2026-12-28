@@ -30,6 +30,7 @@ object AndroidObjectDetector {
         AndroidYoloDetector.init(context)
         AndroidLiteObjectDetector.init(context)
         AndroidDepthEstimator.init(context)
+        AndroidHandPointerDetector.init(context)
     }
 
     private fun getOrCreateDetector(): ObjectDetector {
@@ -130,5 +131,6 @@ object AndroidObjectDetector {
         AndroidYoloDetector.close()
         AndroidLiteObjectDetector.close()
         AndroidDepthEstimator.close()
+        AndroidHandPointerDetector.close()
     }
 }

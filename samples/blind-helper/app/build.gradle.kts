@@ -69,6 +69,7 @@ android {
 
     androidResources {
         noCompress += "tflite"
+        noCompress += "task"
     }
 
     // Keep APK size reasonable when Flutter is present (Frame integration).

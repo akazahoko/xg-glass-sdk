@@ -32,7 +32,9 @@ object IntentParser {
                 lower.contains("read sign") || text.contains("讀字") ||
                 text.contains("讀文字") || text.contains("讀出") -> AssistMode.OCR
             lower.contains("enlarge") || lower.contains("zoom") ||
-                text.contains("放大") -> AssistMode.ENLARGE
+                lower.contains("what am i pointing") || lower.contains("what is this i'm pointing") ||
+                text.contains("放大") || text.contains("指住") ||
+                text.contains("我指緊") || text.contains("我指") -> AssistMode.ENLARGE
             lower.contains("describe") || lower.contains("what is in front") ||
                 lower.contains("what's in front") || text.contains("描述") ||
                 text.contains("前面有咩") -> AssistMode.DESCRIBE_SCENE
@@ -44,6 +46,16 @@ object IntentParser {
             extractEnlargeTarget(text, lower)
         } else null
         return ParsedIntent(mode, target, sensitivity, null, text)
+    }
+
+    fun isPointingQuery(query: String?): Boolean {
+        val q = query?.trim()?.lowercase().orEmpty()
+        if (q.isEmpty()) return false
+        return q.contains("point") ||
+            q.contains("what am i pointing") ||
+            q.contains("指住") ||
+            q.contains("指緊") ||
+            q.contains("我指")
     }
 
     private fun extractEnlargeTarget(text: String, lower: String): String? {
@@ -61,6 +73,7 @@ object IntentParser {
                 val idx = lower.indexOf("zoom")
                 if (idx >= 0) text.substring(idx + "zoom".length) else ""
             }
+            isPointingQuery(text) -> "pointing"
             else -> ""
         }
         return raw.trim().trimStart(':', ',', '.', '。', '，').ifBlank { null }

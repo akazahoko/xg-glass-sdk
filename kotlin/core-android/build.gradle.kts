@@ -16,6 +16,7 @@ dependencies {
     implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
     implementation("com.google.mlkit:object-detection:17.0.2")
     implementation("org.tensorflow:tensorflow-lite:2.16.1")
+    implementation("com.google.mediapipe:tasks-vision:0.10.26")
 
     testImplementation("org.jetbrains.kotlin:kotlin-test")
     testImplementation(libs.junit4)

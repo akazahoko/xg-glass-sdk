@@ -592,4 +592,71 @@ class VisionAssistCoreTest {
         assertTrue(aborted.isFailure)
         assertEquals(1, attempts2)
     }
+
+    @Test
+    fun `hand pointer math detects pointing pose and rejects fist and open palm`() {
+        fun baseHand(): MutableList<NormalizedPoint> = MutableList(21) { NormalizedPoint(0.5f, 0.8f) }.apply {
+            this[0] = NormalizedPoint(0.5f, 0.85f) // WRIST
+        }
+
+        // Pointing up with index finger extended, middle/ring/pinky curled
+        val pointing = baseHand().apply {
+            this[5] = NormalizedPoint(0.48f, 0.65f)  // INDEX_MCP
+            this[6] = NormalizedPoint(0.48f, 0.50f)  // INDEX_PIP
+            this[8] = NormalizedPoint(0.48f, 0.30f)  // INDEX_TIP
+            this[10] = NormalizedPoint(0.52f, 0.60f) // MIDDLE_PIP
+            this[12] = NormalizedPoint(0.52f, 0.66f) // MIDDLE_TIP (curled)
+            this[14] = NormalizedPoint(0.56f, 0.62f) // RING_PIP
+            this[16] = NormalizedPoint(0.56f, 0.68f) // RING_TIP (curled)
+            this[18] = NormalizedPoint(0.60f, 0.65f) // PINKY_PIP
+            this[20] = NormalizedPoint(0.60f, 0.71f) // PINKY_TIP (curled)
+        }
+        val ptr = assertNotNull(HandPointerMath.analyzeLandmarks(pointing, handednessScore = 0.92f))
+        assertEquals(0.48f, ptr.tipXNorm, 0.01f)
+        // Projected beyond fingertip (0.30 + 0.85 * (0.30 - 0.50) = 0.13)
+        assertEquals(0.13f, ptr.tipYNorm, 0.01f)
+        assertEquals(0.92f, ptr.confidence, 0.001f)
+
+        // Closed fist (index curled)
+        val fist = baseHand().apply {
+            this[5] = NormalizedPoint(0.48f, 0.65f)
+            this[6] = NormalizedPoint(0.48f, 0.58f)
+            this[8] = NormalizedPoint(0.48f, 0.66f)
+        }
+        assertNull(HandPointerMath.analyzeLandmarks(fist))
+
+        // Open palm (all fingers fully extended)
+        val openPalm = baseHand().apply {
+            this[5] = NormalizedPoint(0.46f, 0.65f); this[6] = NormalizedPoint(0.46f, 0.50f); this[8] = NormalizedPoint(0.46f, 0.30f)
+            this[10] = NormalizedPoint(0.50f, 0.48f); this[12] = NormalizedPoint(0.50f, 0.25f)
+            this[14] = NormalizedPoint(0.55f, 0.50f); this[16] = NormalizedPoint(0.55f, 0.28f)
+            this[18] = NormalizedPoint(0.60f, 0.54f); this[20] = NormalizedPoint(0.60f, 0.35f)
+        }
+        assertNull(HandPointerMath.analyzeLandmarks(openPalm))
+    }
+
+    @Test
+    fun `hand pointer target crop snaps to smallest box and parses pointing intents`() {
+        val ptr = HandPointerResult(tipXNorm = 0.45f, tipYNorm = 0.35f, confidence = 0.9f, timestampMs = 1L)
+        val door = DetectedItem("door", 0.8f, BoundingBoxNorm(0.10f, 0.10f, 0.90f, 0.90f))
+        val sign = DetectedItem("wet floor sign", 0.7f, BoundingBoxNorm(0.38f, 0.28f, 0.52f, 0.42f))
+        val snapped = HandPointerMath.toTargetCropBox(ptr, listOf(door, sign))
+        assertEquals("wet floor sign", snapped.label)
+
+        val emptyFallback = HandPointerMath.toTargetCropBox(HandPointerResult(0.05f, 0.95f, 0.8f, 2L))
+        assertEquals("pointed area", emptyFallback.label)
+        assertTrue(emptyFallback.box.left >= 0f && emptyFallback.box.bottom <= 1f)
+
+        val en1 = IntentParser.parse("enlarge what I'm pointing at")
+        assertEquals(AssistMode.ENLARGE, en1.mode)
+        assertTrue(IntentParser.isPointingQuery(en1.targetObject))
+
+        val en2 = IntentParser.parse("what am I pointing at")
+        assertEquals(AssistMode.ENLARGE, en2.mode)
+        assertTrue(IntentParser.isPointingQuery(en2.targetObject))
+
+        val yue = IntentParser.parse("放大我指住嘅嘢")
+        assertEquals(AssistMode.ENLARGE, yue.mode)
+        assertTrue(IntentParser.isPointingQuery(yue.targetObject))
+    }
 }

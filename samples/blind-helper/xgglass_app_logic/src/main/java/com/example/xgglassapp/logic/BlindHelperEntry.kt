@@ -686,18 +686,41 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         val cantonese = LanguageHelper.isCantoneseModelLanguage(language)
         val config = buildAiConfig(ctx.settings)
         val query = targetObject?.trim()?.takeIf { it.isNotEmpty() }
-        val located = if (query != null) {
-            ctx.log("enlarge_view: locating \"$query\"...")
-            AndroidObjectLocator.locate(
-                jpegBytes = image.jpegBytes,
-                targetQuery = query,
-                aiConfig = config.takeIf { it.apiKey.isNotBlank() },
-                languageHint = LanguageHelper.ocrLanguageHint(language),
-            ).onFailure { err ->
-                ctx.log("enlarge_view: locator warning: ${err.message ?: err::class.simpleName}")
-            }.getOrNull()
-        } else {
-            null
+        val isPointing = IntentParser.isPointingQuery(query)
+        val located = when {
+            isPointing -> {
+                ctx.log("enlarge_view: detecting pointing target (hybrid)...")
+                AndroidObjectLocator.locatePointedTarget(
+                    jpegBytes = image.jpegBytes,
+                    aiConfig = config.takeIf { it.apiKey.isNotBlank() },
+                    languageHint = LanguageHelper.ocrLanguageHint(language),
+                    allowCloudFallback = true,
+                ).onFailure { err ->
+                    ctx.log("enlarge_view: pointing locator warning: ${err.message ?: err::class.simpleName}")
+                }.getOrNull()
+            }
+            query != null -> {
+                ctx.log("enlarge_view: locating \"$query\"...")
+                AndroidObjectLocator.locate(
+                    jpegBytes = image.jpegBytes,
+                    targetQuery = query,
+                    aiConfig = config.takeIf { it.apiKey.isNotBlank() },
+                    languageHint = LanguageHelper.ocrLanguageHint(language),
+                ).onFailure { err ->
+                    ctx.log("enlarge_view: locator warning: ${err.message ?: err::class.simpleName}")
+                }.getOrNull()
+            }
+            else -> {
+                // Direct button tap: fast offline-only hand-pointer check (zero extra cloud latency).
+                AndroidObjectLocator.locatePointedTarget(
+                    jpegBytes = image.jpegBytes,
+                    aiConfig = null,
+                    languageHint = LanguageHelper.ocrLanguageHint(language),
+                    allowCloudFallback = false,
+                ).onFailure { err ->
+                    ctx.log("enlarge_view: offline pointing check warning: ${err.message ?: err::class.simpleName}")
+                }.getOrNull()
+            }
         }
 
         val enlargedBytes = AndroidImageProcessor.cropAndUpscale(
@@ -740,10 +763,18 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             "You are a magnifier assistant inside smart glasses for a low-vision user. Briefly describe the zoomed-in object, details, or any visible text in 1 to 2 sentences. Do not use markdown symbols."
         }
         val userPrompt = when {
+            located != null && located.label == "pointed area" && cantonese ->
+                "呢張係放大咗用戶指住嘅位置。請簡潔講出指住嗰度嘅主要細節或者文字。"
+            located != null && located.label == "pointed area" ->
+                "This is a zoomed-in crop of the area the user is pointing at. Describe the key details or any visible text."
             located != null && cantonese ->
                 "呢張係已經自動搵到並放大嘅「${located.label}」。請講出關鍵細節或者文字。"
             located != null ->
                 "This is a zoomed-in crop centered on \"${located.label}\". Describe the key details or any visible text."
+            isPointing && cantonese ->
+                "用戶想睇清楚自己指住嘅嘢，呢張係畫面中央放大 2.2 倍嘅相。請描述指住附近嘅細節或者文字。"
+            isPointing ->
+                "The user asked about what they are pointing at. This is a 2.2x center crop. Describe key details or visible text."
             query != null && cantonese ->
                 "用戶想放大「$query」，呢張係畫面中央放大 2.2 倍嘅相。請描述細節或文字。"
             query != null ->

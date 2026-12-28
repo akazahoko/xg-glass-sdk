@@ -2,6 +2,7 @@ package com.xgglass.core.android
 
 import com.xgglass.core.DetectionModel
 import com.xgglass.core.DetectionOptions
+import com.xgglass.core.HandPointerMath
 import com.xgglass.core.ObjectLocatorParser
 import com.xgglass.core.PointedObjectResult
 import kotlinx.coroutines.CancellationException
@@ -53,6 +54,59 @@ object AndroidObjectLocator {
                 aiRes.onSuccess { res ->
                     val parsed = ObjectLocatorParser.parseVisionAiResponse(res.text, query)
                     return Result.success(parsed)
+                }
+            }
+            return Result.success(null)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+    }
+
+    /**
+     * Hybrid finger-pointing locator:
+     * 1) Fast offline MediaPipe Hand Landmarker + optional 70-class object snap.
+     * 2) Optional online Vision AI fallback locating what the user's finger is pointing at.
+     */
+    suspend fun locatePointedTarget(
+        jpegBytes: ByteArray,
+        aiConfig: VisionAiClient.VisionAiConfig? = null,
+        languageHint: String = "en",
+        allowCloudFallback: Boolean = true,
+    ): Result<PointedObjectResult?> {
+        if (jpegBytes.isEmpty()) return Result.success(null)
+
+        try {
+            val pointer = AndroidHandPointerDetector.detectPointer(jpegBytes).getOrNull()
+            if (pointer != null) {
+                val localItems = AndroidDetectionEngine.detect(
+                    jpegBytes,
+                    DetectionOptions(
+                        model = DetectionModel.YOLO_OPEN_VOCAB,
+                        confidenceThreshold = 0.25f,
+                        minAreaRatio = 0.01f,
+                        minHeightRatio = 0.06f,
+                        languageHint = languageHint,
+                    ),
+                ).getOrNull()?.items.orEmpty()
+                return Result.success(HandPointerMath.toTargetCropBox(pointer, localItems))
+            }
+
+            if (allowCloudFallback && aiConfig != null && aiConfig.baseUrl.isNotBlank() && aiConfig.apiKey.isNotBlank()) {
+                val systemPrompt = "You are a precise pointing-gesture grounding assistant. Look for a human hand or finger pointing at an object, sign, or menu item in this image. Return the bounding box of what the finger is pointing AT (not the hand itself) as ONLY raw JSON with no markdown, using normalized coordinates 0 to 1000 in [ymin, xmin, ymax, xmax] order: {\"found\":true,\"label\":\"<short name>\",\"box\":[ymin,xmin,ymax,xmax]}. If no pointing finger is visible, reply ONLY {\"found\":false}."
+                val userPrompt = "Locate the exact object or text area the user's finger is pointing at."
+                val aiRes = VisionAiClient.analyzeImage(
+                    config = aiConfig,
+                    jpegBytes = jpegBytes,
+                    systemPrompt = systemPrompt,
+                    userPrompt = userPrompt,
+                    maxTokens = 256,
+                    detail = "high",
+                    maxWidth = 800,
+                )
+                aiRes.onSuccess { res ->
+                    return Result.success(ObjectLocatorParser.parseVisionAiResponse(res.text, "pointed area"))
                 }
             }
             return Result.success(null)
