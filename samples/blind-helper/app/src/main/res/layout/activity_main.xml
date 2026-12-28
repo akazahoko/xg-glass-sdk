@@ -37,6 +37,17 @@
             android:textSize="14sp"
             android:textStyle="bold" />
 
+        <TextView
+            android:id="@+id/tvSafetyDisclaimer"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="4dp"
+            android:background="#FFF8E1"
+            android:padding="8dp"
+            android:text="Safety notice: Blind Helper is an assistive aid only and does not replace a white cane, guide dog, or personal awareness."
+            android:textColor="#5D4037"
+            android:textSize="12sp" />
+
         <!-- System status: object-detection backend, OCR backend and AI model availability -->
         <TextView
             android:layout_width="match_parent"

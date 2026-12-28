@@ -8,6 +8,7 @@ import com.xgglass.appcontract.UserSettingField
 import com.xgglass.appcontract.UserSettingInputType
 import com.xgglass.core.AssistMode
 import com.xgglass.core.AudioSource
+import com.xgglass.core.CaptureIssue
 import com.xgglass.core.CaptureOptions
 import com.xgglass.core.CapturedImage
 import com.xgglass.core.CropUpscaleOptions
@@ -31,16 +32,19 @@ import com.xgglass.core.OcrModel
 import com.xgglass.core.OcrOptions
 import com.xgglass.core.PhotoQuality
 import com.xgglass.core.PlayAudioOptions
+import com.xgglass.core.RetryPolicy
 import com.xgglass.core.SpatialAlert
 import com.xgglass.core.SpatialMath
 import com.xgglass.core.SttOptions
 import com.xgglass.core.VideoFrameRateTier
 import com.xgglass.core.VideoStreamOptions
 import com.xgglass.core.VideoStreamSession
+import com.xgglass.core.runWithRetryPrompt
 import com.xgglass.core.android.AndroidHaptics
 import com.xgglass.core.android.AndroidImageProcessor
 import com.xgglass.core.android.AndroidMultilingualTts
 import com.xgglass.core.android.AndroidObjectDetector
+import com.xgglass.core.android.AndroidObjectLocator
 import com.xgglass.core.android.AndroidSpatialAudioPlayer
 import com.xgglass.core.android.AndroidSpeechRecognizer
 import com.xgglass.core.android.VisionAiClient
@@ -124,6 +128,13 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 label = "Performance Mode",
                 hint = "fast_depth, balanced, or high_accuracy",
                 defaultValue = "balanced",
+                inputType = UserSettingInputType.TEXT,
+            ),
+            UserSettingField(
+                key = KEY_OBSTACLE_SENSITIVITY,
+                label = "Obstacle Sensitivity",
+                hint = "0.5 (closer alerts) to 2.0 (earlier alerts)",
+                defaultValue = "1.0",
                 inputType = UserSettingInputType.TEXT,
             ),
         )
@@ -369,6 +380,41 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         }
     }
 
+    private class CaptureQualityException(val issue: CaptureIssue) :
+        IllegalStateException("Capture quality issue: $issue")
+
+    private fun captureRetryPromptText(issue: CaptureIssue?, cantonese: Boolean): String = if (cantonese) {
+        when (issue) {
+            CaptureIssue.TOO_DARK -> "太暗，再影一次"
+            CaptureIssue.OVEREXPOSED -> "太光，再影一次"
+            CaptureIssue.TOO_BLURRY -> "太矇，請攞穩再影"
+            else -> "再影一次"
+        }
+    } else {
+        when (issue) {
+            CaptureIssue.TOO_DARK -> "Too dark, retaking"
+            CaptureIssue.OVEREXPOSED -> "Too bright, retaking"
+            CaptureIssue.TOO_BLURRY -> "Blurry, hold steady"
+            else -> "Retrying photo"
+        }
+    }
+
+    private fun captureFinalFailureText(issue: CaptureIssue?, cantonese: Boolean): String = if (cantonese) {
+        when (issue) {
+            CaptureIssue.TOO_DARK -> "相片仍然太暗，請移去光啲嘅地方再試。"
+            CaptureIssue.OVEREXPOSED -> "相片仍然太光，請避開強光再試。"
+            CaptureIssue.TOO_BLURRY -> "相片仍然太矇，請攞穩再試一次。"
+            else -> "影相失敗，請再試一次。"
+        }
+    } else {
+        when (issue) {
+            CaptureIssue.TOO_DARK -> "Photo is still too dark. Please move to better lighting and try again."
+            CaptureIssue.OVEREXPOSED -> "Photo is still too bright. Please avoid direct glare and try again."
+            CaptureIssue.TOO_BLURRY -> "Photo is still blurry. Please hold steady and try again."
+            else -> "Photo capture failed. Please try again."
+        }
+    }
+
     private suspend fun captureOrTestPhoto(ctx: UniversalAppContext): Result<CapturedImage> {
         if (ctx.environment.model == GlassesModel.SIMULATOR) {
             val testBytes = TestPhotoStore.loadBytesOrNull()
@@ -379,7 +425,40 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 )
             }
         }
-        return ctx.client.capturePhoto(CaptureOptions())
+        val cantonese = LanguageHelper.isCantoneseModelLanguage(modelLanguage(ctx.settings))
+        return runWithRetryPrompt(
+            policy = RetryPolicy(maxRetries = 1, promptOnFailure = true),
+            block = {
+                val imgRes = ctx.client.capturePhoto(CaptureOptions())
+                val img = imgRes.getOrElse { return@runWithRetryPrompt imgRes }
+                val quality = AndroidImageProcessor.assessCaptureQuality(img.jpegBytes)
+                if (quality != null && !quality.isAcceptable) {
+                    ctx.log(
+                        "Capture quality warning: ${quality.issue} (luma=${"%.1f".format(quality.meanLuma)}, sharpness=${"%.1f".format(quality.sharpnessScore)})"
+                    )
+                    Result.failure(CaptureQualityException(quality.issue))
+                } else {
+                    Result.success(img)
+                }
+            },
+            promptOnFailure = { error, attempt ->
+                val issue = (error as? CaptureQualityException)?.issue
+                val cue = captureRetryPromptText(issue, cantonese)
+                ctx.log("Retry #$attempt capture: $cue")
+                announce(ctx, cue)
+                delay(350L)
+                true
+            },
+        )
+    }
+
+    private suspend fun handleCaptureError(ctx: UniversalAppContext, tag: String, error: Throwable): Result<Unit> {
+        ctx.log("$tag: failed: ${error.message ?: error::class.simpleName}")
+        if (error is CaptureQualityException) {
+            val cantonese = LanguageHelper.isCantoneseModelLanguage(modelLanguage(ctx.settings))
+            announce(ctx, captureFinalFailureText(error.issue, cantonese))
+        }
+        return Result.failure(error)
     }
 
     private fun describeSceneCommand(): UniversalCommand = object : UniversalCommand {
@@ -393,8 +472,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
 
             ctx.log("describe_scene: capturing photo")
             val image = captureOrTestPhoto(ctx).getOrElse { error ->
-                ctx.log("describe_scene: failed: ${error.message ?: error::class.simpleName}")
-                return Result.failure(error)
+                return handleCaptureError(ctx, "describe_scene", error)
             }
             ctx.onCapturedImage?.invoke(image)
 
@@ -502,8 +580,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
 
             ctx.log("read_text: capturing photo")
             val image = captureOrTestPhoto(ctx).getOrElse { error ->
-                ctx.log("read_text: failed: ${error.message ?: error::class.simpleName}")
-                return Result.failure(error)
+                return handleCaptureError(ctx, "read_text", error)
             }
             ctx.onCapturedImage?.invoke(image)
 
@@ -590,87 +667,119 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         override val id: String = "enlarge_view"
         override val title: String = "Enlarge View (2.2x)"
 
-        override suspend fun run(ctx: UniversalAppContext): Result<Unit> {
-            if (!ctx.client.capabilities.canCapturePhoto) {
-                return Result.failure(IllegalStateException("enlarge_view: selected device cannot capture photos"))
-            }
+        override suspend fun run(ctx: UniversalAppContext): Result<Unit> =
+            runEnlargeView(ctx, targetObject = null)
+    }
 
-            ctx.log("enlarge_view: capturing photo")
-            val image = captureOrTestPhoto(ctx).getOrElse { error ->
-                ctx.log("enlarge_view: failed: ${error.message ?: error::class.simpleName}")
-                return Result.failure(error)
-            }
-            ctx.onCapturedImage?.invoke(image)
+    private suspend fun runEnlargeView(ctx: UniversalAppContext, targetObject: String?): Result<Unit> {
+        if (!ctx.client.capabilities.canCapturePhoto) {
+            return Result.failure(IllegalStateException("enlarge_view: selected device cannot capture photos"))
+        }
 
-            val enlargedBytes = AndroidImageProcessor.cropAndUpscale(
-                image.jpegBytes,
-                CropUpscaleOptions(
-                    fallbackCenterFraction = 0.45f,
-                    targetWidth = 640,
-                    jpegQuality = 88,
-                    enhanceContrast = true,
-                ),
-            ) ?: return Result.failure(IllegalStateException("enlarge_view: failed to decode image"))
+        ctx.log("enlarge_view: capturing photo${targetObject?.let { " (target=$it)" } ?: ""}")
+        val image = captureOrTestPhoto(ctx).getOrElse { error ->
+            return handleCaptureError(ctx, "enlarge_view", error)
+        }
+        ctx.onCapturedImage?.invoke(image)
 
-            if (ctx.client.capabilities.canDisplayImages) {
-                ctx.client.displayImage(
-                    DisplayImage(bytes = enlargedBytes, encoding = ImageEncoding.JPEG),
-                    DisplayImageOptions(scaleMode = ImageScaleMode.FIT),
-                )
-            }
-            ctx.log("enlarge_view: displayed 2.2x center crop (${enlargedBytes.size / 1024} KB)")
+        val language = modelLanguage(ctx.settings)
+        val cantonese = LanguageHelper.isCantoneseModelLanguage(language)
+        val config = buildAiConfig(ctx.settings)
+        val query = targetObject?.trim()?.takeIf { it.isNotEmpty() }
+        val located = if (query != null) {
+            ctx.log("enlarge_view: locating \"$query\"...")
+            AndroidObjectLocator.locate(
+                jpegBytes = image.jpegBytes,
+                targetQuery = query,
+                aiConfig = config.takeIf { it.apiKey.isNotBlank() },
+                languageHint = LanguageHelper.ocrLanguageHint(language),
+            ).onFailure { err ->
+                ctx.log("enlarge_view: locator warning: ${err.message ?: err::class.simpleName}")
+            }.getOrNull()
+        } else {
+            null
+        }
 
-            val language = modelLanguage(ctx.settings)
-            val cantonese = LanguageHelper.isCantoneseModelLanguage(language)
-            val config = buildAiConfig(ctx.settings)
-            if (config.apiKey.isBlank()) {
-                val msg = if (cantonese) {
-                    "已經放大畫面中央 2.2 倍並顯示。"
-                } else {
-                    "Enlarged center view displayed at 2.2x zoom."
-                }
-                speakOnly(ctx, msg)
-                return Result.success(Unit)
-            }
+        val enlargedBytes = AndroidImageProcessor.cropAndUpscale(
+            image.jpegBytes,
+            CropUpscaleOptions(
+                box = located?.box,
+                fallbackCenterFraction = 0.45f,
+                targetWidth = 640,
+                jpegQuality = 88,
+                enhanceContrast = true,
+            ),
+        ) ?: return Result.failure(IllegalStateException("enlarge_view: failed to decode image"))
 
-            val systemPrompt = if (cantonese) {
-                "你係智能眼鏡入面嘅放大鏡輔助助手。請用自然香港廣東話（繁體中文）簡潔描述呢張放大咗嘅畫面中央細節或者文字，唔好用 markdown 符號，限一至兩句。"
-            } else {
-                "You are a magnifier assistant inside smart glasses for a low-vision user. Briefly describe the zoomed-in center object, details, or any visible text in 1 to 2 sentences. Do not use markdown symbols."
-            }
-            val userPrompt = if (cantonese) {
-                "呢張係畫面中央放大 2.2 倍嘅相。請講出主要細節或者文字。"
-            } else {
-                "This is a 2.2x enlarged crop of the center view. Describe the key details or any visible text."
-            }
-
-            ctx.log("enlarge_view: calling AI...")
-            val result = VisionAiClient.analyzeImage(
-                config = config,
-                jpegBytes = enlargedBytes,
-                systemPrompt = systemPrompt,
-                userPrompt = userPrompt,
-                maxTokens = 1024,
-                detail = "high",
-            )
-            return result.fold(
-                onSuccess = { res ->
-                    ctx.log("enlarge_view: AI ${res.latencyMs} ms (${res.resolvedModel})")
-                    speakOnly(ctx, res.text)
-                    Result.success(Unit)
-                },
-                onFailure = { error ->
-                    ctx.log("enlarge_view: AI failed: ${error.message ?: error::class.simpleName}")
-                    val fallback = if (cantonese) {
-                        "已經放大畫面中央 2.2 倍並顯示，但 AI 描述失敗。"
-                    } else {
-                        "Enlarged center view displayed at 2.2x zoom, but AI description failed."
-                    }
-                    speakOnly(ctx, fallback)
-                    Result.success(Unit)
-                },
+        if (ctx.client.capabilities.canDisplayImages) {
+            ctx.client.displayImage(
+                DisplayImage(bytes = enlargedBytes, encoding = ImageEncoding.JPEG),
+                DisplayImageOptions(scaleMode = ImageScaleMode.FIT),
             )
         }
+        val cropDesc = if (located != null) {
+            "targeted crop for \"${located.label}\""
+        } else {
+            "2.2x center crop"
+        }
+        ctx.log("enlarge_view: displayed $cropDesc (${enlargedBytes.size / 1024} KB)")
+
+        if (config.apiKey.isBlank()) {
+            val msg = if (located != null) {
+                if (cantonese) "已經搵到並放大${located.label}。" else "Zoomed in on ${located.label}."
+            } else {
+                if (cantonese) "已經放大畫面中央 2.2 倍並顯示。" else "Enlarged center view displayed at 2.2x zoom."
+            }
+            speakOnly(ctx, msg)
+            return Result.success(Unit)
+        }
+
+        val systemPrompt = if (cantonese) {
+            "你係智能眼鏡入面嘅放大鏡輔助助手。請用自然香港廣東話（繁體中文）簡潔描述呢張放大咗嘅畫面細節或者文字，唔好用 markdown 符號，限一至兩句。"
+        } else {
+            "You are a magnifier assistant inside smart glasses for a low-vision user. Briefly describe the zoomed-in object, details, or any visible text in 1 to 2 sentences. Do not use markdown symbols."
+        }
+        val userPrompt = when {
+            located != null && cantonese ->
+                "呢張係已經自動搵到並放大嘅「${located.label}」。請講出關鍵細節或者文字。"
+            located != null ->
+                "This is a zoomed-in crop centered on \"${located.label}\". Describe the key details or any visible text."
+            query != null && cantonese ->
+                "用戶想放大「$query」，呢張係畫面中央放大 2.2 倍嘅相。請描述細節或文字。"
+            query != null ->
+                "The user asked to enlarge \"$query\". This is a 2.2x center crop. Describe key details or visible text."
+            cantonese ->
+                "呢張係畫面中央放大 2.2 倍嘅相。請講出主要細節或者文字。"
+            else ->
+                "This is a 2.2x enlarged crop of the center view. Describe the key details or any visible text."
+        }
+
+        ctx.log("enlarge_view: calling AI...")
+        val result = VisionAiClient.analyzeImage(
+            config = config,
+            jpegBytes = enlargedBytes,
+            systemPrompt = systemPrompt,
+            userPrompt = userPrompt,
+            maxTokens = 1024,
+            detail = "high",
+        )
+        return result.fold(
+            onSuccess = { res ->
+                ctx.log("enlarge_view: AI ${res.latencyMs} ms (${res.resolvedModel})")
+                speakOnly(ctx, res.text)
+                Result.success(Unit)
+            },
+            onFailure = { error ->
+                ctx.log("enlarge_view: AI failed: ${error.message ?: error::class.simpleName}")
+                val fallback = if (located != null) {
+                    if (cantonese) "已經放大${located.label}，但 AI 描述失敗。" else "Zoomed in on ${located.label}, but AI description failed."
+                } else {
+                    if (cantonese) "已經放大畫面中央 2.2 倍並顯示，但 AI 描述失敗。" else "Enlarged center view displayed at 2.2x zoom, but AI description failed."
+                }
+                speakOnly(ctx, fallback)
+                Result.success(Unit)
+            },
+        )
     }
 
     private fun askVoiceCommand(): UniversalCommand = object : UniversalCommand {
@@ -709,7 +818,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             when (parsedIntent.mode) {
                 AssistMode.OBSTACLE_STOP -> return stopObstacleModeCommand().run(ctx)
                 AssistMode.OBSTACLE_START -> return startObstacleModeCommand().run(ctx)
-                AssistMode.ENLARGE -> return enlargeViewCommand().run(ctx)
+                AssistMode.ENLARGE -> return runEnlargeView(ctx, targetObject = parsedIntent.targetObject)
                 AssistMode.OCR -> return readTextCommand().run(ctx)
                 AssistMode.DESCRIBE_SCENE -> return describeSceneCommand().run(ctx)
                 AssistMode.ASK_QA, AssistMode.UNKNOWN -> Unit
@@ -721,8 +830,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
 
             ctx.log("ask_voice: capturing photo for Q&A")
             val image = captureOrTestPhoto(ctx).getOrElse { error ->
-                ctx.log("ask_voice: capture failed: ${error.message ?: error::class.simpleName}")
-                return Result.failure(error)
+                return handleCaptureError(ctx, "ask_voice", error)
             }
             ctx.onCapturedImage?.invoke(image)
 
@@ -802,6 +910,8 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 "high_accuracy", "high", "oiv7", "ov" -> "high_accuracy"
                 else -> "balanced"
             }
+            val obstacleSensitivity = (ctx.settings[KEY_OBSTACLE_SENSITIVITY]?.toFloatOrNull() ?: 1.0f)
+                .coerceIn(0.5f, 2.0f)
             val depthIntervalMs = if (perfMode == "fast_depth") 900L else 800L
             val enableDepth = selectedDetectionModel != DetectionModel.VISION_AI
             val isOfflineOnly = config.apiKey.isBlank() ||
@@ -1050,7 +1160,11 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                                     CapturedImage(jpegBytes = frameBytes, sourceModel = ctx.environment.model)
                                 )
                                 val allSpatial = enrichedItems.mapNotNull { item ->
-                                    SpatialMath.toSpatialAlert(item, depthEstimate = freshDepth)?.let { alert -> item to alert }
+                                    SpatialMath.toSpatialAlert(
+                                        item,
+                                        sensitivity = obstacleSensitivity,
+                                        depthEstimate = freshDepth,
+                                    )?.let { alert -> item to alert }
                                 }
                                 val topSpatial = allSpatial
                                     .filter { (_, alert) -> alert.isUrgent }
@@ -1156,7 +1270,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                         ) {
                             lastDepthCheckAtMs = nowForDepth
                             depthJob = launch {
-                                val depthResult = ctx.client.estimateDepth(frameBytes)
+                                val depthResult = ctx.client.estimateDepth(frameBytes, obstacleSensitivity)
                                 depthResult.onFailure { err ->
                                     ctx.log("Depth estimator error: ${err.message ?: err::class.simpleName}")
                                 }
@@ -1308,7 +1422,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                         val avgCloudMs = if (cloudCheckCount > 0) cloudLatencyTotalMs / cloudCheckCount else 0L
                         val sourceMode = if (session != null) "stream" else "photo-fallback"
                         ctx.log(
-                            "Hybrid obstacle summary (${elapsedSecTenths}s, $sourceMode, perf=$perfMode): " +
+                            "Hybrid obstacle summary (${elapsedSecTenths}s, $sourceMode, perf=$perfMode, sens=${"%.1f".format(obstacleSensitivity)}x): " +
                                 "Local=$localCheckCount checks (~${localFpsTenths} FPS, avg ${avgLocalMs} ms, $localUrgentCount urgent), " +
                                 "Depth=$depthCheckCount checks (avg ${avgDepthMs} ms), " +
                                 "Cloud=$cloudCheckCount checks (avg ${avgCloudMs} ms)"
@@ -1635,5 +1749,6 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         const val KEY_OCR_MODEL = "blind_helper_ocr_model"
         const val KEY_DETECTION_MODEL = "blind_helper_detection_model"
         const val KEY_PERF_MODE = "blind_helper_perf_mode"
+        const val KEY_OBSTACLE_SENSITIVITY = "blind_helper_obstacle_sensitivity"
     }
 }

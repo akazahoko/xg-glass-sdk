@@ -1,5 +1,6 @@
 package com.xgglass.core
 
+import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -504,5 +505,91 @@ class VisionAssistCoreTest {
         val dAlert = assertNotNull(DepthAnalyzer.toSpatialAlert(est))
         assertEquals(DirectionSector.FRONT_RIGHT, dAlert.direction)
         assertEquals(assertNotNull(est.sectorDistancesM)[3], assertNotNull(dAlert.distanceM), 0.01f)
+    }
+
+    @Test
+    fun `object locator parser matches english and cantonese aliases and pads box`() {
+        val items = listOf(
+            DetectedItem("closed door", 0.72f, BoundingBoxNorm(0.40f, 0.20f, 0.50f, 0.80f)),
+            DetectedItem("wet floor sign", 0.85f, BoundingBoxNorm(0.60f, 0.50f, 0.68f, 0.58f)),
+            DetectedItem("chair", 0.90f, BoundingBoxNorm(0.10f, 0.40f, 0.30f, 0.85f)),
+        )
+        val door = assertNotNull(ObjectLocatorParser.matchLocalItem(items, "門"))
+        assertEquals("closed door", door.label)
+        assertTrue(door.box.left < 0.40f && door.box.right > 0.50f)
+
+        val sign = assertNotNull(ObjectLocatorParser.matchLocalItem(items, "exit sign"))
+        assertEquals("wet floor sign", sign.label)
+        // Small box padded up to at least minSpan 0.15
+        assertTrue((sign.box.right - sign.box.left) >= 0.149f)
+        assertTrue((sign.box.bottom - sign.box.top) >= 0.149f)
+
+        assertNull(ObjectLocatorParser.matchLocalItem(items, "elephant"))
+    }
+
+    @Test
+    fun `object locator parser handles vision ai json formats and not found`() {
+        val fenced1000 = """
+            ```json
+            {"found": true, "label": "exit sign", "box": [100, 300, 300, 600]}
+            ```
+        """.trimIndent()
+        val res1 = assertNotNull(ObjectLocatorParser.parseVisionAiResponse(fenced1000, "sign"))
+        assertEquals("exit sign", res1.label)
+        assertEquals(0.22f, res1.box.left, 0.01f)
+        assertEquals(0.68f, res1.box.right, 0.01f)
+
+        val norm01 = """{"found": true, "box": [0.2, 0.25, 0.6, 0.75]}"""
+        val res2 = assertNotNull(ObjectLocatorParser.parseVisionAiResponse(norm01, "menu"))
+        assertEquals("menu", res2.label)
+        assertTrue(res2.box.top < 0.2f && res2.box.bottom > 0.6f)
+
+        assertNull(ObjectLocatorParser.parseVisionAiResponse("""{"found": false}""", "menu"))
+        assertNull(ObjectLocatorParser.parseVisionAiResponse("no json here", "menu"))
+    }
+
+    @Test
+    fun `capture quality classifies all four outcomes`() {
+        assertEquals(CaptureIssue.TOO_DARK, classifyCaptureQuality(10f, 50f).issue)
+        assertFalse(classifyCaptureQuality(10f, 50f).isAcceptable)
+        assertEquals(CaptureIssue.OVEREXPOSED, classifyCaptureQuality(250f, 50f).issue)
+        assertEquals(CaptureIssue.TOO_BLURRY, classifyCaptureQuality(120f, 8f).issue)
+        val ok = classifyCaptureQuality(120f, 40f)
+        assertEquals(CaptureIssue.OK, ok.issue)
+        assertTrue(ok.isAcceptable)
+    }
+
+    @Test
+    fun `runWithRetryPrompt retries once and honors false abort`() = runTest {
+        var attempts1 = 0
+        var prompted = 0
+        val okRes = runWithRetryPrompt(
+            policy = RetryPolicy(maxRetries = 1, promptOnFailure = true),
+            block = {
+                attempts1 += 1
+                if (attempts1 == 1) Result.failure(IllegalStateException("blur"))
+                else Result.success("ok")
+            },
+            promptOnFailure = { _, _ ->
+                prompted += 1
+                true
+            },
+        )
+        assertTrue(okRes.isSuccess)
+        assertEquals("ok", okRes.getOrNull())
+        assertEquals(2, attempts1)
+        assertEquals(1, prompted)
+
+        var attempts2 = 0
+        val aborted = runWithRetryPrompt(
+            policy = RetryPolicy(maxRetries = 1, promptOnFailure = true),
+            block = {
+                attempts2 += 1
+                Result.failure<String>(IllegalStateException("dark"))
+            },
+            promptOnFailure = { _, _ -> false },
+        )
+        assertTrue(aborted.isFailure)
+        assertEquals(1, attempts2)
     }
 }

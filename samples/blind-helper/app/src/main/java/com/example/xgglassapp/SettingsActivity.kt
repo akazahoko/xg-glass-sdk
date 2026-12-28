@@ -8,11 +8,13 @@ import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
+import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import com.example.xgglassapp.renderDetectionBackend
+import kotlin.math.roundToInt
 
 class SettingsActivity : AppCompatActivity() {
 
@@ -33,6 +35,8 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var spOcrModel: Spinner
     private lateinit var spDetectionModel: Spinner
     private lateinit var spPerfMode: Spinner
+    private lateinit var tvSensitivityValue: TextView
+    private lateinit var sbSensitivity: SeekBar
     private lateinit var tvBackend: TextView
     private lateinit var tvBackendHint: TextView
     private lateinit var btnSaveSettings: Button
@@ -91,6 +95,8 @@ class SettingsActivity : AppCompatActivity() {
             spOcrModel = findViewById(R.id.spOcrModel)
             spDetectionModel = findViewById(R.id.spDetectionModel)
             spPerfMode = findViewById(R.id.spPerfMode)
+            tvSensitivityValue = findViewById(R.id.tvSensitivityValue)
+            sbSensitivity = findViewById(R.id.sbSensitivity)
             tvBackend = findViewById(R.id.tvBackend)
             tvBackendHint = findViewById(R.id.tvBackendHint)
             btnSaveSettings = findViewById(R.id.btnSaveSettings)
@@ -206,6 +212,21 @@ class SettingsActivity : AppCompatActivity() {
                 "High Accuracy (70-Class Open-Vocab 320px + Depth)" to "high_accuracy",
             ))
 
+            // Load obstacle sensitivity / range slider (0.5x to 2.0x in 0.1x steps)
+            val savedSensitivity = settingsManager.getObstacleSensitivity()
+            val initialProgress = ((savedSensitivity - 0.5f) * 10f).roundToInt().coerceIn(0, 15)
+            sbSensitivity.progress = initialProgress
+            tvSensitivityValue.text = formatSensitivityLabel(savedSensitivity)
+            sbSensitivity.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    val value = 0.5f + (progress.coerceIn(0, 15) * 0.1f)
+                    tvSensitivityValue.text = formatSensitivityLabel(value)
+                }
+
+                override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
+                override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
+            })
+
             // Render the backend indicator from the effective detection model.
             // Read-only reflection of the shared [com.example.xgglassapp.Indicator] helpers
             // used by the main page, so both pages always agree.
@@ -267,6 +288,8 @@ class SettingsActivity : AppCompatActivity() {
             val savedDetection = detectionModelRaw(spDetectionModel.selectedItem?.toString() ?: settingsManager.getDetectionModel())
             settingsManager.setDetectionModel(savedDetection)
             settingsManager.setPerfMode(perfModeRaw(spPerfMode.selectedItem?.toString() ?: settingsManager.getPerfMode()))
+            val sensitivity = 0.5f + (sbSensitivity.progress.coerceIn(0, 15) * 0.1f)
+            settingsManager.setObstacleSensitivity(sensitivity)
             runCatching {
                 renderDetectionBackend(tvBackend, tvBackendHint, savedDetection)
             }
@@ -327,6 +350,15 @@ class SettingsActivity : AppCompatActivity() {
         "mlkit (On-device ML Kit offline)", "mlkit (Obstacle / Object Detection)", "mlkit" -> "mlkit"
         "ai (Vision AI online)", "ai" -> "ai"
         else -> selected
+    }
+
+    private fun formatSensitivityLabel(value: Float): String {
+        val label = when {
+            value < 0.9f -> "Conservative — closer alerts"
+            value > 1.2f -> "Sensitive — earlier alerts"
+            else -> "Normal"
+        }
+        return "$label (${"%.1f".format(value)}x)"
     }
 
     private fun perfModeRaw(selected: String): String = when {

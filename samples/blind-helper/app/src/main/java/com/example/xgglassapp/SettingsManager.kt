@@ -106,6 +106,18 @@ class SettingsManager(private val context: Context) {
         sharedPreferences.edit().putString(PERF_MODE, perfMode).apply()
     }
 
+    fun getObstacleSensitivity(): Float {
+        val raw = sharedPreferences.getString(OBSTACLE_SENSITIVITY, DEFAULT_OBSTACLE_SENSITIVITY)
+            ?.toFloatOrNull()
+            ?: 1.0f
+        return raw.coerceIn(0.5f, 2.0f)
+    }
+
+    fun setObstacleSensitivity(value: Float) {
+        val clamped = value.coerceIn(0.5f, 2.0f)
+        sharedPreferences.edit().putString(OBSTACLE_SENSITIVITY, "%.1f".format(clamped)).apply()
+    }
+
     // ---------------------------------------------------------------------
     // Device / misc settings (app-local)
     // ---------------------------------------------------------------------
@@ -146,6 +158,7 @@ class SettingsManager(private val context: Context) {
         const val OCR_MODEL = "blind_helper_ocr_model"
         const val DETECTION_MODEL = "blind_helper_detection_model"
         const val PERF_MODE = "blind_helper_perf_mode"
+        const val OBSTACLE_SENSITIVITY = "blind_helper_obstacle_sensitivity"
 
         /** Default values - these match [com.example.xgglassapp.logic.BlindHelperEntry.userSettings]. */
         const val DEFAULT_AI_BASE_URL = "https://hkust.azure-api.net/hkust-genai/v1/"
@@ -155,6 +168,7 @@ class SettingsManager(private val context: Context) {
         const val DEFAULT_OCR_MODEL = "hybrid"
         const val DEFAULT_DETECTION_MODEL = "hybrid"
         const val DEFAULT_PERF_MODE = "balanced"
+        const val DEFAULT_OBSTACLE_SENSITIVITY = "1.0"
     }
 
     // ---------------------------------------------------------------------
@@ -175,6 +189,7 @@ class SettingsManager(private val context: Context) {
         settings[OCR_MODEL] = getOcrModel()
         settings[DETECTION_MODEL] = getDetectionModel()
         settings[PERF_MODE] = getPerfMode()
+        settings[OBSTACLE_SENSITIVITY] = "%.1f".format(getObstacleSensitivity())
 
         settings["selected_device"] = getSelectedDevice()
         settings["ray_neo_ip"] = getRayNeoIp()
@@ -196,6 +211,7 @@ class SettingsManager(private val context: Context) {
                 OCR_MODEL -> editor.putString(OCR_MODEL, value)
                 DETECTION_MODEL -> editor.putString(DETECTION_MODEL, value)
                 PERF_MODE -> editor.putString(PERF_MODE, value)
+                OBSTACLE_SENSITIVITY -> editor.putString(OBSTACLE_SENSITIVITY, value)
                 "selected_device" -> editor.putString("selected_device", value)
                 "ray_neo_ip" -> editor.putString("ray_neo_ip", value)
                 "rokid_secret" -> editor.putString("rokid_secret", value)

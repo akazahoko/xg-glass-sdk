@@ -276,6 +276,9 @@ class RayNeoRuntimeGlassesClient(
     override suspend fun estimateDepth(data: ByteArray): Result<DepthEstimate> =
         AndroidDepthEstimator.estimate(data)
 
+    override suspend fun estimateDepth(data: ByteArray, sensitivity: Float): Result<DepthEstimate> =
+        AndroidDepthEstimator.estimate(data, sensitivity = sensitivity)
+
     override suspend fun display(text: String, options: DisplayOptions): Result<Unit> {
         if (_state.value !is ConnectionState.Connected) return Result.failure(GlassesError.NotConnected)
         return try {

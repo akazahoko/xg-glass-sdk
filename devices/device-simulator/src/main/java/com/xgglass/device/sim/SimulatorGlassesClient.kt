@@ -1033,6 +1033,9 @@ class SimulatorGlassesClient(
     override suspend fun estimateDepth(data: ByteArray): Result<DepthEstimate> =
         AndroidDepthEstimator.estimate(data)
 
+    override suspend fun estimateDepth(data: ByteArray, sensitivity: Float): Result<DepthEstimate> =
+        AndroidDepthEstimator.estimate(data, sensitivity = sensitivity)
+
 }
 
 private fun PhotoQuality.toSimulatorJpegQuality(): Int = when (this) {

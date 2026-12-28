@@ -224,6 +224,9 @@ class RokidGlassesClient(
     override suspend fun estimateDepth(data: ByteArray): Result<DepthEstimate> =
         AndroidDepthEstimator.estimate(data)
 
+    override suspend fun estimateDepth(data: ByteArray, sensitivity: Float): Result<DepthEstimate> =
+        AndroidDepthEstimator.estimate(data, sensitivity = sensitivity)
+
     override suspend fun display(text: String, options: DisplayOptions): Result<Unit> {
         val session = connection
         if (_state.value !is ConnectionState.Connected || session?.bluetoothReady != true) {

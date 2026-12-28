@@ -142,4 +142,11 @@ interface GlassesClient {
      */
     suspend fun estimateDepth(data: ByteArray): Result<DepthEstimate> =
         Result.failure(GlassesError.Unsupported("estimateDepth is not supported on this device"))
+
+    /**
+     * Estimate scene proximity / depth with an explicit [sensitivity] multiplier (`0.5..2.0`).
+     * Higher values warn earlier at longer distances.
+     */
+    suspend fun estimateDepth(data: ByteArray, sensitivity: Float): Result<DepthEstimate> =
+        estimateDepth(data)
 }

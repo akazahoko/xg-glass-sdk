@@ -207,6 +207,40 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp" />
 
+        <!-- Obstacle sensitivity / range multiplier (0.5x to 2.0x) -->
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:paddingBottom="4dp"
+            android:text="OBSTACLE SENSITIVITY / RANGE"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tvSensitivityValue"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Normal (1.0x)"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <SeekBar
+            android:id="@+id/sbSensitivity"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:max="15"
+            android:progress="5" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingTop="2dp"
+            android:text="Lower = warn only when very close; Higher = warn earlier at longer range."
+            android:textColor="#555555"
+            android:textSize="12sp" />
+
         <!-- Backend indicator: shows which object-detection backend is actually in use -->
         <TextView
             android:layout_width="match_parent"
@@ -238,11 +272,22 @@
             android:textSize="12sp"
             android:textColor="#555555" />
 
+        <TextView
+            android:id="@+id/tvSettingsSafetyDisclaimer"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:background="#FFF8E1"
+            android:padding="8dp"
+            android:text="Safety notice: Blind Helper is an assistive aid only and does not replace a white cane, guide dog, or personal awareness."
+            android:textColor="#5D4037"
+            android:textSize="12sp" />
+
         <Button
             android:id="@+id/btnSaveSettings"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="24dp"
+            android:layout_marginTop="12dp"
             android:text="Save Settings" />
 
     </LinearLayout>

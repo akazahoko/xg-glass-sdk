@@ -1,7 +1,7 @@
 # Blind Helper (`xg-glass-sdk`) — Project Summary Snapshot
 
-> **Snapshot date:** 2026-12-27  
-> **Git `HEAD`:** All-mode side beacons & green detection boxes update (follows `f19ca27`) on `main`  
+> **Snapshot date:** 2026-12-28  
+> **Git `HEAD`:** Phase B features commit (safety disclaimer, sensitivity slider, targeted enlarge, capture-quality retry) following `b7a524d` on `main`  
 > **Purpose:** Complete, self-contained reference to reload project context cleanly after `/compact` or share progress with teammates. *(Contains zero API keys or secrets.)*
 
 ---
@@ -59,12 +59,14 @@
 
 ---
 
-## 3. Current System Architecture (follows `f19ca27`)
+## 3. Current System Architecture (Phase B complete, follows `b7a524d`)
 
 ### `kotlin/core` (Pure Kotlin / KMP)
 - **`Audio.kt`:** `AudioSource.Tts(text, languageTag = null)`
 - **`Models.kt`:** `DeviceCapabilities.canTriggerHaptics = false`
-- **`GlassesClient.kt`:** `stopAudio()`, `triggerHaptic(HapticPattern)`, `ocrExtract(data, options)`, `detectorExtraction(data, options)`, `estimateDepth(data)` (all with safe default implementations so adapters stay source-compatible).
+- **`GlassesClient.kt`:** `stopAudio()`, `triggerHaptic(HapticPattern)`, `ocrExtract(data, options)`, `detectorExtraction(data, options)`, `estimateDepth(data)`, `estimateDepth(data, sensitivity)` (all with safe default implementations so adapters stay source-compatible).
+- **`ImageProcessingModels.kt`:** `CropUpscaleOptions`, `CaptureIssue` (`OK`, `TOO_DARK`, `OVEREXPOSED`, `TOO_BLURRY`), `CaptureQuality`, `classifyCaptureQuality(meanLuma, sharpnessScore)`.
+- **`ObjectLocatorParser.kt`:** Pure-Kotlin target-object matcher with EN/Cantonese aliases (longest-key specificity so `"門"` does not match `"門牌"`), `padBox()`, and Vision AI JSON bbox parser (`0..1000` & `0..1`, fenced JSON, `"found": false`).
 - **`DetectionResult.kt`:** `DetectionModel` (`YOLO`, `YOLO_OPEN_VOCAB`, `FAST_LITE`, `BALANCED_LITE2`, `MLKIT`, `VISION_AI`, `HYBRID`), `DetectionOptions` (includes `confidenceThreshold = 0.35f`), `DetectionResult`.
 - **`VisionModels.kt`:** `BoundingBoxNorm`, `DetectedItem`, `DetectorBackend`, `DirectionSector` (`LEFT`, `FRONT_LEFT`, `FRONT`, `FRONT_RIGHT`, `RIGHT`), `DepthEstimate` (extended with `blockingZone`, `blockingClockHour`, `blockingDirection`, `sectorDistancesM`, `isFlatCloseSurface`, `rawCenterScore`), `HapticPattern`.
 - **`YoloPostProcessor.kt`:** Pure-Kotlin YOLOv8 / YOLOE decoder generalized via `labels: List<String> = COCO_LABELS` (supports standard `[1, 4+C, N]`, `-seg` tensors with trailing mask coeffs like `[1, 106, 2100]`, and NMS-free `decodeEndToEnd`).
@@ -73,7 +75,7 @@
 - **`DepthAnalyzer.kt`:** Pure-Kotlin 5-sector (`LEFT / FRONT_LEFT / FRONT / FRONT_RIGHT / RIGHT`) inverse-depth analyzer for MiDaS-small; reports per-sector distance estimates (`sectorDistancesM` + `estimateSectorDistanceM()`), picks the genuinely closest sector instead of forcing `CENTER`, separates flat close walls/closed doors (`cv < 0.16f`, `<= 0.85 m`, `minInv >= 820f`), localized close surfaces (`<= 0.92 m`, standout `>= 0.85`), and open corridors (quiet).
 - **`SpatialMath.kt`:** 5 plain directional sectors (`LEFT`: `< 0.18`, `FRONT_LEFT`: `< 0.38`, `FRONT`: `0.38..0.62`, `FRONT_RIGHT`: `<= 0.82`, `RIGHT`: `> 0.82`; legacy `clockHour` kept for compatibility), fused approximate distance estimation (`estimateDistanceMeters` combining 60% MiDaS sector depth + 40% class-height pinhole fallback), tighter proximity (`NEAR`: `area >= 0.16f` or `height >= 0.45f`; `CLOSE`: `area >= 0.28f` or `height >= 0.62f`), filters high non-walking items (`bottom < 0.42f && area < 0.25f`), pan/azimuth, sensitivity scaling.
 - **`IntentModels.kt`:** EN & Cantonese `IntentParser.parse()` (routes commands vs `ASK_QA`, extracts `ENLARGE` targets).
-- **`VisionAssistCoreTest.kt`:** Unit tests for `SpatialMath` (including 5 plain directions, fused distance estimation & high-item filter), `IntentParser`, `YoloPostProcessor` (COCO, 601-class, `-seg`, end-to-end), `SpatialAudioPcm`, `DepthAnalyzer` (including off-center side band & `sectorDistancesM`), and `SsdPostProcessor`.
+- **`VisionAssistCoreTest.kt`:** Unit tests for `SpatialMath` (5 plain directions, fused distance estimation, high-item filter), `IntentParser`, `YoloPostProcessor` (COCO, 601-class, `-seg`, end-to-end), `SpatialAudioPcm`, `DepthAnalyzer` (off-center side band & `sectorDistancesM`), `SsdPostProcessor`, `ObjectLocatorParser`, `classifyCaptureQuality`, and `runWithRetryPrompt`.
 
 ### `kotlin/core-android` (Android Runtime)
 - **Dependency:** `com.google.mlkit:object-detection:17.0.2`, `text-recognition:16.0.1`, `text-recognition-chinese:16.0.1`, `org.tensorflow:tensorflow-lite:2.16.1`.
@@ -88,10 +90,11 @@
 - **`AndroidMultilingualTts.kt`:** HK Cantonese (`yue-hk-x-yud-local` / `yue-HK`) & `en-US` WAV synthesis + direct `speakDirectly(..., speechRate)` (cached voice selection + speech-rate tracking to avoid redundant binder IPC, `zh-TW`/`zh` fallback when HK Cantonese voice data isn't installed); overrides `onStop()`, releases `activeDone` instantly on `stop()` so the TTS mutex never stalls, and stops speech cleanly on coroutine cancellation (`NonCancellable`).
 - **`AndroidSpeechRecognizer.kt`:** Single-utterance STT (`en-US` / `yue-Hant-HK`).
 - **`AndroidHaptics.kt`:** Vibration patterns (`SHORT_TAP`, `WARNING`, `URGENT_DOUBLE`).
-- **`AndroidImageProcessor.kt`:** Crop & upscale (`2.2×`) with optional contrast enhancement.
+- **`AndroidImageProcessor.kt`:** Crop & upscale (`2.2×`) with optional contrast enhancement, plus `assessCaptureQuality(jpegBytes)` (luma + 4-neighbor gradient sharpness check at ≤128 px).
+- **`AndroidObjectLocator.kt`:** Local-first 70-class open-vocab EN/Cantonese target matching with Vision AI JSON bounding-box fallback for voice-targeted `enlarge_view`.
 
 ### `devices/*` (All 4 Android Adapters Wired)
-- `SimulatorGlassesClient`, `RokidGlassesClient`, `RayNeoRuntimeGlassesClient`, and `InmoRuntimeGlassesClient` all override `ocrExtract()`, `detectorExtraction()`, and `estimateDepth()`.
+- `SimulatorGlassesClient`, `RokidGlassesClient`, `RayNeoRuntimeGlassesClient`, and `InmoRuntimeGlassesClient` all override `ocrExtract()`, `detectorExtraction()`, `estimateDepth(data)`, and `estimateDepth(data, sensitivity)`.
 - **`SimulatorGlassesClient.kt`** additionally upgrades live camera streaming to **CameraX `ImageAnalysis`** (`640×480` RAM frames, `STRATEGY_KEEP_ONLY_LATEST`, zero disk I/O, reusable `ByteArrayOutputStream` at JPEG quality `60`, up to `30 FPS` live `NATIVE` tier), logs bound camera (`BACK` vs `FRONT-mirrored`) and horizontally mirrors front-camera frames to prevent left/right flips, wires `PlayAudioOptions.speechRate` to `AndroidMultilingualTts.speakDirectly`, with `ImageCapture` fallback for local `.mp4` or single-usecase cameras; implements `canTriggerHaptics`, `stopAudio()`, `triggerHaptic()`, `AudioSource.Tts.languageTag`, and initializes `AndroidObjectDetector` (all 4 detectors/depth) on `doConnect()`.
 
 ### `samples/blind-helper` (Reference App)
@@ -105,7 +108,8 @@
   | `yolov8n_float16.tflite` | `6,434,532` B (`6.13 MB`) | 80-class COCO detector (`[1, 640, 640, 3]` → `[1, 84, 8400]`, fallback) |
   | `midas_small_256_fp16.tflite` | `33,507,904` B (`31.95 MB`) | Monocular inverse depth (`[1, 256, 256, 3]` → `[1, 256, 256]`) |
 - **`BlindHelperEntry.kt`:**
-  - Modes: `Speak Welcome`, `Describe Scene`, `Read Text` (Smart Hybrid OCR), `Enlarge View (2.2x)`, `Ask Question (Voice)`, `Start / Stop Obstacle Mode`, `Stop Speaking`.
+  - Modes: `Speak Welcome`, `Describe Scene`, `Read Text` (Smart Hybrid OCR), `Enlarge View (2.2x)` (voice-targeted via `AndroidObjectLocator`, falls back to 2.2× center crop), `Ask Question (Voice)`, `Start / Stop Obstacle Mode`, `Stop Speaking`.
+  - Capture retry flow: live captures in `describe_scene`, `read_text`, `enlarge_view`, and `ask_voice` run `AndroidImageProcessor.assessCaptureQuality()` inside SDK `runWithRetryPrompt(RetryPolicy(maxRetries = 1))` (static `TestPhotoStore` images bypass rejection), speaking a brief EN/Cantonese retry cue and retrying once before reporting persistent dark/overexposed/blurry errors.
   - Gestures: `onTap` (interrupts TTS if speaking; else 1× Describe, 2× Read Text); `onLongPress` (toggle Obstacle Mode).
   - Priority speech & barge-in: 3-tier non-blocking coordinator (`LOW` for `"Path clear"`, `NORMAL` for commands, `URGENT` for local/depth/cloud hazards; `speechMutex` serializes speech inside the launched job so the camera loop never blocks). On `SIMULATOR` (phone/emulator), `speakOnly` uses direct Android `TextToSpeech` (`QUEUE_FLUSH`, ~100 ms start).
   - Directional `"bib-bib"` beacons: widened and decoupled from urgent speech alerts so **all modes** (`Fast`, `Balanced`, `High Accuracy`, `ML Kit`) trigger constant-power stereo `"bib-bib"` tones via `AndroidSpatialAudioPlayer` for side objects (`cx < 0.35` or `> 0.65`, `area >= 0.06` or `height >= 0.28`, excluding high items and any currently spoken urgent object; `1.8 s` cooldown per side).
@@ -116,7 +120,9 @@
   - Editable **`Custom` AI model** text box + 6 verified HKUST vision presets (default `gemini-2.5-flash-lite`).
   - **`DETECTION MODEL`:** `hybrid (YOLO + Cloud AI)`, `yolo`, `mlkit`, `ai`.
   - **`PERFORMANCE MODE`** (all tiers include async Depth; generic labels, no phone brand names): `Fast (Lite0 INT8 + Depth)` (`fast_depth`), `Balanced (Lite2 INT8 + Depth)` (`balanced`), `High Accuracy (70-Class Open-Vocab 320px + Depth)` (`high_accuracy`).
+  - **`OBSTACLE SENSITIVITY / RANGE`:** `SeekBar` (`0.5×`–`2.0×`, default `1.0×`, persisted under `blind_helper_obstacle_sensitivity`) wired into both `SpatialMath` and `GlassesClient.estimateDepth(data, sensitivity)`.
 - **`MainActivity.kt` / `Indicator.kt`:**
+  - Persistent high-contrast amber **safety notice banner** on both `MainActivity` and `SettingsActivity` (*assistive aid only; does not replace a white cane, guide dog, or personal awareness*).
   - **SYSTEM STATUS** badges: `Object Detection`, `OCR`, and **`AI Model` (`Ready`)** via `Dispatchers.IO` `/models` probe with `api-key`/`Bearer` auth.
   - UI preview throttled to ~15 FPS (`66 ms`) with `inSampleSize` decoding; `tvLog` capped to a **80-line ring buffer** to prevent UI layout lag.
 - **Note:** `samples/blind-helper/xgglass_app_logic/` now contains only `BlindHelperEntry.kt`, `LanguageHelper.kt`, and `TestPhotoStore.kt`.
@@ -127,7 +133,8 @@
 
 | Commit | Summary |
 |---|---|
-| *(this commit)* | Enable directional `"bib-bib"` side beacons across all modes and add frame-synced green detection boxes (`<label> <conf>% · <dist>m`) on live preview |
+| *(this commit)* | Phase B: Add safety disclaimer banners, `0.5×–2.0×` obstacle sensitivity slider wired to `estimateDepth(data, sensitivity)`, `AndroidObjectLocator` voice-targeted enlarge, and `CaptureQuality` + `RetryPolicy` retake flow |
+| `b7a524d` | Enable directional `"bib-bib"` side beacons across all modes and add frame-synced green detection boxes (`<label> <conf>% · <dist>m`) on live preview |
 | `f19ca27` | Replace clock-face directions with 5 plain directions (`left/front left/front/front right/right`), add MiDaS + pinhole distance fusion, boost non-AI FPS (`NATIVE` 30 FPS, `Channel.CONFLATED`, buffer reuse, EXIF skip, 2–4 threads), and streamline vocal output (`1.15×` urgent rate, cached TTS voice, distance-jitter dedupe) |
 | `0758d95` | Add clock-face directions, Lite2 INT8 Balanced tier, 320px 70-class OV model, and tighter depth/distance |
 | `d4285cf` | Replace OIV7 with 70-class YOLOE-26n, add stereo side beacons, and fix loop/UI lag |
@@ -176,11 +183,12 @@
 3. **Sync Docs:** Update `samples/blind-helper/PROGRESS.md` and `samples/blind-helper/TEAM_GUIDE.md` with the new YOLO + MiDaS Depth + Lite INT8 + `ImageAnalysis` stack; update SDK API docs (`VisionAiClient`, `AndroidYoloDetector`, `AndroidDepthEstimator`, `SpatialMath`, `IntentParser`).
 4. **Report & Poster Draft:** Pull tables/charts from `benchmark_summary.md` and `PROGRESS.md` for the **13 Jan** submission & **27 Jan** pitch.
 
-### Phase B (Mid-Term / Post-Midterm)
-- **`AndroidObjectLocator`:** 2D bounding-box lookup of a named object from Vision AI for targeted `enlarge_view`.
-- **`AndroidSpatialAudioPlayer`:** ✅ Completed (constant-power stereo L/C/R `"bib-bib"` beacons using `SpatialMath.pan` & `SpatialAudioPcm`).
-- Configurable obstacle sensitivity / distance threshold slider in Settings.
-- Retake/retry prompt flow (`RetryPolicy`) on blurry/failed captures + explicit **safety disclaimer** (assistive aid, not a replacement for cane/guide dog).
+### Phase B (Core items implemented — pending real-phone testing)
+- **`AndroidObjectLocator` + `ObjectLocatorParser`:** ✅ Completed (local-first 70-class EN/Cantonese alias match + Vision AI JSON bbox fallback, wired into voice-targeted `enlarge_view`).
+- **`AndroidSpatialAudioPlayer`:** ✅ Completed (constant-power stereo L/C/R `"bib-bib"` beacons using `SpatialMath.pan` & `SpatialAudioPcm`, enabled across all modes).
+- **Obstacle sensitivity / distance slider:** ✅ Completed (`0.5×–2.0×` `SeekBar` in Settings wired to `SpatialMath` and `GlassesClient.estimateDepth(data, sensitivity)` across all 4 device adapters).
+- **Retake / retry prompt flow (`CaptureQuality` + `RetryPolicy`):** ✅ Completed (`AndroidImageProcessor.assessCaptureQuality` checks dark/overexposed/blurry live frames; `runWithRetryPrompt` prompts & retries once automatically).
+- **Safety disclaimer:** ✅ Completed (high-contrast amber notice on both `MainActivity` and `SettingsActivity`).
 
 ### Phase C (Feb 2027+)
 - Physical glasses deployment & debugging (**Rokid / RayNeo / INMO** — verify BLE/Wi-Fi, real camera latency, `photo-fallback` vs streaming, temple gestures).
