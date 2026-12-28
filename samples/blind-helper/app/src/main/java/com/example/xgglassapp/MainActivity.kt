@@ -216,6 +216,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         entry.stopWakeWord()
+        entry.stopFindObject()
         AndroidMotionMonitor.stop()
         val activeClient = client
         client = null
@@ -397,6 +398,7 @@ class MainActivity : AppCompatActivity() {
         scope.launch {
             try {
                 entry.stopWakeWord()
+                entry.stopFindObject()
                 entry.stopObstacleMode(buildAppContext(activeClient))
                 eventsJob?.cancel()
                 stateJob?.cancel()

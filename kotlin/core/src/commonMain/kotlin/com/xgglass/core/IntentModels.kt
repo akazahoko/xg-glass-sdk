@@ -16,6 +16,10 @@ enum class AssistMode {
     DESCRIBE_SCENE,
     OCR,
     ENLARGE,
+    FIND_OBJECT,
+    CHECK_CROSSWALK,
+    CHECK_CURRENCY,
+    CHECK_EXPIRY,
     OBSTACLE_START,
     OBSTACLE_STOP,
     RETRY,
@@ -53,14 +57,42 @@ object IntentParser {
             lower.contains("describe") || lower.contains("what is in front") ||
                 lower.contains("what's in front") || text.contains("描述") ||
                 text.contains("前面有咩") -> AssistMode.DESCRIBE_SCENE
+            lower.contains("traffic light") || lower.contains("crosswalk") ||
+                lower.contains("crossing") || lower.contains("can i cross") ||
+                lower.contains("green man") || lower.contains("red light") ||
+                text.contains("紅綠燈") || text.contains("過馬路") ||
+                text.contains("斑馬線") || text.contains("綠公仔") ||
+                text.contains("紅公仔") -> AssistMode.CHECK_CROSSWALK
+            lower.contains("banknote") || lower.contains("what bill") ||
+                lower.contains("what note") || lower.contains("check money") ||
+                lower.contains("how much money") || lower.contains("currency") ||
+                lower.contains("hkd") || lower.contains("octopus") ||
+                lower.contains("price tag") || lower.contains("check price") ||
+                text.contains("銀紙") || text.contains("紙幣") ||
+                text.contains("八達通") || text.contains("睇價錢") ||
+                text.contains("幾多錢一張") -> AssistMode.CHECK_CURRENCY
+            lower.contains("expiry") || lower.contains("expiration") ||
+                lower.contains("expire") || lower.contains("best before") ||
+                lower.contains("use by") || lower.contains("medicine") ||
+                lower.contains("dosage") || text.contains("到期") ||
+                text.contains("過期") || text.contains("食用日期") ||
+                text.contains("食藥") || text.contains("藥樽") ||
+                text.contains("藥袋") -> AssistMode.CHECK_EXPIRY
+            lower.contains("find ") || lower == "find" ||
+                lower.contains("where is ") || lower.contains("locate ") ||
+                lower.contains("search for ") || lower.contains("look for ") ||
+                text.contains("幫我搵") || text.contains("邊度有") ||
+                text.contains("搵") -> AssistMode.FIND_OBJECT
             isRetryQuery(text, lower) -> AssistMode.RETRY
             sensitivity != null -> AssistMode.SET_SENSITIVITY
             text.isNotBlank() -> AssistMode.ASK_QA
             else -> AssistMode.UNKNOWN
         }
-        val target = if (mode == AssistMode.ENLARGE) {
-            extractEnlargeTarget(text, lower)
-        } else null
+        val target = when (mode) {
+            AssistMode.ENLARGE -> extractEnlargeTarget(text, lower)
+            AssistMode.FIND_OBJECT -> extractFindTarget(text, lower)
+            else -> null
+        }
         return ParsedIntent(mode, target, sensitivity, null, text)
     }
 
@@ -126,5 +158,42 @@ object IntentParser {
             else -> ""
         }
         return raw.trim().trimStart(':', ',', '.', '。', '，').ifBlank { null }
+    }
+
+    private fun extractFindTarget(text: String, lower: String): String? {
+        val raw = when {
+            text.contains("幫我搵") -> text.substringAfter("幫我搵", missingDelimiterValue = "")
+            text.contains("邊度有") -> text.substringAfter("邊度有", missingDelimiterValue = "")
+            text.contains("搵") -> text.substringAfter("搵", missingDelimiterValue = "")
+            else -> {
+                val enPrefixes = listOf("search for ", "look for ", "where is ", "locate ", "find ")
+                val hit = enPrefixes.firstOrNull { lower.contains(it) }
+                if (hit != null) {
+                    val idx = lower.indexOf(hit)
+                    if (idx >= 0) text.substring(idx + hit.length) else ""
+                } else {
+                    ""
+                }
+            }
+        }
+        var cleaned = raw.trim()
+            .trimStart(':', ',', '.', '。', '，')
+            .trimEnd('?', '？', '.', '。', ',', '，')
+            .trim()
+        val leadingArticles = listOf("my ", "the ", "a ", "an ")
+        for (article in leadingArticles) {
+            if (cleaned.lowercase().startsWith(article)) {
+                cleaned = cleaned.substring(article.length).trim()
+                break
+            }
+        }
+        val leadingClassifiers = listOf("個", "張", "支", "部", "隻")
+        for (classifier in leadingClassifiers) {
+            if (cleaned.startsWith(classifier)) {
+                cleaned = cleaned.substring(classifier.length).trim()
+                break
+            }
+        }
+        return cleaned.ifBlank { null }
     }
 }

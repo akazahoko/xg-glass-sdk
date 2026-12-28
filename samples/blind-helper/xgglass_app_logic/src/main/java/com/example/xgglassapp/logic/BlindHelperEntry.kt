@@ -25,6 +25,8 @@ import com.xgglass.core.DisplayImageOptions
 import com.xgglass.core.DisplayOptions
 import com.xgglass.core.DistanceLevel
 import com.xgglass.core.EarconType
+import com.xgglass.core.FinderGuidance
+import com.xgglass.core.FinderMatch
 import com.xgglass.core.GlassesModel
 import com.xgglass.core.HapticPattern
 import com.xgglass.core.HorizontalZone
@@ -32,6 +34,7 @@ import com.xgglass.core.ImageEncoding
 import com.xgglass.core.ImageScaleMode
 import com.xgglass.core.IntentParser
 import com.xgglass.core.LowVisionFilter
+import com.xgglass.core.ObjectFinderMath
 import com.xgglass.core.OcrModel
 import com.xgglass.core.OcrOptions
 import com.xgglass.core.PhotoQuality
@@ -73,6 +76,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -97,6 +101,10 @@ class BlindHelperEntry : UniversalAppEntrySimple {
     private var obstacleJob: Job? = null
     @Volatile
     private var activeVideoSession: VideoStreamSession? = null
+    @Volatile
+    private var findObjectJob: Job? = null
+    @Volatile
+    private var findObjectSession: VideoStreamSession? = null
     private val activeSpeechCount = AtomicInteger(0)
     private val speechLock = Any()
     private val speechMutex = Mutex()
@@ -130,6 +138,10 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         data object ReadText : LastAction()
         data class EnlargeView(val targetObject: String?) : LastAction()
         data class AskQa(val question: String) : LastAction()
+        data class FindObject(val target: String) : LastAction()
+        data object CheckCrosswalk : LastAction()
+        data object CheckCurrency : LastAction()
+        data object CheckExpiry : LastAction()
     }
 
     @Volatile
@@ -270,7 +282,11 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             describeSceneCommand(),
             readTextCommand(),
             enlargeViewCommand(),
+            findObjectCommand(),
             askVoiceCommand(),
+            checkCrosswalkCommand(),
+            checkCurrencyCommand(),
+            checkExpiryCommand(),
             retryLastCommand(),
             toggleWakeWordCommand(),
             startObstacleModeCommand(),
@@ -281,6 +297,22 @@ class BlindHelperEntry : UniversalAppEntrySimple {
 
     fun isObstacleModeRunning(): Boolean =
         obstacleState == ObstacleModeState.RUNNING
+
+    fun isFindObjectRunning(): Boolean = findObjectJob?.isActive == true
+
+    fun stopFindObject() {
+        val job = findObjectJob
+        val session = findObjectSession
+        findObjectJob = null
+        findObjectSession = null
+        job?.cancel()
+        if (session != null) {
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                runCatching { session.stop() }
+            }
+        }
+        latestDetections.set(0L to emptyList())
+    }
 
     fun isSpeaking(): Boolean =
         activeSpeechCount.get() > 0 || synchronized(speechLock) { activeSpeakJob?.isActive == true }
@@ -348,6 +380,12 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             obstacleState == ObstacleModeState.STOPPING
 
     suspend fun onTap(ctx: UniversalAppContext, count: Int): Result<Unit> {
+        if (isFindObjectRunning()) {
+            stopFindObject()
+            val cantonese = LanguageHelper.isCantoneseModelLanguage(modelLanguage(ctx.settings))
+            announce(ctx, if (cantonese) "已停止搜尋。" else "Stopped searching.")
+            return Result.success(Unit)
+        }
         val speaking = activeSpeechCount.get() > 0 || synchronized(speechLock) { activeSpeakJob?.isActive == true }
         if (speaking) {
             cancelActiveSpeech()
@@ -535,6 +573,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         override val title: String = "Stop Speaking"
 
         override suspend fun run(ctx: UniversalAppContext): Result<Unit> {
+            stopFindObject()
             cancelActiveSpeech()
             ctx.log("Stopping audio playback")
             return ctx.client.stopAudio()
@@ -1173,6 +1212,10 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 LastAction.ReadText -> readTextCommand().run(ctx)
                 is LastAction.EnlargeView -> runEnlargeView(ctx, action.targetObject)
                 is LastAction.AskQa -> runAskQa(ctx, action.question)
+                is LastAction.FindObject -> runFindObject(ctx, action.target)
+                LastAction.CheckCrosswalk -> checkCrosswalkCommand().run(ctx)
+                LastAction.CheckCurrency -> checkCurrencyCommand().run(ctx)
+                LastAction.CheckExpiry -> checkExpiryCommand().run(ctx)
             }
         }
     }
@@ -1258,6 +1301,10 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             AssistMode.OBSTACLE_STOP -> stopObstacleModeCommand().run(ctx)
             AssistMode.OBSTACLE_START -> startObstacleModeCommand().run(ctx)
             AssistMode.ENLARGE -> runEnlargeView(ctx, targetObject = parsedIntent.targetObject)
+            AssistMode.FIND_OBJECT -> runFindObject(ctx, parsedIntent.targetObject)
+            AssistMode.CHECK_CROSSWALK -> checkCrosswalkCommand().run(ctx)
+            AssistMode.CHECK_CURRENCY -> checkCurrencyCommand().run(ctx)
+            AssistMode.CHECK_EXPIRY -> checkExpiryCommand().run(ctx)
             AssistMode.OCR -> readTextCommand().run(ctx)
             AssistMode.DESCRIBE_SCENE -> describeSceneCommand().run(ctx)
             AssistMode.RETRY -> retryLastCommand().run(ctx)
@@ -1362,6 +1409,687 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 Result.failure(error)
             },
         )
+    }
+
+    private fun findObjectCommand(): UniversalCommand = object : UniversalCommand {
+        override val id: String = "find_object"
+        override val title: String = "Find Object (Radar)"
+
+        override suspend fun run(ctx: UniversalAppContext): Result<Unit> =
+            runFindObject(ctx, initialTarget = null)
+    }
+
+    private suspend fun runFindObject(
+        ctx: UniversalAppContext,
+        initialTarget: String?,
+    ): Result<Unit> {
+        val language = modelLanguage(ctx.settings)
+        val cantonese = LanguageHelper.isCantoneseModelLanguage(language)
+
+        if (isFindObjectRunning()) {
+            stopFindObject()
+            announce(ctx, if (cantonese) "已停止搜尋。" else "Stopped searching.")
+            return Result.success(Unit)
+        }
+
+        val target = if (initialTarget.isNullOrBlank()) {
+            announce(ctx, if (cantonese) "你想搵咩？" else "What should I look for?")
+            val langTag = LanguageHelper.recognitionLanguage(language)
+            ctx.log("find_object: listening for target ($langTag)...")
+            playEarconAsync(ctx, EarconType.LISTENING)
+            val sttResult = AndroidSpeechRecognizer.listenOnce(SttOptions(languageTag = langTag))
+                .getOrElse { err ->
+                    playEarconAsync(ctx, EarconType.ERROR)
+                    ctx.log("find_object: target recognition failed: ${err.message ?: err::class.simpleName}")
+                    val errMsg = if (cantonese) {
+                        "聽唔到你想搵咩，請再試一次。"
+                    } else {
+                        "I didn't hear what to look for. Please try again."
+                    }
+                    announce(ctx, errMsg)
+                    return Result.failure(err)
+                }
+            val parsedTarget = IntentParser.parse(sttResult.text, langTag).targetObject
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: sttResult.text.trim().trimEnd('?', '？', '.', '。')
+            if (parsedTarget.isBlank()) {
+                playEarconAsync(ctx, EarconType.ERROR)
+                val errMsg = if (cantonese) {
+                    "唔清楚你想搵咩，請再試一次。"
+                } else {
+                    "I didn't catch the object name. Please try again."
+                }
+                announce(ctx, errMsg)
+                return Result.failure(IllegalArgumentException("find_object: empty target"))
+            }
+            parsedTarget
+        } else {
+            initialTarget.trim()
+        }
+
+        lastAction = LastAction.FindObject(target)
+        val canStream = ctx.client.capabilities.canStreamVideo
+        val canPhoto = ctx.client.capabilities.canCapturePhoto
+        if (!canStream && !canPhoto) {
+            return Result.failure(
+                IllegalStateException("find_object: selected device supports neither video streaming nor photo capture")
+            )
+        }
+
+        if (isObstacleModeActive()) {
+            stopObstacleMode(ctx)
+        }
+
+        val config = buildAiConfig(ctx.settings)
+        val languageHint = LanguageHelper.ocrLanguageHint(language)
+        val runScope = ctx.scope ?: CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        announce(
+            ctx,
+            if (cantonese) "開始搵$target，請慢慢轉動視線。" else "Searching for $target. Pan slowly.",
+        )
+
+        val launchedJob = runScope.launch(Dispatchers.Default) {
+            val myJob = coroutineContext[Job]
+            val frameChannel = Channel<Pair<Long, ByteArray>>(Channel.CONFLATED)
+            val streamEnded = AtomicReference(false)
+            var session: VideoStreamSession? = null
+            var collectorJob: Job? = null
+            var photoFallbackJob: Job? = null
+            var foundAndCentered = false
+
+            try {
+                if (canStream) {
+                    val streamRes = ctx.client.startVideoStream(
+                        VideoStreamOptions(
+                            preferredWidth = 640,
+                            preferredHeight = 480,
+                            frameRateTier = VideoFrameRateTier.HIGH,
+                        )
+                    )
+                    session = streamRes.getOrNull()
+                    if (session == null) {
+                        ctx.log(
+                            "find_object: video stream failed (${streamRes.exceptionOrNull()?.message ?: "unknown"}), checking photo-capture fallback"
+                        )
+                    }
+                }
+
+                if (session != null) {
+                    findObjectSession = session
+                    val activeSession = session
+                    collectorJob = launch {
+                        try {
+                            activeSession.frames.collect { frame ->
+                                if (!frame.endOfStream && frame.bytes.isNotEmpty()) {
+                                    frameChannel.trySend(System.currentTimeMillis() to frame.bytes)
+                                } else if (frame.endOfStream) {
+                                    streamEnded.set(true)
+                                    ctx.log("find_object: video stream ended")
+                                }
+                            }
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (e: Exception) {
+                            ctx.log("find_object: frame collector error: ${e.message ?: e::class.simpleName}")
+                        } finally {
+                            streamEnded.set(true)
+                            frameChannel.close()
+                        }
+                    }
+                } else if (canPhoto) {
+                    ctx.log("find_object: using photo-capture fallback (device has no video stream)")
+                    photoFallbackJob = launch {
+                        var consecutiveErrors = 0
+                        try {
+                            while (isActive && !streamEnded.get()) {
+                                val photoRes = ctx.client.capturePhoto(
+                                    CaptureOptions(
+                                        photoQuality = PhotoQuality.LOW,
+                                        targetWidth = 640,
+                                        targetHeight = 480,
+                                        timeoutMs = 8_000L,
+                                    )
+                                )
+                                photoRes.fold(
+                                    onSuccess = { img ->
+                                        consecutiveErrors = 0
+                                        if (img.jpegBytes.isNotEmpty()) {
+                                            frameChannel.trySend(System.currentTimeMillis() to img.jpegBytes)
+                                        }
+                                    },
+                                    onFailure = { err ->
+                                        if (err is CancellationException) throw err
+                                        consecutiveErrors += 1
+                                        ctx.log("find_object: photo fallback error: ${err.message ?: err::class.simpleName}")
+                                        if (consecutiveErrors >= 5) {
+                                            streamEnded.set(true)
+                                        } else {
+                                            delay(300L)
+                                        }
+                                    },
+                                )
+                                delay(60L)
+                            }
+                        } finally {
+                            frameChannel.close()
+                        }
+                    }
+                } else {
+                    playEarconAsync(ctx, EarconType.ERROR)
+                    announce(
+                        ctx,
+                        if (cantonese) {
+                            "無法開始搜尋：裝置唔支援串流或者影相。"
+                        } else {
+                            "Unable to start object search: device does not support video stream or photo capture."
+                        },
+                    )
+                    return@launch
+                }
+
+                val scanStartMs = System.currentTimeMillis()
+                val maxScanMs = 25_000L
+                var lastBeepAtMs = 0L
+                var lastCoachAtMs = 0L
+                var lastGuidance: FinderGuidance? = null
+                var lastUnseenAtMs = scanStartMs
+                var lastSeenAtMs = 0L
+                var centeredHits = 0
+                var cloudTried = false
+
+                while (isActive && !streamEnded.get()) {
+                    val elapsedMs = System.currentTimeMillis() - scanStartMs
+                    if (elapsedMs >= maxScanMs) break
+
+                    val remainingMs = (maxScanMs - elapsedMs).coerceAtLeast(100L)
+                    val frameSample = withTimeoutOrNull(minOf(1_000L, remainingMs)) {
+                        frameChannel.receiveCatching().getOrNull()
+                    }
+                    if (frameSample == null) {
+                        if (frameChannel.isClosedForReceive) break
+                        continue
+                    }
+                    if (System.currentTimeMillis() - frameSample.first > 1_200L) {
+                        continue
+                    }
+                    val frameBytes = frameSample.second
+
+                    val detResult = ctx.client.detectorExtraction(
+                        frameBytes,
+                        DetectionOptions(
+                            model = DetectionModel.YOLO_OPEN_VOCAB,
+                            languageHint = languageHint,
+                        ),
+                    )
+                    val det = detResult.getOrNull()
+                    if (det == null) {
+                        detResult.exceptionOrNull()?.let { err ->
+                            ctx.log("find_object: detector warning: ${err.message ?: err::class.simpleName}")
+                        }
+                        continue
+                    }
+
+                    latestDetections.set(System.currentTimeMillis() to det.items)
+                    ctx.onCapturedImage?.invoke(
+                        CapturedImage(jpegBytes = frameBytes, sourceModel = ctx.environment.model)
+                    )
+
+                    val match: FinderMatch? = ObjectFinderMath.locateBest(det.items, target)
+                    val now = System.currentTimeMillis()
+                    if (match != null) {
+                        lastSeenAtMs = now
+                        lastUnseenAtMs = now
+                        val beepInterval = ObjectFinderMath.beepIntervalMs(match.guidance)
+                        if (now - lastBeepAtMs >= beepInterval) {
+                            lastBeepAtMs = now
+                            launch {
+                                AndroidSpatialAudioPlayer.playDirectionalBeep(
+                                    pan = match.pan,
+                                    urgent = match.guidance == FinderGuidance.CENTERED,
+                                )
+                            }
+                        }
+
+                        if (match.guidance == FinderGuidance.CENTERED) {
+                            centeredHits += 1
+                        } else {
+                            centeredHits = 0
+                        }
+                        if (centeredHits >= 2) {
+                            foundAndCentered = true
+                            playEarconAsync(ctx, EarconType.READY)
+                            if (ctx.client.capabilities.canTriggerHaptics) {
+                                ctx.client.triggerHaptic(HapticPattern.SHORT_TAP)
+                            } else {
+                                AndroidHaptics.trigger(HapticPattern.SHORT_TAP)
+                            }
+                            ctx.log("find_object: centered on \"$target\" (conf=${"%.2f".format(match.confidence)})")
+                            announce(ctx, if (cantonese) "已對準$target。" else "Centered on $target.")
+                            break
+                        }
+
+                        if (match.guidance != lastGuidance || now - lastCoachAtMs >= 2_600L) {
+                            lastGuidance = match.guidance
+                            lastCoachAtMs = now
+                            val distStr = formatApproxDistance(match.estimatedDistanceM, cantonese)
+                            val distSuffix = if (distStr != null) {
+                                if (cantonese) "，約$distStr" else ", about $distStr"
+                            } else {
+                                ""
+                            }
+                            val coachMsg = when (match.guidance) {
+                                FinderGuidance.TURN_LEFT, FinderGuidance.SLIGHT_LEFT ->
+                                    if (cantonese) "向左轉搵$target" else "Turn left for $target"
+                                FinderGuidance.TURN_RIGHT, FinderGuidance.SLIGHT_RIGHT ->
+                                    if (cantonese) "向右轉搵$target" else "Turn right for $target"
+                                FinderGuidance.CENTERED ->
+                                    if (cantonese) {
+                                        "搵到$target，喺你正前$distSuffix"
+                                    } else {
+                                        "Found $target straight ahead$distSuffix"
+                                    }
+                            }
+                            dispatchSpeech(
+                                scope = this,
+                                ctx = ctx,
+                                text = coachMsg,
+                                priority = SpeechPriority.NORMAL,
+                                displayText = "FIND ($target): $coachMsg",
+                            )
+                        }
+                    } else {
+                        centeredHits = 0
+                        lastGuidance = null
+                        val unseenMs = now - maxOf(scanStartMs, lastSeenAtMs)
+                        val keepScanningMsg = if (cantonese) {
+                            "請繼續慢慢掃描搵$target。"
+                        } else {
+                            "Keep scanning slowly for $target."
+                        }
+                        if (unseenMs >= 6_000L && config.apiKey.isNotBlank() && !cloudTried) {
+                            cloudTried = true
+                            ctx.log("find_object: trying one-shot cloud locate for \"$target\"")
+                            val cloudMatch = AndroidObjectLocator.locate(
+                                jpegBytes = frameBytes,
+                                targetQuery = target,
+                                aiConfig = config,
+                                languageHint = languageHint,
+                            ).onFailure { err ->
+                                ctx.log("find_object: cloud locate warning: ${err.message ?: err::class.simpleName}")
+                            }.getOrNull()
+                            if (cloudMatch != null) {
+                                val cx = cloudMatch.centerXNorm
+                                val pan = (cx * 2f - 1f).coerceIn(-1f, 1f)
+                                val guidance = ObjectFinderMath.toGuidance(cx)
+                                val cloudMsg = when (guidance) {
+                                    FinderGuidance.TURN_LEFT, FinderGuidance.SLIGHT_LEFT ->
+                                        if (cantonese) "雲端搵到$target，喺左邊，請向左轉。" else "$target spotted to your left."
+                                    FinderGuidance.TURN_RIGHT, FinderGuidance.SLIGHT_RIGHT ->
+                                        if (cantonese) "雲端搵到$target，喺右邊，請向右轉。" else "$target spotted to your right."
+                                    FinderGuidance.CENTERED ->
+                                        if (cantonese) "雲端搵到$target，喺你正前。" else "$target spotted straight ahead."
+                                }
+                                lastUnseenAtMs = System.currentTimeMillis()
+                                lastCoachAtMs = lastUnseenAtMs
+                                launch {
+                                    AndroidSpatialAudioPlayer.playDirectionalBeep(
+                                        pan = pan,
+                                        urgent = guidance == FinderGuidance.CENTERED,
+                                    )
+                                }
+                                dispatchSpeech(
+                                    scope = this,
+                                    ctx = ctx,
+                                    text = cloudMsg,
+                                    priority = SpeechPriority.NORMAL,
+                                    displayText = "FIND CLOUD ($target): $cloudMsg",
+                                )
+                            } else if (now - lastUnseenAtMs >= 6_000L) {
+                                lastUnseenAtMs = now
+                                dispatchSpeech(
+                                    scope = this,
+                                    ctx = ctx,
+                                    text = keepScanningMsg,
+                                    priority = SpeechPriority.NORMAL,
+                                )
+                            }
+                        } else if (now - lastUnseenAtMs >= 6_000L) {
+                            lastUnseenAtMs = now
+                            dispatchSpeech(
+                                scope = this,
+                                ctx = ctx,
+                                text = keepScanningMsg,
+                                priority = SpeechPriority.NORMAL,
+                            )
+                        }
+                    }
+                }
+
+                if (!foundAndCentered && isActive) {
+                    val timeoutMsg = if (cantonese) {
+                        "暫時搵唔到$target，請換個角度再試。"
+                    } else {
+                        "Could not find $target. Please try another angle."
+                    }
+                    announce(ctx, timeoutMsg)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                ctx.log("find_object: error: ${e.message ?: e::class.simpleName}")
+                playEarconAsync(ctx, EarconType.ERROR)
+            } finally {
+                frameChannel.close()
+                photoFallbackJob?.cancel()
+                collectorJob?.cancel()
+                withContext(NonCancellable) {
+                    session?.let { runCatching { it.stop() } }
+                }
+                if (findObjectSession === session) findObjectSession = null
+                if (findObjectJob === myJob) findObjectJob = null
+                AndroidObjectDetector.close()
+                latestDetections.set(0L to emptyList())
+            }
+        }
+        findObjectJob = launchedJob
+        return Result.success(Unit)
+    }
+
+    private suspend fun runOfflineOcrFallback(
+        ctx: UniversalAppContext,
+        jpegBytes: ByteArray,
+        cantonese: Boolean,
+        tag: String,
+    ): Boolean {
+        ctx.log("$tag: retrying offline with MLKIT_CHINESE")
+        val fallbackOcr = ctx.client.ocrExtract(
+            jpegBytes,
+            OcrOptions(
+                model = OcrModel.MLKIT_CHINESE,
+                languageHint = LanguageHelper.ocrLanguageHint(modelLanguage(ctx.settings)),
+                maxSummaryChars = 150,
+            ),
+        ).getOrNull()
+        if (fallbackOcr != null && fallbackOcr.text.isNotBlank()) {
+            val fallbackMsg = if (cantonese) {
+                "離線讀字：${fallbackOcr.text}"
+            } else {
+                "Offline OCR: ${fallbackOcr.text}"
+            }
+            ctx.log("$tag: offline OCR succeeded (${fallbackOcr.text.length} chars)")
+            announce(ctx, fallbackMsg)
+            return true
+        }
+        return false
+    }
+
+    private fun checkCrosswalkCommand(): UniversalCommand = object : UniversalCommand {
+        override val id: String = "check_crosswalk"
+        override val title: String = "Traffic Light / Crosswalk"
+
+        override suspend fun run(ctx: UniversalAppContext): Result<Unit> {
+            lastAction = LastAction.CheckCrosswalk
+            if (!ctx.client.capabilities.canCapturePhoto) {
+                return Result.failure(IllegalStateException("check_crosswalk: selected device cannot capture photos"))
+            }
+
+            ctx.log("check_crosswalk: capturing photo")
+            val image = captureOrTestPhoto(ctx).getOrElse { error ->
+                return handleCaptureError(ctx, "check_crosswalk", error)
+            }
+            playEarconAsync(ctx, EarconType.CAPTURE)
+            ctx.onCapturedImage?.invoke(image)
+
+            val kb = (image.jpegBytes.size + 1023) / 1024
+            val language = modelLanguage(ctx.settings)
+            val cantonese = LanguageHelper.isCantoneseModelLanguage(language)
+            val useOfflineFallback = offlineFallbackEnabled(ctx.settings)
+            val safetyReminder = if (cantonese) {
+                "過馬路前請務必聆聽交通聲響並小心確認。"
+            } else {
+                "Always listen for traffic before crossing."
+            }
+            val config = buildAiConfig(ctx.settings)
+            if (config.apiKey.isBlank()) {
+                val demoMessage = if (cantonese) {
+                    "已經影咗相（${kb} KB）。示範模式：請喺設定輸入 API 金鑰以啟用紅綠燈檢查。$safetyReminder"
+                } else {
+                    "Photo captured (${kb} KB). Demo mode: add an API key in AI Settings to enable crosswalk checks. $safetyReminder"
+                }
+                announce(ctx, demoMessage)
+                return Result.success(Unit)
+            }
+
+            val verbosity = parseResponseVerbosity(ctx.settings[KEY_VERBOSITY])
+            val lengthRule = verbosityGuidance(verbosity, cantonese)
+            val systemPrompt = if (cantonese) {
+                "你係一對智能眼鏡入面嘅香港過馬路安全助手。請用自然香港廣東話（繁體中文）簡潔清晰咁回答，唔好用任何 markdown 符號，以安全為最高原則。如果睇唔清楚燈號，一定要照直講睇唔清，絕對唔好估。"
+            } else {
+                "You are a Hong Kong pedestrian crossing safety assistant inside smart glasses for a blind user. Be concise, clear, and safety-first. Do not use markdown symbols. If any signal is unclear or occluded, state that clearly and NEVER guess."
+            }
+            val userPrompt = if (cantonese) {
+                "檢查香港行人過路燈（紅公仔、綠公仔、閃動綠公仔）、斑馬線或行人過路處，以及有冇駛近嘅車輛。$lengthRule"
+            } else {
+                "Check the Hong Kong pedestrian signal (red man, green man, or flashing green man), any zebra or pedestrian crossing, and any oncoming vehicles. $lengthRule"
+            }
+
+            playEarconAsync(ctx, EarconType.THINKING)
+            ctx.log("check_crosswalk: calling AI...")
+            val result = VisionAiClient.analyzeImage(
+                config = config,
+                jpegBytes = image.jpegBytes,
+                systemPrompt = systemPrompt,
+                userPrompt = userPrompt,
+                maxTokens = 1024,
+                detail = "high",
+            )
+            return result.fold(
+                onSuccess = { res ->
+                    ctx.log(
+                        "check_crosswalk: AI ${res.latencyMs} ms (${res.resolvedModel}, ${res.compressedBytes / 1024} KB)"
+                    )
+                    val trimmed = res.text.trim()
+                    val combined = if (trimmed.contains(safetyReminder)) {
+                        trimmed
+                    } else {
+                        "$trimmed $safetyReminder"
+                    }
+                    announce(ctx, combined)
+                    Result.success(Unit)
+                },
+                onFailure = { error ->
+                    ctx.log("check_crosswalk: AI failed: ${error.message ?: error::class.simpleName}")
+                    if (useOfflineFallback) {
+                        val offlineSummary = runOfflineSceneFallback(
+                            ctx = ctx,
+                            jpegBytes = image.jpegBytes,
+                            cantonese = cantonese,
+                            includeOcr = false,
+                        )
+                        if (offlineSummary != null) {
+                            ctx.log("check_crosswalk: offline fallback succeeded")
+                            announce(ctx, "$offlineSummary $safetyReminder")
+                            return@fold Result.success(Unit)
+                        }
+                    }
+                    playEarconAsync(ctx, EarconType.ERROR)
+                    val errText = if (cantonese) {
+                        "唔好意思，紅綠燈檢查失敗，請檢查網絡或者 API 設定。$safetyReminder"
+                    } else {
+                        "Sorry, crosswalk check failed. Please check your internet or API settings. $safetyReminder"
+                    }
+                    announce(ctx, errText)
+                    Result.failure(error)
+                },
+            )
+        }
+    }
+
+    private fun checkCurrencyCommand(): UniversalCommand = object : UniversalCommand {
+        override val id: String = "check_currency"
+        override val title: String = "Banknote / Price Tag"
+
+        override suspend fun run(ctx: UniversalAppContext): Result<Unit> {
+            lastAction = LastAction.CheckCurrency
+            if (!ctx.client.capabilities.canCapturePhoto) {
+                return Result.failure(IllegalStateException("check_currency: selected device cannot capture photos"))
+            }
+
+            ctx.log("check_currency: capturing photo")
+            val image = captureOrTestPhoto(ctx).getOrElse { error ->
+                return handleCaptureError(ctx, "check_currency", error)
+            }
+            playEarconAsync(ctx, EarconType.CAPTURE)
+            ctx.onCapturedImage?.invoke(image)
+
+            val kb = (image.jpegBytes.size + 1023) / 1024
+            val language = modelLanguage(ctx.settings)
+            val cantonese = LanguageHelper.isCantoneseModelLanguage(language)
+            val useOfflineFallback = offlineFallbackEnabled(ctx.settings)
+            val config = buildAiConfig(ctx.settings)
+            if (config.apiKey.isBlank()) {
+                val demoMessage = if (cantonese) {
+                    "已經影咗相（${kb} KB）。示範模式：請喺設定輸入 API 金鑰以啟用銀紙及價錢辨識。"
+                } else {
+                    "Photo captured (${kb} KB). Demo mode: add an API key in AI Settings to enable banknote and price checks."
+                }
+                announce(ctx, demoMessage)
+                return Result.success(Unit)
+            }
+
+            val verbosity = parseResponseVerbosity(ctx.settings[KEY_VERBOSITY])
+            val lengthRule = verbosityGuidance(verbosity, cantonese)
+            val systemPrompt = if (cantonese) {
+                "你係一對智能眼鏡入面嘅視障輔助助手。請用自然香港廣東話（繁體中文）辨識香港紙幣、八達通機餘額螢幕及貨架/餐牌價錢牌，唔好用任何 markdown 符號。如果任何數字模糊或者反光睇唔清，一定要話睇唔清，絕對唔好估。"
+            } else {
+                "You are an assistive guide inside smart glasses for a blind user. Identify Hong Kong banknotes, Octopus reader balance screens, and shelf or menu price tags accurately. Do not use markdown symbols. If any digit is blurry, partial, or glared out, say it is unreadable and NEVER guess."
+            }
+            val userPrompt = if (cantonese) {
+                "讀出畫面入面嘅港幣紙幣面額（$10、$20、$50、$100、$500、$1,000）、八達通機餘額螢幕數字，或者貨架同餐牌上嘅價錢。睇唔清嘅數字絕對唔好估。$lengthRule"
+            } else {
+                "Read any HKD banknote denomination ($10, $20, $50, $100, $500, $1,000), Octopus reader balance screen, or shelf/menu price tag in this image. Never guess unreadable digits. $lengthRule"
+            }
+
+            playEarconAsync(ctx, EarconType.THINKING)
+            ctx.log("check_currency: calling AI...")
+            val result = VisionAiClient.analyzeImage(
+                config = config,
+                jpegBytes = image.jpegBytes,
+                systemPrompt = systemPrompt,
+                userPrompt = userPrompt,
+                maxTokens = 1024,
+                detail = "high",
+            )
+            return result.fold(
+                onSuccess = { res ->
+                    ctx.log(
+                        "check_currency: AI ${res.latencyMs} ms (${res.resolvedModel}, ${res.compressedBytes / 1024} KB)"
+                    )
+                    announce(ctx, res.text)
+                    Result.success(Unit)
+                },
+                onFailure = { error ->
+                    ctx.log("check_currency: AI failed: ${error.message ?: error::class.simpleName}")
+                    if (useOfflineFallback &&
+                        runOfflineOcrFallback(ctx, image.jpegBytes, cantonese, "check_currency")
+                    ) {
+                        return@fold Result.success(Unit)
+                    }
+                    playEarconAsync(ctx, EarconType.ERROR)
+                    val errText = if (cantonese) {
+                        "唔好意思，銀紙及價錢辨識失敗，請檢查網絡或者 API 設定。"
+                    } else {
+                        "Sorry, banknote and price check failed. Please check your internet or API settings."
+                    }
+                    announce(ctx, errText)
+                    Result.failure(error)
+                },
+            )
+        }
+    }
+
+    private fun checkExpiryCommand(): UniversalCommand = object : UniversalCommand {
+        override val id: String = "check_expiry"
+        override val title: String = "Expiry / Medicine Label"
+
+        override suspend fun run(ctx: UniversalAppContext): Result<Unit> {
+            lastAction = LastAction.CheckExpiry
+            if (!ctx.client.capabilities.canCapturePhoto) {
+                return Result.failure(IllegalStateException("check_expiry: selected device cannot capture photos"))
+            }
+
+            ctx.log("check_expiry: capturing photo")
+            val image = captureOrTestPhoto(ctx).getOrElse { error ->
+                return handleCaptureError(ctx, "check_expiry", error)
+            }
+            playEarconAsync(ctx, EarconType.CAPTURE)
+            ctx.onCapturedImage?.invoke(image)
+
+            val kb = (image.jpegBytes.size + 1023) / 1024
+            val language = modelLanguage(ctx.settings)
+            val cantonese = LanguageHelper.isCantoneseModelLanguage(language)
+            val useOfflineFallback = offlineFallbackEnabled(ctx.settings)
+            val config = buildAiConfig(ctx.settings)
+            if (config.apiKey.isBlank()) {
+                val demoMessage = if (cantonese) {
+                    "已經影咗相（${kb} KB）。示範模式：請喺設定輸入 API 金鑰以啟用到期日及藥樽標籤檢查。"
+                } else {
+                    "Photo captured (${kb} KB). Demo mode: add an API key in AI Settings to enable expiry and medicine label checks."
+                }
+                announce(ctx, demoMessage)
+                return Result.success(Unit)
+            }
+
+            val verbosity = parseResponseVerbosity(ctx.settings[KEY_VERBOSITY])
+            val lengthRule = verbosityGuidance(verbosity, cantonese)
+            val systemPrompt = if (cantonese) {
+                "你係一對智能眼鏡入面嘅視障輔助助手。請用自然香港廣東話（繁體中文）讀出產品名稱、到期日同藥物服法指示，唔好用任何 markdown 符號。如果任何文字或日期模糊睇唔清，一定要照直講睇唔清，絕對唔好估，以用藥同食品安全為先。"
+            } else {
+                "You are an assistive guide inside smart glasses for a blind user. Read product names, expiry dates, and medicine dosage instructions accurately. Do not use markdown symbols. If any text or date is blurry or partially obscured, say it is unreadable and NEVER guess."
+            }
+            val userPrompt = if (cantonese) {
+                "搵出並讀出 EXP、Best Before、Use By、此日期前最佳、此日期或之前食用嘅日期、產品名稱，同埋任何藥物劑量或服法指示。睇唔清嘅文字絕對唔好估。$lengthRule"
+            } else {
+                "Find and read any EXP, Best Before, Use By, 此日期前最佳, or 此日期或之前食用 date, the product name, and any medicine dosage instructions. Never guess unreadable text. $lengthRule"
+            }
+
+            playEarconAsync(ctx, EarconType.THINKING)
+            ctx.log("check_expiry: calling AI...")
+            val result = VisionAiClient.analyzeImage(
+                config = config,
+                jpegBytes = image.jpegBytes,
+                systemPrompt = systemPrompt,
+                userPrompt = userPrompt,
+                maxTokens = 1024,
+                detail = "high",
+            )
+            return result.fold(
+                onSuccess = { res ->
+                    ctx.log(
+                        "check_expiry: AI ${res.latencyMs} ms (${res.resolvedModel}, ${res.compressedBytes / 1024} KB)"
+                    )
+                    announce(ctx, res.text)
+                    Result.success(Unit)
+                },
+                onFailure = { error ->
+                    ctx.log("check_expiry: AI failed: ${error.message ?: error::class.simpleName}")
+                    if (useOfflineFallback &&
+                        runOfflineOcrFallback(ctx, image.jpegBytes, cantonese, "check_expiry")
+                    ) {
+                        return@fold Result.success(Unit)
+                    }
+                    playEarconAsync(ctx, EarconType.ERROR)
+                    val errText = if (cantonese) {
+                        "唔好意思，到期日及標籤辨識失敗，請檢查網絡或者 API 設定。"
+                    } else {
+                        "Sorry, expiry and medicine label check failed. Please check your internet or API settings."
+                    }
+                    announce(ctx, errText)
+                    Result.failure(error)
+                },
+            )
+        }
     }
 
     private fun startObstacleModeCommand(): UniversalCommand = object : UniversalCommand {

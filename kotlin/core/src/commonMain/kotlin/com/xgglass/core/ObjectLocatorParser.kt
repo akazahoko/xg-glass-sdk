@@ -6,9 +6,9 @@ package com.xgglass.core
  */
 object ObjectLocatorParser {
     private val ALIASES: List<Pair<List<String>, List<String>>> = listOf(
-        listOf("門", "door") to listOf("door", "closed door", "glass door"),
+        listOf("門", "門口", "出口", "door", "exit") to listOf("door", "closed door", "glass door"),
         listOf("樓梯", "stair", "stairs", "step") to listOf("stairs"),
-        listOf("電梯", "升降機", "lift", "elevator", "escalator") to listOf("elevator", "escalator"),
+        listOf("電梯", "升降機", "扶手電梯", "lift", "elevator", "escalator") to listOf("elevator", "escalator"),
         listOf("牌", "sign", "exit sign", "notice", "門牌") to listOf("traffic sign", "stop sign", "wet floor sign"),
         listOf("檯", "桌", "書檯", "table", "desk") to listOf("table", "dining table", "desk"),
         listOf("椅", "凳", "長凳", "chair", "stool", "bench") to listOf("chair", "stool", "bench"),
@@ -19,7 +19,9 @@ object ObjectLocatorParser {
         listOf("櫃", "衣櫃", "櫃檯", "架", "cabinet", "wardrobe", "counter", "shelf") to listOf("cabinet", "wardrobe", "counter", "shelf"),
         listOf("垃圾桶", "trash", "bin") to listOf("trash can"),
         listOf("電腦", "螢幕", "mon", "monitor", "screen", "laptop", "tv") to listOf("monitor", "computer monitor", "laptop", "tv"),
-        listOf("杯", "樽", "cup", "bottle") to listOf("cup", "bottle"),
+        listOf("杯", "樽", "水樽", "cup", "bottle", "water bottle") to listOf("cup", "bottle"),
+        listOf("廁所", "洗手間", "toilet", "washroom", "restroom") to listOf("toilet", "sink", "door"),
+        listOf("販賣機", "自動販賣機", "vending", "vending machine") to listOf("vending machine"),
     )
 
     private val JSON_FOUND_FALSE_REGEX = Regex(""""found"\s*:\s*false""", RegexOption.IGNORE_CASE)

@@ -913,4 +913,84 @@ class VisionAssistCoreTest {
         detector.reset()
         assertFalse(detector.isStationary(20_000L))
     }
+
+    @Test
+    fun `object finder math computes guidance, pan, distance, cantonese aliases, and beep cadence`() {
+        assertEquals(FinderGuidance.TURN_LEFT, ObjectFinderMath.toGuidance(0.10f))
+        assertEquals(FinderGuidance.SLIGHT_LEFT, ObjectFinderMath.toGuidance(0.30f))
+        assertEquals(FinderGuidance.CENTERED, ObjectFinderMath.toGuidance(0.50f))
+        assertEquals(FinderGuidance.SLIGHT_RIGHT, ObjectFinderMath.toGuidance(0.70f))
+        assertEquals(FinderGuidance.TURN_RIGHT, ObjectFinderMath.toGuidance(0.90f))
+
+        assertEquals(450L, ObjectFinderMath.beepIntervalMs(FinderGuidance.CENTERED))
+        assertEquals(750L, ObjectFinderMath.beepIntervalMs(FinderGuidance.SLIGHT_LEFT))
+        assertEquals(750L, ObjectFinderMath.beepIntervalMs(FinderGuidance.SLIGHT_RIGHT))
+        assertEquals(1_100L, ObjectFinderMath.beepIntervalMs(FinderGuidance.TURN_LEFT))
+        assertEquals(1_100L, ObjectFinderMath.beepIntervalMs(FinderGuidance.TURN_RIGHT))
+        assertTrue(
+            ObjectFinderMath.beepIntervalMs(FinderGuidance.CENTERED) <
+                ObjectFinderMath.beepIntervalMs(FinderGuidance.SLIGHT_LEFT) &&
+                ObjectFinderMath.beepIntervalMs(FinderGuidance.SLIGHT_LEFT) <
+                ObjectFinderMath.beepIntervalMs(FinderGuidance.TURN_LEFT),
+        )
+
+        val items = listOf(
+            DetectedItem("bottle", 0.88f, BoundingBoxNorm(0.05f, 0.30f, 0.15f, 0.70f)),
+            DetectedItem("toilet", 0.84f, BoundingBoxNorm(0.42f, 0.25f, 0.58f, 0.75f)),
+            DetectedItem("closed door", 0.79f, BoundingBoxNorm(0.82f, 0.15f, 0.96f, 0.85f)),
+        )
+
+        val leftMatch = assertNotNull(ObjectFinderMath.locateBest(items, "water bottle"))
+        assertEquals("bottle", leftMatch.label)
+        assertEquals(FinderGuidance.TURN_LEFT, leftMatch.guidance)
+        assertTrue(leftMatch.pan < -0.5f)
+        assertNotNull(leftMatch.estimatedDistanceM)
+
+        val centerMatch = assertNotNull(ObjectFinderMath.locateBest(items, "搵廁所"))
+        assertEquals("toilet", centerMatch.label)
+        assertEquals(FinderGuidance.CENTERED, centerMatch.guidance)
+        assertEquals(0f, centerMatch.pan, 0.02f)
+
+        val rightMatch = assertNotNull(ObjectFinderMath.locateBest(items, "出口"))
+        assertEquals("closed door", rightMatch.label)
+        assertEquals(FinderGuidance.TURN_RIGHT, rightMatch.guidance)
+        assertTrue(rightMatch.pan > 0.5f)
+
+        assertNull(ObjectFinderMath.locateBest(items, "elephant"))
+    }
+
+    @Test
+    fun `intent parser handles find object, crosswalk, currency, expiry, and keeps generic price as qa`() {
+        val findEn = IntentParser.parse("find my water bottle")
+        assertEquals(AssistMode.FIND_OBJECT, findEn.mode)
+        assertEquals("water bottle", findEn.targetObject)
+
+        val findYue = IntentParser.parse("幫我搵出口")
+        assertEquals(AssistMode.FIND_OBJECT, findYue.mode)
+        assertEquals("出口", findYue.targetObject)
+
+        val findBare = IntentParser.parse("find")
+        assertEquals(AssistMode.FIND_OBJECT, findBare.mode)
+        assertNull(findBare.targetObject)
+
+        val findStripped = IntentParser.parse("where is the chair?")
+        assertEquals(AssistMode.FIND_OBJECT, findStripped.mode)
+        assertEquals("chair", findStripped.targetObject)
+
+        val findClassifier = IntentParser.parse("邊度有支水樽？")
+        assertEquals(AssistMode.FIND_OBJECT, findClassifier.mode)
+        assertEquals("水樽", findClassifier.targetObject)
+
+        assertEquals(AssistMode.CHECK_CROSSWALK, IntentParser.parse("check traffic light").mode)
+        assertEquals(AssistMode.CHECK_CROSSWALK, IntentParser.parse("睇紅綠燈").mode)
+
+        assertEquals(AssistMode.CHECK_CURRENCY, IntentParser.parse("what banknote is this").mode)
+        assertEquals(AssistMode.CHECK_CURRENCY, IntentParser.parse("八達通餘額").mode)
+        assertEquals(AssistMode.CHECK_CURRENCY, IntentParser.parse("check price tag").mode)
+
+        assertEquals(AssistMode.CHECK_EXPIRY, IntentParser.parse("check expiry date").mode)
+        assertEquals(AssistMode.CHECK_EXPIRY, IntentParser.parse("睇到期日").mode)
+
+        assertEquals(AssistMode.ASK_QA, IntentParser.parse("what is the price of set A?").mode)
+    }
 }
