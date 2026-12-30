@@ -154,7 +154,7 @@ object AndroidImageProcessor {
         BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
         var sample = 1
-        while (bounds.outWidth / (sample * 2) >= 128 && bounds.outHeight / (sample * 2) >= 128) {
+        while (bounds.outWidth / (sample * 2) >= 256 && bounds.outHeight / (sample * 2) >= 256) {
             sample *= 2
         }
         val bitmap = BitmapFactory.decodeByteArray(

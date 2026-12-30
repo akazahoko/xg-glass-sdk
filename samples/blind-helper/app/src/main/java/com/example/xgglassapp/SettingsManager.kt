@@ -69,6 +69,19 @@ class SettingsManager(private val context: Context) {
     // ---------------------------------------------------------------------
     // Language / OCR settings (shared with the logic module)
     // ---------------------------------------------------------------------
+    fun getUiLanguage(): String {
+        return sharedPreferences.getString(UI_LANGUAGE, DEFAULT_UI_LANGUAGE)
+            ?.trim()
+            ?.lowercase(Locale.ROOT)
+            ?.takeIf { it == "zh" || it == "en" }
+            ?: DEFAULT_UI_LANGUAGE
+    }
+
+    fun setUiLanguage(lang: String) {
+        val normalized = if (lang.trim().equals("zh", ignoreCase = true)) "zh" else "en"
+        sharedPreferences.edit().putString(UI_LANGUAGE, normalized).apply()
+    }
+
     fun getLanguage(): String {
         return sharedPreferences.getString("blind_helper_language", DEFAULT_LANGUAGE)
             ?: DEFAULT_LANGUAGE
@@ -257,6 +270,7 @@ class SettingsManager(private val context: Context) {
         const val AI_BASE_URL = "ai_api_base_url"
         const val AI_MODEL = "ai_api_model"
         const val AI_KEY = "ai_api_key"
+        const val UI_LANGUAGE = "blind_helper_ui_language"
         const val LANGUAGE = "blind_helper_language"
         const val OCR_MODEL = "blind_helper_ocr_model"
         const val DETECTION_MODEL = "blind_helper_detection_model"
@@ -278,6 +292,7 @@ class SettingsManager(private val context: Context) {
         const val DEFAULT_AI_BASE_URL = "https://hkust.azure-api.net/hkust-genai/v1/"
         const val DEFAULT_MODEL = "gemini-2.5-flash-lite"
         const val DEFAULT_AI_KEY = ""
+        const val DEFAULT_UI_LANGUAGE = "en"
         const val DEFAULT_LANGUAGE = "en"
         const val DEFAULT_OCR_MODEL = "hybrid"
         const val DEFAULT_DETECTION_MODEL = "hybrid"
@@ -310,6 +325,7 @@ class SettingsManager(private val context: Context) {
         settings[AI_BASE_URL] = getApiUrl()
         settings[AI_MODEL] = getModel()
         settings[AI_KEY] = getApiKey()
+        settings[UI_LANGUAGE] = getUiLanguage()
         settings[LANGUAGE] = getLanguage()
         settings[OCR_MODEL] = getOcrModel()
         settings[DETECTION_MODEL] = getDetectionModel()
@@ -343,6 +359,10 @@ class SettingsManager(private val context: Context) {
                 AI_BASE_URL -> editor.putString(AI_BASE_URL, value)
                 AI_MODEL -> editor.putString(AI_MODEL, value)
                 AI_KEY -> editor.putString(AI_KEY, value)
+                UI_LANGUAGE -> editor.putString(
+                    UI_LANGUAGE,
+                    if (value.trim().equals("zh", ignoreCase = true)) "zh" else "en",
+                )
                 LANGUAGE -> editor.putString(LANGUAGE, value)
                 OCR_MODEL -> editor.putString(OCR_MODEL, value)
                 DETECTION_MODEL -> editor.putString(DETECTION_MODEL, value)

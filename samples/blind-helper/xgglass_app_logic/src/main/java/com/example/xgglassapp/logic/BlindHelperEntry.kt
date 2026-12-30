@@ -139,6 +139,10 @@ class BlindHelperEntry : UniversalAppEntrySimple {
     @Volatile
     var onSettingUpdated: ((key: String, value: String) -> Unit)? = null
 
+    /** Optional callback invoked when a stale test photo is cleared upon starting live camera. */
+    @Volatile
+    var onTestPhotoCleared: (() -> Unit)? = null
+
     /** Optional provider returning a fresh [UniversalAppContext] for background callbacks. */
     @Volatile
     var contextProvider: (() -> UniversalAppContext?)? = null
@@ -217,6 +221,13 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 key = KEY_LANGUAGE,
                 label = "Language",
                 hint = "Choose English or Cantonese",
+                defaultValue = "en",
+                inputType = UserSettingInputType.TEXT,
+            ),
+            UserSettingField(
+                key = KEY_UI_LANGUAGE,
+                label = "UI Language",
+                hint = "en or zh (English or Traditional Chinese interface)",
                 defaultValue = "en",
                 inputType = UserSettingInputType.TEXT,
             ),
@@ -786,6 +797,14 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         }
     }
 
+    private fun clearStaleTestPhotoIfPresent(ctx: UniversalAppContext) {
+        if (ctx.environment.model == GlassesModel.SIMULATOR && TestPhotoStore.hasPhoto()) {
+            TestPhotoStore.clear()
+            ctx.log("Switched back to live camera (cleared test photo)")
+            onTestPhotoCleared?.invoke()
+        }
+    }
+
     private suspend fun captureOrTestPhoto(ctx: UniversalAppContext): Result<CapturedImage> {
         if (ctx.environment.model == GlassesModel.SIMULATOR) {
             val testBytes = TestPhotoStore.loadBytesOrNull()
@@ -797,22 +816,48 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             }
         }
         val cantonese = LanguageHelper.isCantoneseModelLanguage(modelLanguage(ctx.settings))
+        var bestImage: CapturedImage? = null
+        var bestSharpness = -1f
+        var bestMeanLuma = -1f
+        var attemptIndex = 0
         return runWithRetryPrompt(
             policy = RetryPolicy(maxRetries = 1, promptOnFailure = true),
             block = {
                 val imgRes = ctx.client.capturePhoto(CaptureOptions())
                 val img = imgRes.getOrElse { return@runWithRetryPrompt imgRes }
                 val quality = AndroidImageProcessor.assessCaptureQuality(img.jpegBytes)
+                val sharpness = quality?.sharpnessScore ?: 0f
+                val meanLuma = quality?.meanLuma ?: 0f
+                val prevBest = bestImage
+                val isBetterCandidate = prevBest == null ||
+                    (meanLuma >= 10f && bestMeanLuma < 10f) ||
+                    ((meanLuma >= 10f) == (bestMeanLuma >= 10f) && sharpness > bestSharpness)
+                val currentBest: CapturedImage = if (isBetterCandidate) {
+                    bestImage = img
+                    bestSharpness = sharpness
+                    bestMeanLuma = meanLuma
+                    img
+                } else {
+                    prevBest
+                }
                 if (quality != null && !quality.isAcceptable) {
                     ctx.log(
                         "Capture quality warning: ${quality.issue} (luma=${"%.1f".format(quality.meanLuma)}, sharpness=${"%.1f".format(quality.sharpnessScore)})"
                     )
+                    if (attemptIndex >= 1) {
+                        val isPitchBlack = quality.issue == CaptureIssue.TOO_DARK && bestMeanLuma < 10f
+                        if (!isPitchBlack) {
+                            ctx.log("Proceeding with best captured photo despite ${quality.issue}")
+                            return@runWithRetryPrompt Result.success(currentBest)
+                        }
+                    }
                     Result.failure(CaptureQualityException(quality.issue))
                 } else {
                     Result.success(img)
                 }
             },
             promptOnFailure = { error, attempt ->
+                attemptIndex = attempt
                 val issue = (error as? CaptureQualityException)?.issue
                 val cue = captureRetryPromptText(issue, cantonese)
                 ctx.log("Retry #$attempt capture: $cue")
@@ -2024,6 +2069,85 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             runFindObject(ctx, initialTarget = null)
     }
 
+    private data class FindObjectRunConfig(
+        val target: String,
+        val cantonese: Boolean,
+        val canStream: Boolean,
+        val canPhoto: Boolean,
+        val aiConfig: VisionAiClient.VisionAiConfig,
+        val languageHint: String,
+        val aiOnline: Boolean,
+    )
+
+    private class FindObjectRunState(
+        val myJob: Job?,
+    ) {
+        val frameChannel = Channel<Pair<Long, ByteArray>>(Channel.CONFLATED)
+        val streamEnded = AtomicBoolean(false)
+        val latestFrameRef = AtomicReference<ByteArray?>(null)
+        val lastPreviewAtMs = AtomicLong(0L)
+        @Volatile var session: VideoStreamSession? = null
+        @Volatile var collectorJob: Job? = null
+        @Volatile var photoFallbackJob: Job? = null
+        @Volatile var cloudLocateJob: Job? = null
+        @Volatile var detectorAcquired: Boolean = false
+        val scanStartMs: Long = System.currentTimeMillis()
+        val lastBeepAtMs = AtomicLong(0L)
+        val lastCoachAtMs = AtomicLong(0L)
+        val lastCloudLocateAtMs = AtomicLong(0L)
+        val lastSeenAtMs = AtomicLong(0L)
+        val lastUnseenAtMs = AtomicLong(scanStartMs)
+        val lastGuidanceRef = AtomicReference<FinderGuidance?>(null)
+        val lastCloudBoxRef = AtomicReference<Pair<Long, DetectedItem>?>(null)
+        val centeredHits = AtomicInteger(0)
+        val consecutiveCloudErrors = AtomicInteger(0)
+        val fallbackToLocal = AtomicBoolean(false)
+        val foundAndCentered = AtomicBoolean(false)
+        val lockedConfidence = AtomicReference(0f)
+    }
+
+    private suspend fun resolveFindObjectTarget(
+        ctx: UniversalAppContext,
+        initialTarget: String?,
+        language: String,
+        cantonese: Boolean,
+    ): Result<String> {
+        if (!initialTarget.isNullOrBlank()) {
+            return Result.success(initialTarget.trim())
+        }
+        announce(ctx, if (cantonese) "你想搵咩？" else "What should I look for?")
+        val langTag = LanguageHelper.recognitionLanguage(language)
+        ctx.log("find_object: listening for target ($langTag)...")
+        playEarconAsync(ctx, EarconType.LISTENING)
+        val sttResult = AndroidSpeechRecognizer.listenOnce(SttOptions(languageTag = langTag))
+            .getOrElse { err ->
+                playEarconAsync(ctx, EarconType.ERROR)
+                ctx.log("find_object: target recognition failed: ${err.message ?: err::class.simpleName}")
+                val errMsg = if (cantonese) {
+                    "聽唔到你想搵咩，請再試一次。"
+                } else {
+                    "I didn't hear what to look for. Please try again."
+                }
+                announce(ctx, errMsg)
+                return Result.failure(err)
+            }
+        val parsedTarget = IntentParser.parse(sttResult.text, langTag).targetObject
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: sttResult.text.trim().trimEnd('?', '？', '.', '。')
+        if (parsedTarget.isBlank()) {
+            playEarconAsync(ctx, EarconType.ERROR)
+            val errMsg = if (cantonese) {
+                "唔清楚你想搵咩，請再試一次。"
+            } else {
+                "I didn't catch the object name. Please try again."
+            }
+            announce(ctx, errMsg)
+            return Result.failure(IllegalArgumentException("find_object: empty target"))
+        }
+        return Result.success(parsedTarget)
+    }
+
     private suspend fun runFindObject(
         ctx: UniversalAppContext,
         initialTarget: String?,
@@ -2042,383 +2166,539 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         }
 
         try {
-            val target = if (initialTarget.isNullOrBlank()) {
-            announce(ctx, if (cantonese) "你想搵咩？" else "What should I look for?")
-            val langTag = LanguageHelper.recognitionLanguage(language)
-            ctx.log("find_object: listening for target ($langTag)...")
-            playEarconAsync(ctx, EarconType.LISTENING)
-            val sttResult = AndroidSpeechRecognizer.listenOnce(SttOptions(languageTag = langTag))
-                .getOrElse { err ->
-                    playEarconAsync(ctx, EarconType.ERROR)
-                    ctx.log("find_object: target recognition failed: ${err.message ?: err::class.simpleName}")
-                    val errMsg = if (cantonese) {
-                        "聽唔到你想搵咩，請再試一次。"
-                    } else {
-                        "I didn't hear what to look for. Please try again."
-                    }
-                    announce(ctx, errMsg)
-                    return Result.failure(err)
-                }
-            val parsedTarget = IntentParser.parse(sttResult.text, langTag).targetObject
-                ?.trim()
-                ?.takeIf { it.isNotEmpty() }
-                ?: sttResult.text.trim().trimEnd('?', '？', '.', '。')
-            if (parsedTarget.isBlank()) {
-                playEarconAsync(ctx, EarconType.ERROR)
-                val errMsg = if (cantonese) {
-                    "唔清楚你想搵咩，請再試一次。"
-                } else {
-                    "I didn't catch the object name. Please try again."
-                }
-                announce(ctx, errMsg)
-                return Result.failure(IllegalArgumentException("find_object: empty target"))
-            }
-            parsedTarget
-        } else {
-            initialTarget.trim()
-        }
+            val target = resolveFindObjectTarget(ctx, initialTarget, language, cantonese)
+                .getOrElse { return Result.failure(it) }
 
-        lastAction = LastAction.FindObject(target)
-        val canStream = ctx.client.capabilities.canStreamVideo
-        val canPhoto = ctx.client.capabilities.canCapturePhoto
-        if (!canStream && !canPhoto) {
-            return Result.failure(
-                IllegalStateException("find_object: selected device supports neither video streaming nor photo capture")
+            lastAction = LastAction.FindObject(target)
+            val canStream = ctx.client.capabilities.canStreamVideo
+            val canPhoto = ctx.client.capabilities.canCapturePhoto
+            if (!canStream && !canPhoto) {
+                return Result.failure(
+                    IllegalStateException("find_object: selected device supports neither video streaming nor photo capture")
+                )
+            }
+
+            clearStaleTestPhotoIfPresent(ctx)
+
+            if (isObstacleModeActive()) {
+                stopObstacleMode(ctx)
+            }
+
+            val aiConfig = buildAiConfig(ctx.settings)
+            val config = FindObjectRunConfig(
+                target = target,
+                cantonese = cantonese,
+                canStream = canStream,
+                canPhoto = canPhoto,
+                aiConfig = aiConfig,
+                languageHint = LanguageHelper.ocrLanguageHint(language),
+                aiOnline = aiConfig.apiKey.isNotBlank() && aiConfig.baseUrl.isNotBlank(),
             )
-        }
+            val runScope = ctx.scope ?: CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            announce(
+                ctx,
+                if (cantonese) "開始搵$target，請慢慢轉動視線。" else "Searching for $target. Pan slowly.",
+            )
 
-        if (isObstacleModeActive()) {
-            stopObstacleMode(ctx)
-        }
-
-        val config = buildAiConfig(ctx.settings)
-        val languageHint = LanguageHelper.ocrLanguageHint(language)
-        val runScope = ctx.scope ?: CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        announce(
-            ctx,
-            if (cantonese) "開始搵$target，請慢慢轉動視線。" else "Searching for $target. Pan slowly.",
-        )
-
-        val launchedJob = runScope.launch(context = Dispatchers.Default, start = CoroutineStart.LAZY) {
-            val myJob = coroutineContext[Job]
-            val frameChannel = Channel<Pair<Long, ByteArray>>(Channel.CONFLATED)
-            val streamEnded = AtomicReference(false)
-            var session: VideoStreamSession? = null
-            var collectorJob: Job? = null
-            var photoFallbackJob: Job? = null
-            var foundAndCentered = false
-            var detectorAcquired = false
-
-            try {
-                acquireDetectorSession()
-                detectorAcquired = true
-                if (canStream) {
-                    val streamRes = ctx.client.startVideoStream(
-                        VideoStreamOptions(
-                            preferredWidth = 640,
-                            preferredHeight = 480,
-                            frameRateTier = VideoFrameRateTier.HIGH,
-                        )
-                    )
-                    session = streamRes.getOrNull()
-                    if (session == null) {
-                        ctx.log(
-                            "find_object: video stream failed (${streamRes.exceptionOrNull()?.message ?: "unknown"}), checking photo-capture fallback"
-                        )
-                    }
-                }
-
-                if (session != null) {
-                    findObjectSession = session
-                    val activeSession = session
-                    collectorJob = launch {
-                        try {
-                            activeSession.frames.collect { frame ->
-                                if (!frame.endOfStream && frame.bytes.isNotEmpty()) {
-                                    frameChannel.trySend(System.currentTimeMillis() to frame.bytes)
-                                } else if (frame.endOfStream) {
-                                    streamEnded.set(true)
-                                    ctx.log("find_object: video stream ended")
-                                }
-                            }
-                        } catch (ce: CancellationException) {
-                            throw ce
-                        } catch (e: Exception) {
-                            ctx.log("find_object: frame collector error: ${e.message ?: e::class.simpleName}")
-                        } finally {
-                            streamEnded.set(true)
-                            frameChannel.close()
-                        }
-                    }
-                } else if (canPhoto) {
-                    ctx.log("find_object: using photo-capture fallback (device has no video stream)")
-                    photoFallbackJob = launch {
-                        var consecutiveErrors = 0
-                        try {
-                            while (isActive && !streamEnded.get()) {
-                                val photoRes = ctx.client.capturePhoto(
-                                    CaptureOptions(
-                                        photoQuality = PhotoQuality.LOW,
-                                        targetWidth = 640,
-                                        targetHeight = 480,
-                                        timeoutMs = 8_000L,
-                                    )
-                                )
-                                photoRes.fold(
-                                    onSuccess = { img ->
-                                        consecutiveErrors = 0
-                                        if (img.jpegBytes.isNotEmpty()) {
-                                            frameChannel.trySend(System.currentTimeMillis() to img.jpegBytes)
-                                        }
-                                    },
-                                    onFailure = { err ->
-                                        if (err is CancellationException) throw err
-                                        consecutiveErrors += 1
-                                        ctx.log("find_object: photo fallback error: ${err.message ?: err::class.simpleName}")
-                                        if (consecutiveErrors >= 5) {
-                                            streamEnded.set(true)
-                                        } else {
-                                            delay(300L)
-                                        }
-                                    },
-                                )
-                                delay(60L)
-                            }
-                        } finally {
-                            frameChannel.close()
-                        }
-                    }
-                } else {
-                    playEarconAsync(ctx, EarconType.ERROR)
-                    announce(
-                        ctx,
-                        if (cantonese) {
-                            "無法開始搜尋：裝置唔支援串流或者影相。"
-                        } else {
-                            "Unable to start object search: device does not support video stream or photo capture."
-                        },
-                    )
-                    return@launch
-                }
-
-                val scanStartMs = System.currentTimeMillis()
-                val maxScanMs = 25_000L
-                var lastBeepAtMs = 0L
-                var lastCoachAtMs = 0L
-                var lastGuidance: FinderGuidance? = null
-                var lastUnseenAtMs = scanStartMs
-                var lastSeenAtMs = 0L
-                var centeredHits = 0
-                var cloudTried = false
-
-                while (isActive && !streamEnded.get()) {
-                    val elapsedMs = System.currentTimeMillis() - scanStartMs
-                    if (elapsedMs >= maxScanMs) break
-
-                    val remainingMs = (maxScanMs - elapsedMs).coerceAtLeast(100L)
-                    val receiveResult = withTimeoutOrNull(minOf(1_000L, remainingMs)) {
-                        frameChannel.receiveCatching()
-                    } ?: continue
-                    if (receiveResult.isClosed) break
-                    val frameSample = receiveResult.getOrNull() ?: continue
-                    if (System.currentTimeMillis() - frameSample.first > 1_200L) {
-                        continue
-                    }
-                    val frameBytes = frameSample.second
-
-                    val detResult = ctx.client.detectorExtraction(
-                        frameBytes,
-                        DetectionOptions(
-                            model = DetectionModel.YOLO_OPEN_VOCAB,
-                            languageHint = languageHint,
-                        ),
-                    )
-                    val det = detResult.getOrNull()
-                    if (det == null) {
-                        detResult.exceptionOrNull()?.let { err ->
-                            ctx.log("find_object: detector warning: ${err.message ?: err::class.simpleName}")
-                        }
-                        continue
-                    }
-
-                    latestDetections.set(System.currentTimeMillis() to det.items)
-                    ctx.onCapturedImage?.invoke(
-                        CapturedImage(jpegBytes = frameBytes, sourceModel = ctx.environment.model)
-                    )
-
-                    val match: FinderMatch? = ObjectFinderMath.locateBest(det.items, target)
-                    val now = System.currentTimeMillis()
-                    if (match != null) {
-                        lastSeenAtMs = now
-                        lastUnseenAtMs = now
-                        val beepInterval = ObjectFinderMath.beepIntervalMs(match.guidance)
-                        if (now - lastBeepAtMs >= beepInterval) {
-                            lastBeepAtMs = now
-                            launch {
-                                AndroidSpatialAudioPlayer.playDirectionalBeep(
-                                    pan = match.pan,
-                                    urgent = match.guidance == FinderGuidance.CENTERED,
-                                )
-                            }
-                        }
-
-                        if (match.guidance == FinderGuidance.CENTERED) {
-                            centeredHits += 1
-                        } else {
-                            centeredHits = 0
-                        }
-                        if (centeredHits >= 2) {
-                            foundAndCentered = true
-                            playEarconAsync(ctx, EarconType.READY)
-                            if (ctx.client.capabilities.canTriggerHaptics) {
-                                ctx.client.triggerHaptic(HapticPattern.SHORT_TAP)
-                            } else {
-                                AndroidHaptics.trigger(HapticPattern.SHORT_TAP)
-                            }
-                            ctx.log("find_object: centered on \"$target\" (conf=${"%.2f".format(match.confidence)})")
-                            announce(ctx, if (cantonese) "已對準$target。" else "Centered on $target.")
-                            break
-                        }
-
-                        if (match.guidance != lastGuidance || now - lastCoachAtMs >= 2_600L) {
-                            lastGuidance = match.guidance
-                            lastCoachAtMs = now
-                            val distStr = formatApproxDistance(match.estimatedDistanceM, cantonese)
-                            val distSuffix = if (distStr != null) {
-                                if (cantonese) "，約$distStr" else ", about $distStr"
-                            } else {
-                                ""
-                            }
-                            val coachMsg = when (match.guidance) {
-                                FinderGuidance.TURN_LEFT, FinderGuidance.SLIGHT_LEFT ->
-                                    if (cantonese) "向左轉搵$target" else "Turn left for $target"
-                                FinderGuidance.TURN_RIGHT, FinderGuidance.SLIGHT_RIGHT ->
-                                    if (cantonese) "向右轉搵$target" else "Turn right for $target"
-                                FinderGuidance.CENTERED ->
-                                    if (cantonese) {
-                                        "搵到$target，喺你正前$distSuffix"
-                                    } else {
-                                        "Found $target straight ahead$distSuffix"
-                                    }
-                            }
-                            dispatchSpeech(
-                                scope = this,
-                                ctx = ctx,
-                                text = coachMsg,
-                                priority = SpeechPriority.NORMAL,
-                                displayText = "FIND ($target): $coachMsg",
-                            )
-                        }
-                    } else {
-                        centeredHits = 0
-                        lastGuidance = null
-                        val unseenMs = now - maxOf(scanStartMs, lastSeenAtMs)
-                        val keepScanningMsg = if (cantonese) {
-                            "請繼續慢慢掃描搵$target。"
-                        } else {
-                            "Keep scanning slowly for $target."
-                        }
-                        if (unseenMs >= 6_000L && config.apiKey.isNotBlank() && !cloudTried) {
-                            cloudTried = true
-                            ctx.log("find_object: trying one-shot cloud locate for \"$target\"")
-                            val locateRemainingMs = (maxScanMs - (System.currentTimeMillis() - scanStartMs)).coerceAtLeast(1_000L)
-                            val locateRes = withTimeoutOrNull(locateRemainingMs) {
-                                AndroidObjectLocator.locate(
-                                    jpegBytes = frameBytes,
-                                    targetQuery = target,
-                                    aiConfig = config,
-                                    languageHint = languageHint,
-                                )
-                            }
-                            if (locateRes == null) {
-                                ctx.log("find_object: cloud locate timed out after ${locateRemainingMs} ms")
-                            }
-                            val cloudMatch = locateRes?.onFailure { err ->
-                                ctx.log("find_object: cloud locate warning: ${err.message ?: err::class.simpleName}")
-                            }?.getOrNull()
-                            if (cloudMatch != null) {
-                                val cx = cloudMatch.centerXNorm
-                                val pan = (cx * 2f - 1f).coerceIn(-1f, 1f)
-                                val guidance = ObjectFinderMath.toGuidance(cx)
-                                val cloudMsg = when (guidance) {
-                                    FinderGuidance.TURN_LEFT, FinderGuidance.SLIGHT_LEFT ->
-                                        if (cantonese) "雲端搵到$target，喺左邊，請向左轉。" else "$target spotted to your left."
-                                    FinderGuidance.TURN_RIGHT, FinderGuidance.SLIGHT_RIGHT ->
-                                        if (cantonese) "雲端搵到$target，喺右邊，請向右轉。" else "$target spotted to your right."
-                                    FinderGuidance.CENTERED ->
-                                        if (cantonese) "雲端搵到$target，喺你正前。" else "$target spotted straight ahead."
-                                }
-                                lastUnseenAtMs = System.currentTimeMillis()
-                                lastCoachAtMs = lastUnseenAtMs
-                                launch {
-                                    AndroidSpatialAudioPlayer.playDirectionalBeep(
-                                        pan = pan,
-                                        urgent = guidance == FinderGuidance.CENTERED,
-                                    )
-                                }
-                                dispatchSpeech(
-                                    scope = this,
-                                    ctx = ctx,
-                                    text = cloudMsg,
-                                    priority = SpeechPriority.NORMAL,
-                                    displayText = "FIND CLOUD ($target): $cloudMsg",
-                                )
-                            } else if (now - lastUnseenAtMs >= 6_000L) {
-                                lastUnseenAtMs = now
-                                dispatchSpeech(
-                                    scope = this,
-                                    ctx = ctx,
-                                    text = keepScanningMsg,
-                                    priority = SpeechPriority.NORMAL,
-                                )
-                            }
-                        } else if (now - lastUnseenAtMs >= 6_000L) {
-                            lastUnseenAtMs = now
-                            dispatchSpeech(
-                                scope = this,
-                                ctx = ctx,
-                                text = keepScanningMsg,
-                                priority = SpeechPriority.NORMAL,
-                            )
-                        }
-                    }
-                }
-
-                if (!foundAndCentered && isActive) {
-                    val timeoutMsg = if (cantonese) {
-                        "暫時搵唔到$target，請換個角度再試。"
-                    } else {
-                        "Could not find $target. Please try another angle."
-                    }
-                    announce(ctx, timeoutMsg)
-                }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (e: Exception) {
-                ctx.log("find_object: error: ${e.message ?: e::class.simpleName}")
-                playEarconAsync(ctx, EarconType.ERROR)
-            } finally {
-                frameChannel.close()
-                photoFallbackJob?.cancel()
-                collectorJob?.cancel()
-                withContext(NonCancellable) {
-                    session?.let { runCatching { it.stop() } }
-                }
-                if (findObjectSession === session) findObjectSession = null
-                if (findObjectJob === myJob) findObjectJob = null
-                if (detectorAcquired) {
-                    releaseDetectorSession(requestClose = true) { err ->
-                        ctx.log("find_object: detector close error: ${err.message ?: err::class.simpleName}")
-                    }
-                }
-                latestDetections.set(0L to emptyList())
+            val launchedJob = runScope.launch(context = Dispatchers.Default, start = CoroutineStart.LAZY) {
+                runFindObjectSession(this, ctx, config)
             }
-        }
-        findObjectJob = launchedJob
-        launchedJob.start()
-        return Result.success(Unit)
+            findObjectJob = launchedJob
+            launchedJob.start()
+            return Result.success(Unit)
         } finally {
             findObjectStarting.set(false)
+        }
+    }
+
+    private suspend fun runFindObjectSession(
+        scope: CoroutineScope,
+        ctx: UniversalAppContext,
+        config: FindObjectRunConfig,
+    ) {
+        val state = FindObjectRunState(myJob = scope.coroutineContext[Job])
+        try {
+            acquireDetectorSession()
+            state.detectorAcquired = true
+
+            if (!openFindObjectStreamOrFallback(scope, ctx, config, state)) {
+                return
+            }
+
+            runFindObjectLoop(scope, ctx, config, state)
+
+            if (state.foundAndCentered.get() && scope.isActive) {
+                playEarconAsync(ctx, EarconType.READY)
+                if (ctx.client.capabilities.canTriggerHaptics) {
+                    ctx.client.triggerHaptic(HapticPattern.SHORT_TAP)
+                } else {
+                    AndroidHaptics.trigger(HapticPattern.SHORT_TAP)
+                }
+                ctx.log(
+                    "find_object: centered on \"${config.target}\" (conf=${"%.2f".format(state.lockedConfidence.get())})"
+                )
+                announce(
+                    ctx,
+                    if (config.cantonese) "已對準${config.target}。" else "Centered on ${config.target}.",
+                )
+            } else if (!state.foundAndCentered.get() && scope.isActive) {
+                val timeoutMsg = if (config.cantonese) {
+                    "暫時搵唔到${config.target}，請換個角度再試。"
+                } else {
+                    "Could not find ${config.target}. Please try another angle."
+                }
+                announce(ctx, timeoutMsg)
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            ctx.log("find_object: error: ${e.message ?: e::class.simpleName}")
+            playEarconAsync(ctx, EarconType.ERROR)
+        } finally {
+            cleanupFindObjectRun(ctx, state)
+        }
+    }
+
+    private suspend fun openFindObjectStreamOrFallback(
+        scope: CoroutineScope,
+        ctx: UniversalAppContext,
+        config: FindObjectRunConfig,
+        state: FindObjectRunState,
+    ): Boolean {
+        if (config.canStream) {
+            val streamRes = ctx.client.startVideoStream(
+                VideoStreamOptions(
+                    preferredWidth = 640,
+                    preferredHeight = 480,
+                    frameRateTier = VideoFrameRateTier.HIGH,
+                )
+            )
+            state.session = streamRes.getOrNull()
+            if (state.session == null) {
+                ctx.log(
+                    "find_object: video stream failed (${streamRes.exceptionOrNull()?.message ?: "unknown"}), checking photo-capture fallback"
+                )
+            }
+        }
+
+        val activeSession = state.session
+        if (activeSession != null) {
+            findObjectSession = activeSession
+            state.collectorJob = scope.launch {
+                collectFindObjectStreamFrames(ctx, activeSession, state)
+            }
+            return true
+        }
+        if (config.canPhoto) {
+            ctx.log("find_object: using photo-capture fallback (device has no video stream)")
+            state.photoFallbackJob = scope.launch {
+                runFindObjectPhotoFallback(this, ctx, state)
+            }
+            return true
+        }
+        playEarconAsync(ctx, EarconType.ERROR)
+        announce(
+            ctx,
+            if (config.cantonese) {
+                "無法開始搜尋：裝置唔支援串流或者影相。"
+            } else {
+                "Unable to start object search: device does not support video stream or photo capture."
+            },
+        )
+        return false
+    }
+
+    private fun pushFindObjectPreviewFrame(
+        ctx: UniversalAppContext,
+        state: FindObjectRunState,
+        frameBytes: ByteArray,
+        now: Long,
+    ) {
+        val prev = state.lastPreviewAtMs.get()
+        if (now - prev >= 100L && state.lastPreviewAtMs.compareAndSet(prev, now)) {
+            if (!state.fallbackToLocal.get()) {
+                val cloudBox = state.lastCloudBoxRef.get()
+                if (cloudBox != null && now - cloudBox.first <= 3_500L) {
+                    latestDetections.set(now to listOf(cloudBox.second))
+                }
+            }
+            ctx.onCapturedImage?.invoke(
+                CapturedImage(jpegBytes = frameBytes, sourceModel = ctx.environment.model)
+            )
+        }
+    }
+
+    private suspend fun collectFindObjectStreamFrames(
+        ctx: UniversalAppContext,
+        activeSession: VideoStreamSession,
+        state: FindObjectRunState,
+    ) {
+        try {
+            activeSession.frames.collect { frame ->
+                if (!frame.endOfStream && frame.bytes.isNotEmpty()) {
+                    val now = System.currentTimeMillis()
+                    state.latestFrameRef.set(frame.bytes)
+                    pushFindObjectPreviewFrame(ctx, state, frame.bytes, now)
+                    state.frameChannel.trySend(now to frame.bytes)
+                } else if (frame.endOfStream) {
+                    state.streamEnded.set(true)
+                    ctx.log("find_object: video stream ended")
+                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            ctx.log("find_object: frame collector error: ${e.message ?: e::class.simpleName}")
+        } finally {
+            state.streamEnded.set(true)
+            state.frameChannel.close()
+        }
+    }
+
+    private suspend fun runFindObjectPhotoFallback(
+        scope: CoroutineScope,
+        ctx: UniversalAppContext,
+        state: FindObjectRunState,
+    ) {
+        var consecutiveErrors = 0
+        try {
+            while (scope.isActive && !state.streamEnded.get()) {
+                val photoRes = ctx.client.capturePhoto(
+                    CaptureOptions(
+                        photoQuality = PhotoQuality.LOW,
+                        targetWidth = 640,
+                        targetHeight = 480,
+                        timeoutMs = 8_000L,
+                    )
+                )
+                photoRes.fold(
+                    onSuccess = { img ->
+                        consecutiveErrors = 0
+                        if (img.jpegBytes.isNotEmpty()) {
+                            val now = System.currentTimeMillis()
+                            state.latestFrameRef.set(img.jpegBytes)
+                            pushFindObjectPreviewFrame(ctx, state, img.jpegBytes, now)
+                            state.frameChannel.trySend(now to img.jpegBytes)
+                        }
+                    },
+                    onFailure = { err ->
+                        if (err is CancellationException) throw err
+                        consecutiveErrors += 1
+                        ctx.log("find_object: photo fallback error: ${err.message ?: err::class.simpleName}")
+                        if (consecutiveErrors >= 5) {
+                            state.streamEnded.set(true)
+                        } else {
+                            delay(300L)
+                        }
+                    },
+                )
+                delay(60L)
+            }
+        } finally {
+            state.frameChannel.close()
+        }
+    }
+
+    private suspend fun runFindObjectLoop(
+        scope: CoroutineScope,
+        ctx: UniversalAppContext,
+        config: FindObjectRunConfig,
+        state: FindObjectRunState,
+    ) {
+        val maxScanMs = 25_000L
+        while (scope.isActive && !state.streamEnded.get() && !state.foundAndCentered.get()) {
+            val now = System.currentTimeMillis()
+            val elapsedMs = now - state.scanStartMs
+            if (elapsedMs >= maxScanMs) break
+
+            val remainingMs = (maxScanMs - elapsedMs).coerceAtLeast(100L)
+            val receiveResult = withTimeoutOrNull(minOf(250L, remainingMs)) {
+                state.frameChannel.receiveCatching()
+            }
+            if (receiveResult != null && receiveResult.isClosed) break
+            val frameSample = receiveResult?.getOrNull()
+            val freshFrame = frameSample?.takeIf { System.currentTimeMillis() - it.first <= 1_200L }?.second
+            if (freshFrame != null) {
+                state.latestFrameRef.set(freshFrame)
+                pushFindObjectPreviewFrame(ctx, state, freshFrame, System.currentTimeMillis())
+            }
+
+            if (state.foundAndCentered.get()) break
+
+            val useCloudNow = config.aiOnline && !state.fallbackToLocal.get()
+            if (useCloudNow) {
+                maybeLaunchFindObjectCloudLocate(scope, ctx, config, state, maxScanMs)
+                maybeSpeakKeepScanning(scope, ctx, config, state, System.currentTimeMillis())
+            } else if (freshFrame != null) {
+                runFindObjectLocalStep(scope, ctx, config, state, freshFrame)
+            }
+        }
+    }
+
+    private fun maybeLaunchFindObjectCloudLocate(
+        scope: CoroutineScope,
+        ctx: UniversalAppContext,
+        config: FindObjectRunConfig,
+        state: FindObjectRunState,
+        maxScanMs: Long,
+    ) {
+        val now = System.currentTimeMillis()
+        if (state.cloudLocateJob?.isActive == true || now - state.lastCloudLocateAtMs.get() < 1_900L) {
+            return
+        }
+        val frameBytes = state.latestFrameRef.get() ?: return
+        state.lastCloudLocateAtMs.set(now)
+        val remainingMs = (maxScanMs - (now - state.scanStartMs)).coerceAtLeast(1_000L)
+        state.cloudLocateJob = scope.launch {
+            runFindObjectCloudLocate(scope, ctx, config, state, frameBytes, remainingMs)
+        }
+    }
+
+    private suspend fun runFindObjectCloudLocate(
+        scope: CoroutineScope,
+        ctx: UniversalAppContext,
+        config: FindObjectRunConfig,
+        state: FindObjectRunState,
+        frameBytes: ByteArray,
+        remainingMs: Long,
+    ) {
+        val locateTimeoutMs = minOf(6_500L, remainingMs)
+        val locateRes = withTimeoutOrNull(locateTimeoutMs) {
+            AndroidObjectLocator.locate(
+                jpegBytes = frameBytes,
+                targetQuery = config.target,
+                aiConfig = config.aiConfig,
+                languageHint = config.languageHint,
+                preferCloud = true,
+            )
+        }
+        if (state.foundAndCentered.get()) return
+        if (locateRes == null) {
+            ctx.log("find_object: cloud locate timed out after $locateTimeoutMs ms")
+            handleFindObjectCloudError(scope, ctx, config, state)
+            return
+        }
+        locateRes.fold(
+            onSuccess = { cloudMatch ->
+                state.consecutiveCloudErrors.set(0)
+                if (cloudMatch != null) {
+                    val now = System.currentTimeMillis()
+                    val estimatedDist = SpatialMath.estimateDistanceMeters(
+                        DetectedItem(
+                            label = config.target,
+                            confidence = 0.90f,
+                            box = cloudMatch.box,
+                        ),
+                        depthEstimate = null,
+                    )
+                    val syntheticItem = DetectedItem(
+                        label = config.target,
+                        confidence = 0.90f,
+                        box = cloudMatch.box,
+                        estimatedDistanceM = estimatedDist,
+                    )
+                    state.lastCloudBoxRef.set(now to syntheticItem)
+                    latestDetections.set(now to listOf(syntheticItem))
+                    val cx = cloudMatch.centerXNorm
+                    val finderMatch = FinderMatch(
+                        label = config.target,
+                        box = cloudMatch.box,
+                        centerX = cx,
+                        pan = (cx * 2f - 1f).coerceIn(-1f, 1f),
+                        guidance = ObjectFinderMath.toGuidance(cx),
+                        estimatedDistanceM = estimatedDist,
+                        confidence = 0.90f,
+                    )
+                    handleFinderMatch(scope, ctx, config, state, finderMatch, sourceTag = "CLOUD")
+                } else {
+                    state.lastCloudBoxRef.set(null)
+                    latestDetections.set(0L to emptyList())
+                    state.centeredHits.set(0)
+                    state.lastGuidanceRef.set(null)
+                    ctx.log("find_object: cloud locate did not spot \"${config.target}\"")
+                }
+            },
+            onFailure = { err ->
+                ctx.log("find_object: cloud locate warning: ${err.message ?: err::class.simpleName}")
+                handleFindObjectCloudError(scope, ctx, config, state)
+            },
+        )
+    }
+
+    private fun handleFindObjectCloudError(
+        scope: CoroutineScope,
+        ctx: UniversalAppContext,
+        config: FindObjectRunConfig,
+        state: FindObjectRunState,
+    ) {
+        val errors = state.consecutiveCloudErrors.incrementAndGet()
+        if (errors >= 2 && state.fallbackToLocal.compareAndSet(false, true)) {
+            state.lastCloudBoxRef.set(null)
+            ctx.log("find_object: falling back to on-device OV70 after $errors consecutive cloud errors")
+            val msg = if (config.cantonese) {
+                "切換至離線搵物件模式。"
+            } else {
+                "Switched to offline object finder."
+            }
+            dispatchSpeech(
+                scope = scope,
+                ctx = ctx,
+                text = msg,
+                priority = SpeechPriority.NORMAL,
+                displayText = msg,
+            )
+        }
+    }
+
+    private suspend fun runFindObjectLocalStep(
+        scope: CoroutineScope,
+        ctx: UniversalAppContext,
+        config: FindObjectRunConfig,
+        state: FindObjectRunState,
+        frameBytes: ByteArray,
+    ) {
+        val detResult = ctx.client.detectorExtraction(
+            frameBytes,
+            DetectionOptions(
+                model = DetectionModel.YOLO_OPEN_VOCAB,
+                languageHint = config.languageHint,
+            ),
+        )
+        val det = detResult.getOrNull()
+        if (det == null) {
+            detResult.exceptionOrNull()?.let { err ->
+                ctx.log("find_object: detector warning: ${err.message ?: err::class.simpleName}")
+            }
+            return
+        }
+        latestDetections.set(System.currentTimeMillis() to det.items)
+        val match: FinderMatch? = ObjectFinderMath.locateBest(det.items, config.target)
+        if (match != null) {
+            handleFinderMatch(scope, ctx, config, state, match, sourceTag = "OV70")
+        } else {
+            state.centeredHits.set(0)
+            state.lastGuidanceRef.set(null)
+            maybeSpeakKeepScanning(scope, ctx, config, state, System.currentTimeMillis())
+        }
+    }
+
+    private fun handleFinderMatch(
+        scope: CoroutineScope,
+        ctx: UniversalAppContext,
+        config: FindObjectRunConfig,
+        state: FindObjectRunState,
+        match: FinderMatch,
+        sourceTag: String,
+    ) {
+        if (state.foundAndCentered.get()) return
+        val now = System.currentTimeMillis()
+        state.lastSeenAtMs.set(now)
+        state.lastUnseenAtMs.set(now)
+
+        val beepInterval = ObjectFinderMath.beepIntervalMs(match.guidance)
+        val prevBeep = state.lastBeepAtMs.get()
+        if (now - prevBeep >= beepInterval && state.lastBeepAtMs.compareAndSet(prevBeep, now)) {
+            scope.launch {
+                AndroidSpatialAudioPlayer.playDirectionalBeep(
+                    pan = match.pan,
+                    urgent = match.guidance == FinderGuidance.CENTERED,
+                )
+            }
+        }
+
+        if (match.guidance == FinderGuidance.CENTERED) {
+            val hits = state.centeredHits.incrementAndGet()
+            if (hits >= 2) {
+                state.lockedConfidence.set(match.confidence)
+                state.foundAndCentered.set(true)
+                return
+            }
+        } else {
+            state.centeredHits.set(0)
+        }
+
+        val lastCoach = state.lastCoachAtMs.get()
+        if (lastCoach == 0L || now - lastCoach >= 2_400L) {
+            state.lastCoachAtMs.set(now)
+            state.lastGuidanceRef.set(match.guidance)
+            val distStr = formatApproxDistance(match.estimatedDistanceM, config.cantonese)
+            val distSuffix = if (distStr != null) {
+                if (config.cantonese) "，約$distStr" else ", about $distStr"
+            } else {
+                ""
+            }
+            val coachMsg = when (match.guidance) {
+                FinderGuidance.TURN_LEFT, FinderGuidance.SLIGHT_LEFT ->
+                    if (config.cantonese) "向左轉搵${config.target}" else "Turn left for ${config.target}"
+                FinderGuidance.TURN_RIGHT, FinderGuidance.SLIGHT_RIGHT ->
+                    if (config.cantonese) "向右轉搵${config.target}" else "Turn right for ${config.target}"
+                FinderGuidance.CENTERED ->
+                    if (config.cantonese) {
+                        "搵到${config.target}，喺你正前$distSuffix"
+                    } else {
+                        "Found ${config.target} straight ahead$distSuffix"
+                    }
+            }
+            ctx.log(
+                "find_object [$sourceTag]: ${match.guidance} pan=${"%.2f".format(match.pan)} conf=${"%.2f".format(match.confidence)}"
+            )
+            dispatchSpeech(
+                scope = scope,
+                ctx = ctx,
+                text = coachMsg,
+                priority = SpeechPriority.NORMAL,
+                displayText = coachMsg,
+            )
+        }
+    }
+
+    private fun maybeSpeakKeepScanning(
+        scope: CoroutineScope,
+        ctx: UniversalAppContext,
+        config: FindObjectRunConfig,
+        state: FindObjectRunState,
+        now: Long,
+    ) {
+        val unseenSinceLastPrompt = now - state.lastUnseenAtMs.get()
+        val unseenSinceLastSeen = now - maxOf(state.scanStartMs, state.lastSeenAtMs.get())
+        if (unseenSinceLastPrompt >= 6_000L && unseenSinceLastSeen >= 6_000L) {
+            if (state.lastUnseenAtMs.compareAndSet(now - unseenSinceLastPrompt, now)) {
+                val keepScanningMsg = if (config.cantonese) {
+                    "請繼續慢慢掃描搵${config.target}。"
+                } else {
+                    "Keep scanning slowly for ${config.target}."
+                }
+                dispatchSpeech(
+                    scope = scope,
+                    ctx = ctx,
+                    text = keepScanningMsg,
+                    priority = SpeechPriority.NORMAL,
+                )
+            }
+        }
+    }
+
+    private suspend fun cleanupFindObjectRun(
+        ctx: UniversalAppContext,
+        state: FindObjectRunState,
+    ) {
+        val session = state.session
+        val cloudJob = state.cloudLocateJob
+        state.frameChannel.close()
+        cloudJob?.cancel()
+        state.photoFallbackJob?.cancel()
+        state.collectorJob?.cancel()
+        withContext(NonCancellable) {
+            session?.let { runCatching { it.stop() } }
+            runCatching { withTimeoutOrNull(2_000L) { cloudJob?.join() } }
+            if (findObjectSession === session) findObjectSession = null
+            if (findObjectJob === state.myJob) findObjectJob = null
+            if (state.detectorAcquired) {
+                releaseDetectorSession(requestClose = true) { err ->
+                    ctx.log("find_object: detector close error: ${err.message ?: err::class.simpleName}")
+                }
+            }
+            latestDetections.set(0L to emptyList())
         }
     }
 
@@ -2810,14 +3090,14 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             selectedDetectionModel == DetectionModel.FAST_LITE ||
             selectedDetectionModel == DetectionModel.BALANCED_LITE2
         val systemPrompt = if (cantonese) {
-            "你係智能眼鏡實時障礙物助手。只報清晰擋路嘅實體障礙或危險（樓梯、路緣、濕滑地面、斑馬線、玻璃門、人、袋、車）。唔好估。方向以用戶視角為準：左邊、左前、正前、右前、右邊。如果暢通或唔肯定，只答「SAFE」。否則用六個字內極簡回覆：方向、約略米數（如可估）同物件，用廣東話繁體字。"
+            "你係智能眼鏡實時障礙物助手。只報清晰擋路嘅實體障礙或危險（門、樓梯、路緣、濕滑地面、人、車、牆）。唔好估。如果暢通或唔肯定，只答「SAFE」。否則只准講最多5個中文字，格式例如：「正前有門」、「左前有人」、「前面樓梯」。嚴禁描述外觀、顏色、背景、細節或者多餘字詞。"
         } else {
-            "You are a real-time walking obstacle detector inside smart glasses. Report only clearly visible obstacles or hazards blocking the path (stairs, curbs, wet floors, crosswalks, glass doors, person, bag, bike, vehicle). NEVER guess. Use viewer perspective plain directions: left, front left, front, front right, right. If clear or unsure, reply ONLY SAFE. Otherwise reply in 6 words or fewer: object, direction, and rough meters if visible."
+            "You are a real-time walking obstacle detector inside smart glasses. Report only clearly visible obstacles blocking the path (door, stairs, curb, wet floor, person, car, wall). NEVER guess. If clear or unsure, reply ONLY SAFE. Otherwise reply in 4 words or fewer, e.g. \"Front door\", \"Stairs ahead\", \"Person front left\". NEVER describe appearance, colors, background, or extra details."
         }
         val userPrompt = if (cantonese) {
-            "檢查畫面有冇清晰擋路障礙物、樓梯、路緣或者人。唔肯定就答 SAFE。"
+            "只報清晰擋路障礙（最多5個中文字，唔好講細節）。暢通或唔肯定答 SAFE。"
         } else {
-            "Check this frame for any clearly visible obstacle, stairs, curb, or person blocking the path. If unsure or clear, reply SAFE."
+            "Report any clear blocking obstacle in 4 words or fewer, no details. If clear or unsure, reply SAFE."
         }
         return ObstacleRunConfig(
             canStream = ctx.client.capabilities.canStreamVideo,
@@ -2850,6 +3130,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                     IllegalStateException("obstacle_start: selected device supports neither video streaming nor photo capture")
                 )
             }
+            clearStaleTestPhotoIfPresent(ctx)
             val runScope = ctx.scope ?: CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
             if (isFindObjectRunning()) {
@@ -3247,9 +3528,8 @@ class BlindHelperEntry : UniversalAppEntrySimple {
     ) {
         val message = formatSpatialWarning(stabilizedDepth, config.cantonese)
         val currDist = stabilizedDepth.distanceM
-        val dirTag = formatDirectionTag(stabilizedDepth.direction, config.cantonese)
         val distLog = currDist?.let { "%.1fm".format(it) } ?: "?"
-        val displayText = "DEPTH (${depth.latencyMs} ms, $dirTag, $distLog): $message"
+        val displayText = message
         val urgentHaptic = stabilizedDepth.distanceLevel == DistanceLevel.CLOSE ||
             stabilizedDepth.label.equals("drop_off", ignoreCase = true)
         if (quietObstacleEnabled(ctx.settings)) {
@@ -3377,11 +3657,8 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         if (isSafe) {
             val curLocalCount = state.localCheckCount.get()
             val avgLocal = if (curLocalCount > 0) state.localLatencyTotalMs.get() / curLocalCount else 0L
-            val clearText = if (config.cantonese) {
-                "前方安全 (本機 ${avgLocal}ms / 雲端 ${latencyMs}ms)"
-            } else {
-                "Path clear (Local ${avgLocal}ms / Cloud ${latencyMs}ms)"
-            }
+            ctx.log("Cloud VLM safe (avgLocal=${avgLocal}ms, cloud=${latencyMs}ms)")
+            val clearText = if (config.cantonese) "前方安全" else "Path clear"
             maybeAnnounceSafe(sessionScope, ctx, config, state, clearText, throttleDisplay = false)
             return
         }
@@ -3524,9 +3801,11 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         val freshDepth = latestDepthRef.get()
             ?.takeIf { (System.currentTimeMillis() - it.first) <= 2_000L }
             ?.second
-        val enrichedItems = det.items.map { item ->
-            item.copy(estimatedDistanceM = SpatialMath.estimateDistanceMeters(item, freshDepth))
-        }
+        val enrichedItems = det.items
+            .filterNot { shouldSuppressFridgeFalsePositive(it) }
+            .map { item ->
+                item.copy(estimatedDistanceM = SpatialMath.estimateDistanceMeters(item, freshDepth))
+            }
         latestDetections.set(System.currentTimeMillis() to enrichedItems)
         ctx.onCapturedImage?.invoke(
             CapturedImage(jpegBytes = frameBytes, sourceModel = ctx.environment.model)
@@ -3539,16 +3818,15 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         )
         if (approachRisk != null && approachRisk.isImminent) {
             val nowApproach = System.currentTimeMillis()
-            if (nowApproach - lastApproachAlertAtMsRef.get() >= 1_400L) {
+            if (nowApproach - lastApproachAlertAtMsRef.get() >= 2_800L) {
                 val dir = directionPhrase(approachRisk.direction, cantonese)
                 val noun = localizedObstacleNoun(approachRisk.label, cantonese)
                 val approachMsg = if (cantonese) {
-                    "${dir}有${noun}快速靠近"
+                    "${dir}有${noun}靠近"
                 } else {
-                    "Fast approaching $noun $dir"
+                    "$noun approaching $dir"
                 }
-                val dirTag = formatDirectionTag(approachRisk.direction, cantonese)
-                val displayText = "$engineTag TTC=${"%.1f".format(approachRisk.ttcSeconds)}s ($dirTag, v=${"%.1f".format(approachRisk.closingSpeedMps)}m/s): $approachMsg"
+                val displayText = approachMsg
                 if (quietObstacleEnabled(ctx.settings)) {
                     if (ctx.client.capabilities.canDisplayText) {
                         ctx.client.display(displayText, DisplayOptions())
@@ -3606,8 +3884,9 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             .filter { (_, alert) -> alert.isUrgent }
             .maxByOrNull { (item, alert) ->
                 val area = (item.box.right - item.box.left) * (item.box.bottom - item.box.top)
-                val weight = if (alert.zone == HorizontalZone.CENTER) 2.0f else 1.0f
-                weight * area
+                val zoneWeight = if (alert.zone == HorizontalZone.CENTER) 2.0f else 1.0f
+                val priorityWeight = obstaclePriorityWeight(item.label)
+                zoneWeight * priorityWeight * area
             }
         val stabilized = stabilizeSpatialAlert(
             topSpatial?.second,
@@ -3627,9 +3906,8 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 val cxPct = topSpatial?.first?.let {
                     (((it.box.left + it.box.right) * 0.5f) * 100f).toInt()
                 } ?: -1
-                val dirTag = formatDirectionTag(stabilized.direction, cantonese)
                 val distLog = currDist?.let { "%.1fm".format(it) } ?: "?"
-                val displayText = "$engineTag ($detLatencyMs ms, $dirTag, $distLog, x=$cxPct%): $message"
+                val displayText = message
                 val urgentHaptic = stabilized.distanceLevel == DistanceLevel.CLOSE ||
                     stabilized.label.equals("drop_off", ignoreCase = true)
                 if (quietObstacleEnabled(ctx.settings)) {
@@ -3672,11 +3950,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 }
             }
         } else if (!approachAlertFired && (isOfflineOnly || fallbackOfflineActive)) {
-            val statusText = if (cantonese) {
-                "前方安全 ($engineTag $detLatencyMs ms, ${enrichedItems.size} 物件)"
-            } else {
-                "Path clear ($engineTag $detLatencyMs ms, ${enrichedItems.size} obj)"
-            }
+            val statusText = if (cantonese) "前方安全" else "Path clear"
             maybeAnnounceSafe(statusText, true)
         }
 
@@ -3879,24 +4153,6 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         }
     }
 
-    private fun formatDirectionTag(direction: DirectionSector, cantonese: Boolean): String = if (cantonese) {
-        when (direction) {
-            DirectionSector.LEFT -> "左"
-            DirectionSector.FRONT_LEFT -> "左前"
-            DirectionSector.FRONT -> "正前"
-            DirectionSector.FRONT_RIGHT -> "右前"
-            DirectionSector.RIGHT -> "右"
-        }
-    } else {
-        when (direction) {
-            DirectionSector.LEFT -> "L"
-            DirectionSector.FRONT_LEFT -> "FL"
-            DirectionSector.FRONT -> "F"
-            DirectionSector.FRONT_RIGHT -> "FR"
-            DirectionSector.RIGHT -> "R"
-        }
-    }
-
     private fun formatApproxDistance(distanceM: Float?, cantonese: Boolean): String? {
         if (distanceM == null || !distanceM.isFinite() || distanceM > 3.5f) return null
         return if (cantonese) {
@@ -3918,201 +4174,9 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         }
     }
 
-    private fun directionPhrase(direction: DirectionSector, cantonese: Boolean): String = if (cantonese) {
-        when (direction) {
-            DirectionSector.LEFT -> "左邊"
-            DirectionSector.FRONT_LEFT -> "左前"
-            DirectionSector.FRONT -> "正前"
-            DirectionSector.FRONT_RIGHT -> "右前"
-            DirectionSector.RIGHT -> "右邊"
-        }
-    } else {
-        when (direction) {
-            DirectionSector.LEFT -> "left"
-            DirectionSector.FRONT_LEFT -> "front left"
-            DirectionSector.FRONT -> "front"
-            DirectionSector.FRONT_RIGHT -> "front right"
-            DirectionSector.RIGHT -> "right"
-        }
-    }
-
-    private fun localizedObstacleNoun(label: String, cantonese: Boolean): String = if (cantonese) {
-        when (label.lowercase()) {
-            "plant", "potted plant" -> "盆栽"
-            "person" -> "人"
-            "bicycle", "bike" -> "單車"
-            "motorcycle" -> "電單車"
-            "car", "vehicle", "bus", "truck", "taxi", "van" -> "車"
-            "chair" -> "椅"
-            "stool" -> "凳"
-            "couch" -> "梳化"
-            "bed" -> "床"
-            "bench" -> "長凳"
-            "table", "dining table" -> "檯"
-            "desk" -> "書檯"
-            "bag", "backpack", "handbag" -> "袋"
-            "luggage", "suitcase" -> "行李"
-            "tv", "laptop" -> "電腦"
-            "monitor", "computer monitor" -> "電腦螢幕"
-            "dog" -> "狗"
-            "cat" -> "貓"
-            "umbrella" -> "雨遮"
-            "refrigerator" -> "雪櫃"
-            "fire hydrant" -> "消防栓"
-            "stop sign" -> "停車牌"
-            "traffic light" -> "交通燈"
-            "wall_or_door" -> "牆或門"
-            "close_surface" -> "近距離障礙物"
-            "door", "closed door" -> "門"
-            "glass door" -> "玻璃門"
-            "elevator" -> "升降機"
-            "stairs" -> "樓梯"
-            "escalator" -> "扶手電梯"
-            "curb" -> "路緣"
-            "railing" -> "欄杆"
-            "pillar" -> "柱"
-            "pole" -> "柱"
-            "bollard" -> "防撞柱"
-            "turnstile" -> "閘機"
-            "gate" -> "大閘"
-            "fence" -> "圍欄"
-            "barrier" -> "路障"
-            "traffic cone" -> "雪糕筒"
-            "wet floor sign" -> "小心地滑牌"
-            "shelf" -> "架"
-            "cabinet" -> "櫃"
-            "wardrobe" -> "衣櫃"
-            "counter" -> "櫃檯"
-            "trash can" -> "垃圾桶"
-            "cart", "shopping cart", "luggage cart" -> "手推車"
-            "wheelchair" -> "輪椅"
-            "stroller" -> "BB車"
-            "scooter" -> "滑板車"
-            "ladder" -> "梯"
-            "tree" -> "樹"
-            "street lamp" -> "街燈柱"
-            "mailbox" -> "郵筒"
-            "traffic sign" -> "路牌"
-            "vending machine" -> "自動販賣機"
-            "box", "cardboard box", "crate" -> "紙箱"
-            "bucket" -> "水桶"
-            "puddle" -> "積水"
-            "mirror" -> "鏡"
-            "fan" -> "風扇"
-            "fountain" -> "噴水池"
-            "washing machine" -> "洗衣機"
-            "printer" -> "打印機"
-            "piano" -> "鋼琴"
-            "treadmill" -> "跑步機"
-            "tripod" -> "三腳架"
-            "sink" -> "洗手盆"
-            "toilet" -> "馬桶"
-            else -> "障礙物"
-        }
-    } else {
-        when (label.lowercase()) {
-            "plant", "potted plant" -> "Plant"
-            "person" -> "Person"
-            "bicycle", "bike" -> "Bike"
-            "motorcycle" -> "Motorcycle"
-            "car", "vehicle", "taxi", "van" -> "Car"
-            "bus" -> "Bus"
-            "truck" -> "Truck"
-            "chair" -> "Chair"
-            "stool" -> "Stool"
-            "couch" -> "Couch"
-            "bed" -> "Bed"
-            "bench" -> "Bench"
-            "table", "dining table" -> "Table"
-            "desk" -> "Desk"
-            "backpack" -> "Backpack"
-            "handbag" -> "Bag"
-            "bag", "luggage", "suitcase" -> "Suitcase"
-            "tv" -> "TV"
-            "laptop" -> "Laptop"
-            "monitor", "computer monitor" -> "Monitor"
-            "dog" -> "Dog"
-            "cat" -> "Cat"
-            "umbrella" -> "Umbrella"
-            "refrigerator" -> "Fridge"
-            "fire hydrant" -> "Fire hydrant"
-            "stop sign" -> "Stop sign"
-            "traffic light" -> "Traffic light"
-            "wall_or_door" -> "Wall or door"
-            "close_surface" -> "Close obstacle"
-            "door", "closed door" -> "Door"
-            "glass door" -> "Glass door"
-            "elevator" -> "Elevator"
-            "stairs" -> "Stairs"
-            "escalator" -> "Escalator"
-            "curb" -> "Curb"
-            "railing" -> "Railing"
-            "pillar" -> "Pillar"
-            "pole" -> "Pole"
-            "bollard" -> "Bollard"
-            "turnstile" -> "Turnstile"
-            "gate" -> "Gate"
-            "fence" -> "Fence"
-            "barrier" -> "Barrier"
-            "traffic cone" -> "Traffic cone"
-            "wet floor sign" -> "Wet floor sign"
-            "shelf" -> "Shelf"
-            "cabinet" -> "Cabinet"
-            "wardrobe" -> "Wardrobe"
-            "counter" -> "Counter"
-            "trash can" -> "Trash can"
-            "cart", "shopping cart", "luggage cart" -> "Cart"
-            "wheelchair" -> "Wheelchair"
-            "stroller" -> "Stroller"
-            "scooter" -> "Scooter"
-            "ladder" -> "Ladder"
-            "tree" -> "Tree"
-            "street lamp" -> "Street lamp"
-            "mailbox" -> "Mailbox"
-            "traffic sign" -> "Traffic sign"
-            "vending machine" -> "Vending machine"
-            "box", "cardboard box", "crate" -> "Box"
-            "bucket" -> "Bucket"
-            "puddle" -> "Puddle"
-            "mirror" -> "Mirror"
-            "fan" -> "Fan"
-            "fountain" -> "Fountain"
-            "washing machine" -> "Washing machine"
-            "printer" -> "Printer"
-            "piano" -> "Piano"
-            "treadmill" -> "Treadmill"
-            "tripod" -> "Tripod"
-            "sink" -> "Sink"
-            "toilet" -> "Toilet"
-            else -> label.replaceFirstChar { it.uppercase() }.ifBlank { "Obstacle" }
-        }
-    }
-
-    private fun formatSpatialWarning(alert: SpatialAlert, cantonese: Boolean): String {
-        if (alert.label.equals("drop_off", ignoreCase = true)) {
-            return if (cantonese) "小心，正前有落差或落樓梯" else "Caution, step down or stairs ahead"
-        }
-        val isVeryClose = alert.distanceLevel == DistanceLevel.CLOSE
-        val distStr = formatApproxDistance(alert.distanceM, cantonese)
-        val dir = directionPhrase(alert.direction, cantonese)
-        val noun = localizedObstacleNoun(alert.label, cantonese)
-        return if (cantonese) {
-            when {
-                distStr != null -> "${dir}${distStr}有$noun"
-                isVeryClose -> "${dir}好近有$noun"
-                else -> "${dir}有$noun"
-            }
-        } else {
-            when {
-                distStr != null -> "$noun $dir, $distStr"
-                isVeryClose -> "Close $noun $dir"
-                else -> "$noun $dir"
-            }
-        }
-    }
-
     companion object {
         const val KEY_LANGUAGE = "blind_helper_language"
+        const val KEY_UI_LANGUAGE = "blind_helper_ui_language"
         const val KEY_OCR_MODEL = "blind_helper_ocr_model"
         const val KEY_DETECTION_MODEL = "blind_helper_detection_model"
         const val KEY_PERF_MODE = "blind_helper_perf_mode"
@@ -4131,6 +4195,229 @@ class BlindHelperEntry : UniversalAppEntrySimple {
 
         private val FOLLOW_UP_PREFIX_REGEX =
             Regex("^(?:follow[- ]?up|ask again|追問)[\\s:：,，.。]*", RegexOption.IGNORE_CASE)
+
+        private fun directionPhrase(direction: DirectionSector, cantonese: Boolean): String = if (cantonese) {
+            when (direction) {
+                DirectionSector.LEFT -> "左邊"
+                DirectionSector.FRONT_LEFT -> "左前"
+                DirectionSector.FRONT -> "正前"
+                DirectionSector.FRONT_RIGHT -> "右前"
+                DirectionSector.RIGHT -> "右邊"
+            }
+        } else {
+            when (direction) {
+                DirectionSector.LEFT -> "left"
+                DirectionSector.FRONT_LEFT -> "front left"
+                DirectionSector.FRONT -> "front"
+                DirectionSector.FRONT_RIGHT -> "front right"
+                DirectionSector.RIGHT -> "right"
+            }
+        }
+
+        private fun localizedObstacleNoun(label: String, cantonese: Boolean): String = if (cantonese) {
+            when (label.lowercase()) {
+                "plant", "potted plant" -> "盆栽"
+                "person" -> "人"
+                "bicycle", "bike" -> "單車"
+                "motorcycle" -> "電單車"
+                "car", "vehicle", "bus", "truck", "taxi", "van" -> "車"
+                "chair" -> "椅"
+                "stool" -> "凳"
+                "couch" -> "梳化"
+                "bed" -> "床"
+                "bench" -> "長凳"
+                "table", "dining table" -> "檯"
+                "desk" -> "書檯"
+                "bag", "backpack", "handbag" -> "袋"
+                "luggage", "suitcase" -> "行李"
+                "tv", "laptop" -> "電腦"
+                "monitor", "computer monitor" -> "電腦螢幕"
+                "dog" -> "狗"
+                "cat" -> "貓"
+                "umbrella" -> "雨遮"
+                "refrigerator" -> "雪櫃"
+                "fire hydrant" -> "消防栓"
+                "stop sign" -> "停車牌"
+                "traffic light" -> "交通燈"
+                "wall_or_door" -> "牆或門"
+                "close_surface" -> "近距離障礙物"
+                "door", "closed door" -> "門"
+                "glass door" -> "玻璃門"
+                "elevator" -> "升降機"
+                "stairs" -> "樓梯"
+                "escalator" -> "扶手電梯"
+                "curb" -> "路緣"
+                "railing" -> "欄杆"
+                "pillar" -> "柱"
+                "pole" -> "柱"
+                "bollard" -> "防撞柱"
+                "turnstile" -> "閘機"
+                "gate" -> "大閘"
+                "fence" -> "圍欄"
+                "barrier" -> "路障"
+                "traffic cone" -> "雪糕筒"
+                "wet floor sign" -> "小心地滑牌"
+                "shelf" -> "架"
+                "cabinet" -> "櫃"
+                "wardrobe" -> "衣櫃"
+                "counter" -> "櫃檯"
+                "trash can" -> "垃圾桶"
+                "cart", "shopping cart", "luggage cart" -> "手推車"
+                "wheelchair" -> "輪椅"
+                "stroller" -> "BB車"
+                "scooter" -> "滑板車"
+                "ladder" -> "梯"
+                "tree" -> "樹"
+                "street lamp" -> "街燈柱"
+                "mailbox" -> "郵筒"
+                "traffic sign" -> "路牌"
+                "vending machine" -> "自動販賣機"
+                "box", "cardboard box", "crate" -> "紙箱"
+                "bucket" -> "水桶"
+                "puddle" -> "積水"
+                "mirror" -> "鏡"
+                "fan" -> "風扇"
+                "fountain" -> "噴水池"
+                "washing machine" -> "洗衣機"
+                "printer" -> "打印機"
+                "piano" -> "鋼琴"
+                "treadmill" -> "跑步機"
+                "tripod" -> "三腳架"
+                "sink" -> "洗手盆"
+                "toilet" -> "馬桶"
+                else -> "障礙物"
+            }
+        } else {
+            when (label.lowercase()) {
+                "plant", "potted plant" -> "Plant"
+                "person" -> "Person"
+                "bicycle", "bike" -> "Bike"
+                "motorcycle" -> "Motorcycle"
+                "car", "vehicle", "taxi", "van" -> "Car"
+                "bus" -> "Bus"
+                "truck" -> "Truck"
+                "chair" -> "Chair"
+                "stool" -> "Stool"
+                "couch" -> "Couch"
+                "bed" -> "Bed"
+                "bench" -> "Bench"
+                "table", "dining table" -> "Table"
+                "desk" -> "Desk"
+                "backpack" -> "Backpack"
+                "handbag" -> "Bag"
+                "bag", "luggage", "suitcase" -> "Suitcase"
+                "tv" -> "TV"
+                "laptop" -> "Laptop"
+                "monitor", "computer monitor" -> "Monitor"
+                "dog" -> "Dog"
+                "cat" -> "Cat"
+                "umbrella" -> "Umbrella"
+                "refrigerator" -> "Fridge"
+                "fire hydrant" -> "Fire hydrant"
+                "stop sign" -> "Stop sign"
+                "traffic light" -> "Traffic light"
+                "wall_or_door" -> "Wall or door"
+                "close_surface" -> "Close obstacle"
+                "door", "closed door" -> "Door"
+                "glass door" -> "Glass door"
+                "elevator" -> "Elevator"
+                "stairs" -> "Stairs"
+                "escalator" -> "Escalator"
+                "curb" -> "Curb"
+                "railing" -> "Railing"
+                "pillar" -> "Pillar"
+                "pole" -> "Pole"
+                "bollard" -> "Bollard"
+                "turnstile" -> "Turnstile"
+                "gate" -> "Gate"
+                "fence" -> "Fence"
+                "barrier" -> "Barrier"
+                "traffic cone" -> "Traffic cone"
+                "wet floor sign" -> "Wet floor sign"
+                "shelf" -> "Shelf"
+                "cabinet" -> "Cabinet"
+                "wardrobe" -> "Wardrobe"
+                "counter" -> "Counter"
+                "trash can" -> "Trash can"
+                "cart", "shopping cart", "luggage cart" -> "Cart"
+                "wheelchair" -> "Wheelchair"
+                "stroller" -> "Stroller"
+                "scooter" -> "Scooter"
+                "ladder" -> "Ladder"
+                "tree" -> "Tree"
+                "street lamp" -> "Street lamp"
+                "mailbox" -> "Mailbox"
+                "traffic sign" -> "Traffic sign"
+                "vending machine" -> "Vending machine"
+                "box", "cardboard box", "crate" -> "Box"
+                "bucket" -> "Bucket"
+                "puddle" -> "Puddle"
+                "mirror" -> "Mirror"
+                "fan" -> "Fan"
+                "fountain" -> "Fountain"
+                "washing machine" -> "Washing machine"
+                "printer" -> "Printer"
+                "piano" -> "Piano"
+                "treadmill" -> "Treadmill"
+                "tripod" -> "Tripod"
+                "sink" -> "Sink"
+                "toilet" -> "Toilet"
+                else -> label.replaceFirstChar { it.uppercase() }.ifBlank { "Obstacle" }
+            }
+        }
+
+        private val NAVIGATION_PRIORITY_LABELS = setOf(
+            "door", "closed door", "glass door", "stairs", "escalator",
+            "curb", "drop_off", "pillar", "wall", "wall_or_door",
+        )
+
+        internal fun obstaclePriorityWeight(label: String): Float = when (label.trim().lowercase()) {
+            in NAVIGATION_PRIORITY_LABELS -> 1.6f
+            "refrigerator" -> 0.45f
+            else -> 1.0f
+        }
+
+        internal fun shouldSuppressFridgeFalsePositive(item: DetectedItem): Boolean {
+            if (!item.label.equals("refrigerator", ignoreCase = true)) return false
+            val width = (item.box.right - item.box.left).coerceAtLeast(0f)
+            val height = (item.box.bottom - item.box.top).coerceAtLeast(0f)
+            return item.confidence < 0.62f && height >= 0.45f && height > width * 1.2f
+        }
+
+        private fun formatShortObstacleDistance(distanceM: Float?, cantonese: Boolean): String? {
+            if (distanceM == null || !distanceM.isFinite()) return null
+            return if (cantonese) {
+                when {
+                    distanceM <= 0.85f -> "1米內"
+                    distanceM <= 1.25f -> "1米"
+                    distanceM <= 1.75f -> "1.5米"
+                    else -> "2米"
+                }
+            } else {
+                when {
+                    distanceM <= 0.85f -> "under 1m"
+                    distanceM <= 1.25f -> "1m"
+                    distanceM <= 1.75f -> "1.5m"
+                    else -> "2m"
+                }
+            }
+        }
+
+        internal fun formatSpatialWarning(alert: SpatialAlert, cantonese: Boolean): String {
+            if (alert.label.equals("drop_off", ignoreCase = true)) {
+                return if (cantonese) "正前有落差" else "Drop-off ahead"
+            }
+            val distM = alert.distanceM?.takeIf { it.isFinite() }
+            val showDistance = alert.distanceLevel == DistanceLevel.CLOSE || (distM != null && distM <= 1.5f)
+            val shortDist = if (showDistance) formatShortObstacleDistance(distM, cantonese) else null
+            val dir = directionPhrase(alert.direction, cantonese)
+            val noun = localizedObstacleNoun(alert.label, cantonese)
+            return if (cantonese) {
+                if (shortDist != null) "${dir}有${noun}，${shortDist}" else "${dir}有${noun}"
+            } else {
+                if (shortDist != null) "$noun $dir, $shortDist" else "$noun $dir"
+            }
+        }
 
         internal fun formatSensitivity(value: Float): String =
             "%.1f".format(Locale.US, value.coerceIn(0.5f, 2.0f))

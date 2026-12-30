@@ -21,34 +21,34 @@ data class BadgeSpec(
  * The object-detection backend used by the obstacle monitor, resolved from the raw
  * token persisted by [com.example.xgglassapp.SettingsManager].
  */
-fun detectionBackend(raw: String): BadgeSpec = when (raw.trim().lowercase()) {
+fun detectionBackend(raw: String, zh: Boolean = false): BadgeSpec = when (raw.trim().lowercase()) {
     "ai", "vision-ai", "vision_ai", "llm", "online" -> BadgeSpec(
-        label = "Cloud Vision AI",
-        hint = "Object detection runs on the cloud vision API. Requires network access.",
+        label = if (zh) "雲端視覺 AI" else "Cloud Vision AI",
+        hint = if (zh) "物件偵測使用雲端視覺 API，需要網絡連線。" else "Object detection runs on the cloud vision API. Requires network access.",
         color = "#E3F2FD",
         textColor = "#0D47A1",
     )
     "hybrid" -> BadgeSpec(
-        label = "Hybrid (YOLO + Depth + AI)",
-        hint = "On-device YOLO + MiDaS Depth + Cloud Vision AI.",
+        label = if (zh) "混合（YOLO + 深度 + AI）" else "Hybrid (YOLO + Depth + AI)",
+        hint = if (zh) "裝置端 YOLO + MiDaS 深度估算 + 雲端視覺 AI。" else "On-device YOLO + MiDaS Depth + Cloud Vision AI.",
         color = "#FFF8E1",
         textColor = "#E65100",
     )
     "yolo", "yolov8", "yolov8n", "tflite" -> BadgeSpec(
-        label = "On-device YOLO + Depth",
-        hint = "Offline on-device YOLO + MiDaS Depth (walls/doors). Tier set in Performance Mode.",
+        label = if (zh) "裝置端 YOLO + 深度" else "On-device YOLO + Depth",
+        hint = if (zh) "離線裝置端 YOLO + MiDaS 深度估算（牆壁／門）。可在效能模式調整級別。" else "Offline on-device YOLO + MiDaS Depth (walls/doors). Tier set in Performance Mode.",
         color = "#E8F5E9",
         textColor = "#1B5E20",
     )
     "mlkit" -> BadgeSpec(
-        label = "On-device ML Kit",
-        hint = "5-class ML Kit detection runs offline on-device.",
+        label = if (zh) "裝置端 ML Kit" else "On-device ML Kit",
+        hint = if (zh) "5 類 ML Kit 偵測在裝置端離線運作。" else "5-class ML Kit detection runs offline on-device.",
         color = "#E8F5E9",
         textColor = "#1B5E20",
     )
     else -> BadgeSpec(
-        label = "Hybrid (YOLO + AI)",
-        hint = "Defaulting to on-device YOLOv8n + Cloud Vision AI context.",
+        label = if (zh) "混合（YOLO + AI）" else "Hybrid (YOLO + AI)",
+        hint = if (zh) "預設使用裝置端 YOLOv8n 配合雲端視覺 AI。" else "Defaulting to on-device YOLOv8n + Cloud Vision AI context.",
         color = "#FFF8E1",
         textColor = "#E65100",
     )
@@ -58,34 +58,34 @@ fun detectionBackend(raw: String): BadgeSpec = when (raw.trim().lowercase()) {
  * The OCR backend used by the Read Text command, resolved from the raw token
  * persisted by [com.example.xgglassapp.SettingsManager].
  */
-fun ocrBackend(raw: String): BadgeSpec = when (raw.trim().lowercase()) {
+fun ocrBackend(raw: String, zh: Boolean = false): BadgeSpec = when (raw.trim().lowercase()) {
     "hybrid" -> BadgeSpec(
-        label = "Hybrid",
-        hint = "On-device ML Kit first, upgrading to cloud vision when needed.",
+        label = if (zh) "混合模式" else "Hybrid",
+        hint = if (zh) "優先使用雲端視覺 AI 提高準確度，離線或失敗時自動退回裝置端 ML Kit。" else "Cloud Vision AI first for higher accuracy, with automatic on-device ML Kit offline fallback.",
         color = "#FFF8E1",
         textColor = "#E65100",
     )
     "mlkit-zh" -> BadgeSpec(
-        label = "ML Kit Offline (zh)",
-        hint = "Chinese and Latin text recognition runs on-device. No network needed.",
+        label = if (zh) "ML Kit 離線（中文）" else "ML Kit Offline (zh)",
+        hint = if (zh) "中文及拉丁文字辨識在裝置端離線運作，無需網絡。" else "Chinese and Latin text recognition runs on-device. No network needed.",
         color = "#E8F5E9",
         textColor = "#1B5E20",
     )
     "mlkit-en" -> BadgeSpec(
-        label = "ML Kit Offline (en)",
-        hint = "Latin text recognition runs on-device. No network needed.",
+        label = if (zh) "ML Kit 離線（英文）" else "ML Kit Offline (en)",
+        hint = if (zh) "拉丁文字辨識在裝置端離線運作，無需網絡。" else "Latin text recognition runs on-device. No network needed.",
         color = "#E8F5E9",
         textColor = "#1B5E20",
     )
     "vision-ai" -> BadgeSpec(
-        label = "Cloud Vision AI",
-        hint = "Text recognition runs on the cloud vision API. Requires network access.",
+        label = if (zh) "雲端視覺 AI" else "Cloud Vision AI",
+        hint = if (zh) "文字辨識使用雲端視覺 API，需要網絡連線。" else "Text recognition runs on the cloud vision API. Requires network access.",
         color = "#E3F2FD",
         textColor = "#0D47A1",
     )
     else -> BadgeSpec(
-        label = "Hybrid",
-        hint = "Unknown setting value; falling back to hybrid OCR.",
+        label = if (zh) "混合模式" else "Hybrid",
+        hint = if (zh) "未知的設定值，已改回使用混合 OCR。" else "Unknown setting value; falling back to hybrid OCR.",
         color = "#FFF8E1",
         textColor = "#E65100",
     )
@@ -104,28 +104,33 @@ fun aiAvailability(
     hasApiKey: Boolean,
     online: Boolean,
     model: String = "",
+    zh: Boolean = false,
 ): BadgeSpec = when {
     url.isBlank() -> BadgeSpec(
-        label = "Offline",
-        hint = "No AI API base URL configured. AI commands run in demo mode.",
+        label = if (zh) "離線" else "Offline",
+        hint = if (zh) "未設定 AI API 網址，AI 功能將以示範模式運作。" else "No AI API base URL configured. AI commands run in demo mode.",
         color = "#FFEBEE",
         textColor = "#C62828",
     )
     !hasApiKey -> BadgeSpec(
-        label = "Unavailable",
-        hint = "No AI API key set. AI commands run in demo mode until a key is added.",
+        label = if (zh) "無法使用" else "Unavailable",
+        hint = if (zh) "未設定 AI API 金鑰，新增金鑰前將以示範模式運作。" else "No AI API key set. AI commands run in demo mode until a key is added.",
         color = "#FFF8E1",
         textColor = "#E65100",
     )
     online -> BadgeSpec(
-        label = "Ready",
-        hint = "${model.ifBlank { "AI model" }} ready (${url}).",
+        label = if (zh) "就緒" else "Ready",
+        hint = if (zh) {
+            "${model.ifBlank { "AI 模型" }} 已就緒（${url}）。"
+        } else {
+            "${model.ifBlank { "AI model" }} ready (${url})."
+        },
         color = "#E8F5E9",
         textColor = "#1B5E20",
     )
     else -> BadgeSpec(
-        label = "Unavailable",
-        hint = "AI API did not respond. Check your network or API settings.",
+        label = if (zh) "無法使用" else "Unavailable",
+        hint = if (zh) "AI API 沒有回應，請檢查網絡或 API 設定。" else "AI API did not respond. Check your network or API settings.",
         color = "#FFEBEE",
         textColor = "#C62828",
     )
@@ -149,15 +154,25 @@ fun renderBadge(tv: TextView, tvHint: TextView, spec: BadgeSpec) {
  * This is the same resolution [BlindHelperEntry.resolveDetectionModel] uses, so the indicator
  * always matches the backend actually selected by the obstacle monitor.
  */
-fun renderDetectionBackend(tv: TextView, tvHint: TextView, detectionModel: String) {
-    renderBadge(tv, tvHint, detectionBackend(detectionModel))
+fun renderDetectionBackend(
+    tv: TextView,
+    tvHint: TextView,
+    detectionModel: String,
+    zh: Boolean = false,
+) {
+    renderBadge(tv, tvHint, detectionBackend(detectionModel, zh))
 }
 
 /**
  * Renders the OCR backend badge from the persisted OCR-model raw token.
  */
-fun renderOcrBackend(tv: TextView, tvHint: TextView, ocrModel: String) {
-    renderBadge(tv, tvHint, ocrBackend(ocrModel))
+fun renderOcrBackend(
+    tv: TextView,
+    tvHint: TextView,
+    ocrModel: String,
+    zh: Boolean = false,
+) {
+    renderBadge(tv, tvHint, ocrBackend(ocrModel, zh))
 }
 
 /**
@@ -171,6 +186,7 @@ fun renderAiAvailability(
     hasApiKey: Boolean,
     online: Boolean,
     model: String = "",
+    zh: Boolean = false,
 ) {
-    renderBadge(tv, tvHint, aiAvailability(url, hasApiKey, online, model))
+    renderBadge(tv, tvHint, aiAvailability(url, hasApiKey, online, model, zh))
 }

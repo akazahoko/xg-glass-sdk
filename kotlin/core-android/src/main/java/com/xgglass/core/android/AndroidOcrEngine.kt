@@ -70,6 +70,33 @@ object AndroidOcrEngine {
     }
 
     private suspend fun runHybrid(data: ByteArray, options: OcrOptions): Result<OcrResult> {
+        if (options.aiApiKey.isNotBlank() && options.aiBaseUrl.isNotBlank()) {
+            // AI-first when online for higher accuracy on signs, Cantonese menus, labels, and handwriting.
+            val aiResult = runVisionAi(data, options, mlKitDraft = null)
+            if (aiResult.isSuccess) {
+                return aiResult
+            }
+            // Seamless fallback to offline ML Kit if Vision AI fails (network/error).
+            val mlKitFallback = runMlKit(data, useChinese = true)
+            val mlKit = mlKitFallback.getOrNull()
+            val mlKitText = mlKit?.text?.trim().orEmpty()
+            return if (mlKitText.isNotEmpty()) {
+                val lang = mlKit?.language ?: detectLang(mlKitText)
+                val fallbackText = if (mlKitText.length > 160) mlKitText.take(160).trimEnd() else mlKitText
+                Result.success(
+                    OcrResult(
+                        text = fallbackText,
+                        language = lang,
+                        usedModel = OcrModel.MLKIT_CHINESE,
+                        latencyMs = mlKit?.latencyMs,
+                    )
+                )
+            } else {
+                aiResult
+            }
+        }
+
+        // Offline path: ML Kit directly
         val mlKitResult = runMlKit(data, useChinese = true)
         val mlKit = mlKitResult.getOrNull()
         val mlKitText = mlKit?.text?.trim().orEmpty()
@@ -82,50 +109,28 @@ object AndroidOcrEngine {
             return mlKitResult
         }
 
-        if (options.aiApiKey.isBlank() || options.aiBaseUrl.isBlank()) {
-            // Offline fallback: return ML Kit result if any, or clear message
-            return if (mlKitText.isNotEmpty()) {
-                val lang = mlKit?.language ?: detectLang(mlKitText)
-                val preview = if (mlKitText.length > 160) {
-                    val cut = mlKitText.take(160).trimEnd()
-                    if (isCantonese(options.languageHint)) {
-                        "$cut。文字共 ${mlKitText.length} 字，加入 API 金鑰可啟用 AI 精簡摘要。"
-                    } else {
-                        "$cut. Text is ${mlKitText.length} chars; add an API key for a concise AI summary."
-                    }
-                } else {
-                    mlKitText
-                }
-                Result.success(
-                    OcrResult(
-                        text = preview,
-                        language = lang,
-                        usedModel = OcrModel.MLKIT_CHINESE,
-                        latencyMs = mlKit?.latencyMs,
-                    )
-                )
-            } else {
-                mlKitResult
-            }
-        }
-
-        val aiResult = runVisionAi(data, options, mlKitDraft = mlKitText.takeIf { it.isNotEmpty() })
-        return if (aiResult.isSuccess) {
-            aiResult
-        } else if (mlKitText.isNotEmpty()) {
-            // Graceful fallback to ML Kit text if online Vision AI fails
+        return if (mlKitText.isNotEmpty()) {
             val lang = mlKit?.language ?: detectLang(mlKitText)
-            val fallbackText = if (mlKitText.length > 160) mlKitText.take(160).trimEnd() else mlKitText
+            val preview = if (mlKitText.length > 160) {
+                val cut = mlKitText.take(160).trimEnd()
+                if (isCantonese(options.languageHint)) {
+                    "$cut。文字共 ${mlKitText.length} 字，加入 API 金鑰可啟用 AI 精簡摘要。"
+                } else {
+                    "$cut. Text is ${mlKitText.length} chars; add an API key for a concise AI summary."
+                }
+            } else {
+                mlKitText
+            }
             Result.success(
                 OcrResult(
-                    text = fallbackText,
+                    text = preview,
                     language = lang,
                     usedModel = OcrModel.MLKIT_CHINESE,
                     latencyMs = mlKit?.latencyMs,
                 )
             )
         } else {
-            aiResult
+            mlKitResult
         }
     }
 

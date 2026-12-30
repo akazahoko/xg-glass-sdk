@@ -598,7 +598,10 @@ class VisionAssistCoreTest {
         assertEquals(CaptureIssue.TOO_DARK, classifyCaptureQuality(10f, 50f).issue)
         assertFalse(classifyCaptureQuality(10f, 50f).isAcceptable)
         assertEquals(CaptureIssue.OVEREXPOSED, classifyCaptureQuality(250f, 50f).issue)
-        assertEquals(CaptureIssue.TOO_BLURRY, classifyCaptureQuality(120f, 8f).issue)
+        assertEquals(CaptureIssue.TOO_BLURRY, classifyCaptureQuality(120f, 3f).issue)
+        val indoorSoft = classifyCaptureQuality(55f, 8f)
+        assertEquals(CaptureIssue.OK, indoorSoft.issue)
+        assertTrue(indoorSoft.isAcceptable)
         val ok = classifyCaptureQuality(120f, 40f)
         assertEquals(CaptureIssue.OK, ok.issue)
         assertTrue(ok.isAcceptable)
@@ -1362,5 +1365,79 @@ class VisionAssistCoreTest {
         )
         assertEquals("cart", assertNotNull(ObjectLocatorParser.matchLocalItem(both, "cart")).label)
         assertEquals("car", assertNotNull(ObjectLocatorParser.matchLocalItem(both, "car")).label)
+    }
+
+    @Test
+    fun `yolo decoder prioritizes closed door over refrigerator`() {
+        val labels = listOf("person", "door", "closed door", "glass door", "refrigerator")
+        val dim1 = 4 + labels.size
+        val dim2 = 3
+        val out = FloatArray(dim1 * dim2)
+
+        // Box 0: refrigerator = 0.42f vs closed door = 0.32f -> closed door boosted to 0.40f
+        out[0 * dim2 + 0] = 320f; out[1 * dim2 + 0] = 320f; out[2 * dim2 + 0] = 220f; out[3 * dim2 + 0] = 420f
+        out[(4 + 2) * dim2 + 0] = 0.32f // closed door
+        out[(4 + 4) * dim2 + 0] = 0.42f // refrigerator
+
+        // Box 1: refrigerator = 0.40f vs closed door = 0.23f -> raw-top-is-fridge fallback picks closed door
+        out[0 * dim2 + 1] = 100f; out[1 * dim2 + 1] = 320f; out[2 * dim2 + 1] = 160f; out[3 * dim2 + 1] = 380f
+        out[(4 + 2) * dim2 + 1] = 0.23f // closed door (>= 0.18f and >= 0.55f * 0.40f)
+        out[(4 + 4) * dim2 + 1] = 0.40f // refrigerator
+
+        // Box 2: door = 0.90f -> boosted confidence clamped to <= 1.0f
+        out[0 * dim2 + 2] = 520f; out[1 * dim2 + 2] = 320f; out[2 * dim2 + 2] = 160f; out[3 * dim2 + 2] = 380f
+        out[(4 + 1) * dim2 + 2] = 0.90f // door
+
+        val items = YoloPostProcessor.decodeYolov8(
+            output = out,
+            dim1 = dim1,
+            dim2 = dim2,
+            inputWidth = 640,
+            inputHeight = 640,
+            origWidth = 640,
+            origHeight = 640,
+            padX = 0f,
+            padY = 0f,
+            scale = 1.0f,
+            confidenceThreshold = 0.35f,
+            labels = labels,
+        )
+        assertEquals(3, items.size)
+        assertEquals("door", items[0].label)
+        assertEquals(1.0f, items[0].confidence, 0.001f)
+        assertEquals("closed door", items[1].label)
+        assertEquals(0.40f, items[1].confidence, 0.001f)
+        assertEquals("closed door", items[2].label)
+        assertEquals(0.2875f, items[2].confidence, 0.001f)
+    }
+
+    @Test
+    fun `approach tracker ignores far side passersby and enforces min speed`() {
+        val tracker = ApproachTracker()
+        fun personAt(left: Float, right: Float, distM: Float, id: Int) = DetectedItem(
+            label = "person",
+            confidence = 0.9f,
+            box = BoundingBoxNorm(left, 0.25f, right, 0.85f),
+            trackingId = id,
+            estimatedDistanceM = distM,
+        )
+
+        // Far LEFT passerby approaching fast -> ignored
+        assertNull(tracker.update(listOf(personAt(0.02f, 0.14f, 3.0f, id = 10)), nowMs = 1_000L))
+        assertNull(tracker.update(listOf(personAt(0.02f, 0.14f, 1.5f, id = 10)), nowMs = 1_400L))
+
+        // Far RIGHT passerby approaching fast -> ignored
+        assertNull(tracker.update(listOf(personAt(0.86f, 0.98f, 3.0f, id = 11)), nowMs = 2_000L))
+        assertNull(tracker.update(listOf(personAt(0.86f, 0.98f, 1.5f, id = 11)), nowMs = 2_400L))
+
+        // FRONT person closing below new 0.95 m/s threshold (0.85 m/s) -> ignored
+        assertNull(tracker.update(listOf(personAt(0.40f, 0.60f, 3.0f, id = 12)), nowMs = 3_000L))
+        assertNull(tracker.update(listOf(personAt(0.40f, 0.60f, 2.66f, id = 12)), nowMs = 3_400L))
+
+        // FRONT person closing fast (2.5 m/s) -> detected
+        assertNull(tracker.update(listOf(personAt(0.40f, 0.60f, 3.0f, id = 13)), nowMs = 4_000L))
+        val risk = assertNotNull(tracker.update(listOf(personAt(0.40f, 0.60f, 2.0f, id = 13)), nowMs = 4_400L))
+        assertEquals(DirectionSector.FRONT, risk.direction)
+        assertTrue(risk.isImminent)
     }
 }

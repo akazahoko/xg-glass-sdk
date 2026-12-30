@@ -113,9 +113,9 @@ data class CaptureQuality(
 
 fun classifyCaptureQuality(meanLuma: Float, sharpnessScore: Float): CaptureQuality {
     val issue = when {
-        meanLuma < 24f -> CaptureIssue.TOO_DARK
+        meanLuma < 18f -> CaptureIssue.TOO_DARK
         meanLuma > 246f -> CaptureIssue.OVEREXPOSED
-        sharpnessScore < 18f -> CaptureIssue.TOO_BLURRY
+        sharpnessScore < 5.0f -> CaptureIssue.TOO_BLURRY
         else -> CaptureIssue.OK
     }
     return CaptureQuality(

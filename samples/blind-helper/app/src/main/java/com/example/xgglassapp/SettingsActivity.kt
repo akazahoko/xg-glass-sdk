@@ -1,6 +1,5 @@
 package com.example.xgglassapp
 
-import android.content.Context
 import android.os.Bundle
 import android.util.Log
 import android.view.View
@@ -14,60 +13,114 @@ import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
-import com.example.xgglassapp.renderDetectionBackend
-import java.util.Locale
 import kotlin.math.roundToInt
 
 class SettingsActivity : AppCompatActivity() {
 
     private lateinit var toolbar: com.google.android.material.appbar.MaterialToolbar
     private lateinit var tvStatus: TextView
+    private lateinit var tvDeviceTitle: TextView
     private lateinit var spDevice: Spinner
     private lateinit var etRayNeoIp: EditText
 
     // Rokid configuration views (simplified - placeholder for now)
+    private lateinit var tvRokidConfigTitle: TextView
+    private lateinit var tvSnLicenseLabel: TextView
+    private lateinit var btnPickSnLicense: Button
+    private lateinit var tvSnLicenseFile: TextView
     private lateinit var etRokidSecret: EditText
 
     // API configuration views (shared with the logic module)
+    private lateinit var tvAiApiTitle: TextView
     private lateinit var etApiUrl: EditText
     private lateinit var etApiKey: EditText
+    private lateinit var tvModelLabel: TextView
     private lateinit var spModel: Spinner
     private lateinit var etCustomModel: EditText
+
+    // Language & OCR
+    private lateinit var tvLanguageTitle: TextView
+    private lateinit var tvUiLanguageLabel: TextView
+    private lateinit var spUiLanguage: Spinner
+    private lateinit var tvSpeechLanguageLabel: TextView
     private lateinit var spLanguage: Spinner
+    private lateinit var tvOcrModelLabel: TextView
     private lateinit var spOcrModel: Spinner
+
+    // Detection & performance
+    private lateinit var tvDetectionModelTitle: TextView
     private lateinit var spDetectionModel: Spinner
+    private lateinit var tvPerfModeTitle: TextView
     private lateinit var spPerfMode: Spinner
+    private lateinit var tvSensitivityTitle: TextView
     private lateinit var tvSensitivityValue: TextView
     private lateinit var sbSensitivity: SeekBar
+    private lateinit var tvSensitivityHint: TextView
+
+    // Enlarge view
+    private lateinit var tvEnlargeFilterTitle: TextView
     private lateinit var spEnlargeFilter: Spinner
+    private lateinit var tvEnlargeFilterHint: TextView
+
+    // Wake word
+    private lateinit var tvWakeWordTitle: TextView
     private lateinit var swWakeWord: Switch
+    private lateinit var tvWakeWordHint: TextView
+
+    // Accessibility & audio
+    private lateinit var tvAccessibilityTitle: TextView
+    private lateinit var tvSpeechSpeedTitle: TextView
     private lateinit var tvSpeechRateValue: TextView
     private lateinit var sbSpeechRate: SeekBar
+    private lateinit var tvVerbosityTitle: TextView
     private lateinit var spVerbosity: Spinner
     private lateinit var swEarcons: Switch
     private lateinit var swVolumeShortcuts: Switch
     private lateinit var swAutoConnect: Switch
     private lateinit var swDocFraming: Switch
+
+    // Safety & power
+    private lateinit var tvSafetyPowerTitle: TextView
     private lateinit var swOfflineFallback: Switch
     private lateinit var swPowerSaver: Switch
     private lateinit var swQuietObstacle: Switch
+
+    // Backend & save
+    private lateinit var tvBackendTitle: TextView
     private lateinit var tvBackend: TextView
     private lateinit var tvBackendHint: TextView
+    private lateinit var tvSettingsSafetyDisclaimer: TextView
     private lateinit var btnSaveSettings: Button
 
     private lateinit var settingsManager: SettingsManager
 
+    // Selected raw values (preserved cleanly across dynamic UI language switches)
+    private var previewZh: Boolean = false
+    private var selectedUiLanguageRaw: String = "en"
+    private var selectedModelRaw: String = "gemini-2.5-flash-lite"
+    private var selectedLanguageRaw: String = "en"
+    private var selectedOcrModelRaw: String = "hybrid"
+    private var selectedDetectionModelRaw: String = "hybrid"
+    private var selectedPerfModeRaw: String = "balanced"
+    private var selectedEnlargeFilterRaw: String = "sharpen"
+    private var selectedVerbosityRaw: String = "normal"
+
+    // Guards against re-entrant AdapterView callbacks while rebuilding adapters for a language switch
+    private var isApplyingLanguage: Boolean = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        settingsManager = SettingsManager(this)
+        selectedUiLanguageRaw = settingsManager.getUiLanguage()
+        previewZh = selectedUiLanguageRaw == "zh"
+
         try {
             setContentView(R.layout.activity_settings)
         } catch (e: Exception) {
             Log.e("SettingsActivity", "Failed to set content view", e)
-            Toast.makeText(this, "Settings layout error", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, UiStrings.toastSettingsLayoutError(previewZh), Toast.LENGTH_SHORT).show()
             return
         }
-
-        settingsManager = SettingsManager(this)
 
         setupToolbar()
         safeInitViews()
@@ -82,7 +135,7 @@ class SettingsActivity : AppCompatActivity() {
                 toolbar = tb
                 setSupportActionBar(toolbar)
                 supportActionBar?.apply {
-                    title = "Settings"
+                    title = UiStrings.settingsTitle(previewZh)
                     setDisplayHomeAsUpEnabled(true)
                     setDisplayShowHomeEnabled(true)
                 }
@@ -98,33 +151,59 @@ class SettingsActivity : AppCompatActivity() {
     private fun safeInitViews() {
         try {
             tvStatus = findViewById(R.id.tvStatus)
+            tvDeviceTitle = findViewById(R.id.tvDeviceTitle)
             spDevice = findViewById(R.id.spDevice)
             etRayNeoIp = findViewById(R.id.etRayNeoIp)
+            tvRokidConfigTitle = findViewById(R.id.tvRokidConfigTitle)
+            tvSnLicenseLabel = findViewById(R.id.tvSnLicenseLabel)
+            btnPickSnLicense = findViewById(R.id.btnPickSnLicense)
+            tvSnLicenseFile = findViewById(R.id.tvSnLicenseFile)
             etRokidSecret = findViewById(R.id.etRokidSecret)
+            tvAiApiTitle = findViewById(R.id.tvAiApiTitle)
             etApiUrl = findViewById(R.id.etApiUrl)
             etApiKey = findViewById(R.id.etApiKey)
+            tvModelLabel = findViewById(R.id.tvModelLabel)
             spModel = findViewById(R.id.spModel)
             etCustomModel = findViewById(R.id.etCustomModel)
+            tvLanguageTitle = findViewById(R.id.tvLanguageTitle)
+            tvUiLanguageLabel = findViewById(R.id.tvUiLanguageLabel)
+            spUiLanguage = findViewById(R.id.spUiLanguage)
+            tvSpeechLanguageLabel = findViewById(R.id.tvSpeechLanguageLabel)
             spLanguage = findViewById(R.id.spLanguage)
+            tvOcrModelLabel = findViewById(R.id.tvOcrModelLabel)
             spOcrModel = findViewById(R.id.spOcrModel)
+            tvDetectionModelTitle = findViewById(R.id.tvDetectionModelTitle)
             spDetectionModel = findViewById(R.id.spDetectionModel)
+            tvPerfModeTitle = findViewById(R.id.tvPerfModeTitle)
             spPerfMode = findViewById(R.id.spPerfMode)
+            tvSensitivityTitle = findViewById(R.id.tvSensitivityTitle)
             tvSensitivityValue = findViewById(R.id.tvSensitivityValue)
             sbSensitivity = findViewById(R.id.sbSensitivity)
+            tvSensitivityHint = findViewById(R.id.tvSensitivityHint)
+            tvEnlargeFilterTitle = findViewById(R.id.tvEnlargeFilterTitle)
             spEnlargeFilter = findViewById(R.id.spEnlargeFilter)
+            tvEnlargeFilterHint = findViewById(R.id.tvEnlargeFilterHint)
+            tvWakeWordTitle = findViewById(R.id.tvWakeWordTitle)
             swWakeWord = findViewById(R.id.swWakeWord)
+            tvWakeWordHint = findViewById(R.id.tvWakeWordHint)
+            tvAccessibilityTitle = findViewById(R.id.tvAccessibilityTitle)
+            tvSpeechSpeedTitle = findViewById(R.id.tvSpeechSpeedTitle)
             tvSpeechRateValue = findViewById(R.id.tvSpeechRateValue)
             sbSpeechRate = findViewById(R.id.sbSpeechRate)
+            tvVerbosityTitle = findViewById(R.id.tvVerbosityTitle)
             spVerbosity = findViewById(R.id.spVerbosity)
             swEarcons = findViewById(R.id.swEarcons)
             swVolumeShortcuts = findViewById(R.id.swVolumeShortcuts)
             swAutoConnect = findViewById(R.id.swAutoConnect)
             swDocFraming = findViewById(R.id.swDocFraming)
+            tvSafetyPowerTitle = findViewById(R.id.tvSafetyPowerTitle)
             swOfflineFallback = findViewById(R.id.swOfflineFallback)
             swPowerSaver = findViewById(R.id.swPowerSaver)
             swQuietObstacle = findViewById(R.id.swQuietObstacle)
+            tvBackendTitle = findViewById(R.id.tvBackendTitle)
             tvBackend = findViewById(R.id.tvBackend)
             tvBackendHint = findViewById(R.id.tvBackendHint)
+            tvSettingsSafetyDisclaimer = findViewById(R.id.tvSettingsSafetyDisclaimer)
             btnSaveSettings = findViewById(R.id.btnSaveSettings)
         } catch (e: Exception) {
             Log.e("SettingsActivity", "Error in safeInitViews", e)
@@ -139,7 +218,7 @@ class SettingsActivity : AppCompatActivity() {
                 "RayNeo X Air (ray-neo-3)",
                 "Rokid Air (rokid-x1)",
                 "Rokid Max (rokid-maxx)",
-                "Rokid Station Pro (rokid-pro)"
+                "Rokid Station Pro (rokid-pro)",
             )
             spDevice.adapter = ArrayAdapter(
                 this,
@@ -155,159 +234,253 @@ class SettingsActivity : AppCompatActivity() {
                 }
             }
 
-            // Load other settings as needed
+            // Load text fields
             etRayNeoIp.setText(settingsManager.getRayNeoIp())
-
-            // Load API settings
             etApiUrl.setText(settingsManager.getApiUrl())
             etApiKey.setText(settingsManager.getApiKey())
-
-            // Load Rokid secret
             etRokidSecret.setText(settingsManager.getRokidSecret())
 
-            // Load model settings (supports preset HKUST vision models + editable Custom ID)
-            val modelPresets = listOf(
-                "gemini-2.5-flash-lite" to "gemini-2.5-flash-lite",
-                "gemini-2.5-flash" to "gemini-2.5-flash",
-                "gemini-3.8-flash" to "gemini-3.8-flash",
-                "gpt-4.1-mini" to "gpt-4.1-mini",
-                "gpt-4o-mini" to "gpt-4o-mini",
-                "qwen-vl" to "qwen-vl",
-                "Custom" to "Custom",
-            )
+            // Load raw values for all spinners
+            selectedUiLanguageRaw = settingsManager.getUiLanguage()
+            previewZh = selectedUiLanguageRaw == "zh"
+
             val savedModel = settingsManager.getModel().trim()
+            val modelPresets = UiStrings.modelOptions(previewZh)
             val matchesPreset = modelPresets.any { it.second != "Custom" && it.second == savedModel }
-            val initialModelSelection = if (matchesPreset) savedModel else "Custom"
-            setupSpinner(spModel, initialModelSelection, modelPresets)
-            if (matchesPreset) {
-                etCustomModel.visibility = View.GONE
-            } else {
-                etCustomModel.visibility = View.VISIBLE
+            selectedModelRaw = if (matchesPreset) savedModel else "Custom"
+            if (!matchesPreset) {
                 etCustomModel.setText(savedModel.takeUnless { it.equals("Custom", ignoreCase = true) } ?: "")
             }
-            spModel.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                    val selected = parent?.getItemAtPosition(position)?.toString()
-                    etCustomModel.visibility = if (selected == "Custom") View.VISIBLE else View.GONE
-                }
 
-                override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+            selectedLanguageRaw = settingsManager.getLanguage().trim().lowercase()
+            selectedOcrModelRaw = settingsManager.getOcrModel().trim().lowercase()
+            selectedDetectionModelRaw = settingsManager.getDetectionModel().trim().lowercase()
+            selectedPerfModeRaw = when (settingsManager.getPerfMode().trim().lowercase()) {
+                "fast", "fast_depth" -> "fast_depth"
+                "high_accuracy" -> "high_accuracy"
+                else -> "balanced"
             }
+            selectedEnlargeFilterRaw = settingsManager.getEnlargeFilter().trim().lowercase()
+            selectedVerbosityRaw = settingsManager.getVerbosity().trim().lowercase()
 
-            // Load language settings
-            setupSpinner(spLanguage, settingsManager.getLanguage().trim().lowercase(), listOf(
-                "en (English)" to "en",
-                "yue (Cantonese)" to "yue",
-            ))
-
-            // Load OCR model settings
-            setupSpinner(spOcrModel, settingsManager.getOcrModel().trim().lowercase(), listOf(
-                "hybrid" to "hybrid",
-                "mlkit-zh (ML Kit offline zh)" to "mlkit-zh",
-                "mlkit-en (ML Kit offline en)" to "mlkit-en",
-                "vision-ai (Vision AI online)" to "vision-ai",
-            ))
-
-            // Load object-detection model settings
-            setupSpinner(spDetectionModel, settingsManager.getDetectionModel().trim().lowercase(), listOf(
-                "hybrid (YOLO + Cloud AI)" to "hybrid",
-                "yolo (On-device YOLOv8n offline)" to "yolo",
-                "mlkit (On-device ML Kit offline)" to "mlkit",
-                "ai (Vision AI online)" to "ai",
-            ))
-            spDetectionModel.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            // Set up UI language spinner (previews UI language immediately without persisting until Save)
+            setupSpinner(spUiLanguage, selectedUiLanguageRaw, UiStrings.uiLanguageOptions())
+            spUiLanguage.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
                 override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                    val selected = parent?.getItemAtPosition(position)?.toString() ?: return
-                    runCatching {
-                        renderDetectionBackend(tvBackend, tvBackendHint, detectionModelRaw(selected))
+                    if (isApplyingLanguage) return
+                    val raw = UiStrings.uiLanguageOptions().getOrNull(position)?.second ?: return
+                    if (raw != selectedUiLanguageRaw) {
+                        selectedUiLanguageRaw = raw
+                        previewZh = (raw == "zh")
+                        applySettingsLanguage(previewZh)
                     }
                 }
 
                 override fun onNothingSelected(parent: AdapterView<*>?) = Unit
             }
 
-            // Load performance profile settings (all tiers include async Depth)
-            val savedPerfMode = when (settingsManager.getPerfMode().trim().lowercase()) {
-                "fast", "fast_depth" -> "fast_depth"
-                "high_accuracy" -> "high_accuracy"
-                else -> "balanced"
-            }
-            setupSpinner(spPerfMode, savedPerfMode, listOf(
-                "Fast (Lite0 INT8 + Depth)" to "fast_depth",
-                "Balanced (Lite2 INT8 + Depth)" to "balanced",
-                "High Accuracy (70-Class Open-Vocab 320px + Depth)" to "high_accuracy",
-            ))
-
-            // Load obstacle sensitivity / range slider (0.5x to 2.0x in 0.1x steps)
+            // SeekBars
             val savedSensitivity = settingsManager.getObstacleSensitivity()
-            val initialProgress = ((savedSensitivity - 0.5f) * 10f).roundToInt().coerceIn(0, 15)
-            sbSensitivity.progress = initialProgress
-            tvSensitivityValue.text = formatSensitivityLabel(savedSensitivity)
+            sbSensitivity.progress = ((savedSensitivity - 0.5f) * 10f).roundToInt().coerceIn(0, 15)
             sbSensitivity.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                     val value = 0.5f + (progress.coerceIn(0, 15) * 0.1f)
-                    tvSensitivityValue.text = formatSensitivityLabel(value)
+                    tvSensitivityValue.text = UiStrings.formatSensitivityLabel(value, previewZh)
                 }
 
                 override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
                 override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
             })
 
-            // Load enlarge view filter / upscale setting
-            setupSpinner(spEnlargeFilter, settingsManager.getEnlargeFilter().trim().lowercase(), listOf(
-                "Sharpen (Enhanced Upscale)" to "sharpen",
-                "Normal" to "normal",
-                "High Contrast" to "high_contrast",
-                "Invert Colors" to "invert",
-                "Yellow on Black (Low Vision)" to "yellow_on_black",
-            ))
-
-            // Load hands-free wake word toggle
-            swWakeWord.isChecked = settingsManager.getWakeWordEnabled()
-
-            // Load speech speed slider (0.8x to 2.0x in 0.1x steps)
             val savedSpeechRate = settingsManager.getSpeechRate()
-            val initialSpeechProgress = ((savedSpeechRate - 0.8f) * 10f).roundToInt().coerceIn(0, 12)
-            sbSpeechRate.progress = initialSpeechProgress
-            tvSpeechRateValue.text = formatSpeechRateLabel(savedSpeechRate)
+            sbSpeechRate.progress = ((savedSpeechRate - 0.8f) * 10f).roundToInt().coerceIn(0, 12)
             sbSpeechRate.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                     val value = 0.8f + (progress.coerceIn(0, 12) * 0.1f)
-                    tvSpeechRateValue.text = formatSpeechRateLabel(value)
+                    tvSpeechRateValue.text = UiStrings.formatSpeechRateLabel(value, previewZh)
                 }
 
                 override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
                 override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
             })
 
-            // Load response verbosity setting
-            setupSpinner(spVerbosity, settingsManager.getVerbosity().trim().lowercase(), listOf(
-                "Brief (Short & fast)" to "brief",
-                "Normal (1-2 sentences)" to "normal",
-                "Detailed (Full layout)" to "detailed",
-            ))
-
-            // Load audio earcons & hardware button shortcut toggles
+            // Switches
+            swWakeWord.isChecked = settingsManager.getWakeWordEnabled()
             swEarcons.isChecked = settingsManager.getEarconsEnabled()
             swVolumeShortcuts.isChecked = settingsManager.getVolumeShortcutsEnabled()
             swAutoConnect.isChecked = settingsManager.getAutoConnectEnabled()
             swDocFraming.isChecked = settingsManager.getDocFramingEnabled()
-
-            // Load safety & power toggles
             swOfflineFallback.isChecked = settingsManager.getOfflineFallbackEnabled()
             swPowerSaver.isChecked = settingsManager.getPowerSaverEnabled()
             swQuietObstacle.isChecked = settingsManager.getQuietObstacleEnabled()
 
-            // Render the backend indicator from the effective detection model.
-            // Read-only reflection of the shared [com.example.xgglassapp.Indicator] helpers
-            // used by the main page, so both pages always agree.
-            try {
-                renderDetectionBackend(tvBackend, tvBackendHint, settingsManager.getDetectionModel())
-            } catch (e: Exception) {
-                Log.e("SettingsActivity", "Error rendering backend indicator", e)
+            // Spinner item listeners track raw tokens (immune to display-language changes)
+            spModel.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                    if (isApplyingLanguage) return
+                    val raw = UiStrings.modelOptions(previewZh).getOrNull(position)?.second ?: return
+                    selectedModelRaw = raw
+                    etCustomModel.visibility = if (raw == "Custom") View.VISIBLE else View.GONE
+                }
+
+                override fun onNothingSelected(parent: AdapterView<*>?) = Unit
             }
+
+            spLanguage.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                    if (isApplyingLanguage) return
+                    selectedLanguageRaw = UiStrings.languageOptions(previewZh).getOrNull(position)?.second ?: return
+                }
+
+                override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+            }
+
+            spOcrModel.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                    if (isApplyingLanguage) return
+                    selectedOcrModelRaw = UiStrings.ocrModelOptions(previewZh).getOrNull(position)?.second ?: return
+                }
+
+                override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+            }
+
+            spDetectionModel.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                    if (isApplyingLanguage) return
+                    val raw = UiStrings.detectionModelOptions(previewZh).getOrNull(position)?.second ?: return
+                    selectedDetectionModelRaw = raw
+                    runCatching {
+                        renderDetectionBackend(tvBackend, tvBackendHint, raw, previewZh)
+                    }
+                }
+
+                override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+            }
+
+            spPerfMode.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                    if (isApplyingLanguage) return
+                    selectedPerfModeRaw = UiStrings.perfModeOptions(previewZh).getOrNull(position)?.second ?: return
+                }
+
+                override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+            }
+
+            spEnlargeFilter.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                    if (isApplyingLanguage) return
+                    selectedEnlargeFilterRaw = UiStrings.enlargeFilterOptions(previewZh).getOrNull(position)?.second ?: return
+                }
+
+                override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+            }
+
+            spVerbosity.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                    if (isApplyingLanguage) return
+                    selectedVerbosityRaw = UiStrings.verbosityOptions(previewZh).getOrNull(position)?.second ?: return
+                }
+
+                override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+            }
+
+            applySettingsLanguage(previewZh)
         } catch (e: Exception) {
             Log.e("SettingsActivity", "Error loading settings", e)
+        }
+    }
+
+    private fun applySettingsLanguage(zh: Boolean) {
+        isApplyingLanguage = true
+        try {
+            supportActionBar?.title = UiStrings.settingsTitle(zh)
+            tvStatus.text = UiStrings.statusIdle(zh)
+
+            tvDeviceTitle.text = UiStrings.deviceSectionTitle(zh)
+            spDevice.contentDescription = UiStrings.targetDeviceDesc(zh)
+            etRayNeoIp.hint = UiStrings.rayNeoIpHint(zh)
+
+            tvRokidConfigTitle.text = UiStrings.rokidConfigTitle(zh)
+            tvSnLicenseLabel.text = UiStrings.snLicenseLabel(zh)
+            btnPickSnLicense.text = UiStrings.pickSnLicenseButton(zh)
+            tvSnLicenseFile.text = UiStrings.noFileSelected(zh)
+            etRokidSecret.hint = UiStrings.clientSecretHint(zh)
+
+            tvAiApiTitle.text = UiStrings.aiApiSectionTitle(zh)
+            etApiUrl.hint = UiStrings.apiUrlHint(zh)
+            etApiKey.hint = UiStrings.apiKeyHint(zh)
+            tvModelLabel.text = UiStrings.modelHeader(zh)
+            spModel.contentDescription = UiStrings.aiModelSpinnerDesc(zh)
+            etCustomModel.hint = UiStrings.customModelHint(zh)
+
+            tvLanguageTitle.text = UiStrings.languageSectionTitle(zh)
+            tvUiLanguageLabel.text = UiStrings.uiLanguageLabel(zh)
+            spUiLanguage.contentDescription = UiStrings.uiLanguageSpinnerDesc(zh)
+            tvSpeechLanguageLabel.text = UiStrings.speechLanguageLabel(zh)
+            spLanguage.contentDescription = UiStrings.speechLanguageSpinnerDesc(zh)
+            tvOcrModelLabel.text = UiStrings.ocrModelLabel(zh)
+            spOcrModel.contentDescription = UiStrings.ocrModelSpinnerDesc(zh)
+
+            tvDetectionModelTitle.text = UiStrings.detectionModelSectionTitle(zh)
+            spDetectionModel.contentDescription = UiStrings.detectionModelSpinnerDesc(zh)
+
+            tvPerfModeTitle.text = UiStrings.perfModeSectionTitle(zh)
+            spPerfMode.contentDescription = UiStrings.perfModeSpinnerDesc(zh)
+
+            tvSensitivityTitle.text = UiStrings.obstacleSensitivitySectionTitle(zh)
+            sbSensitivity.contentDescription = UiStrings.obstacleSensitivityDesc(zh)
+            val currentSens = 0.5f + (sbSensitivity.progress.coerceIn(0, 15) * 0.1f)
+            tvSensitivityValue.text = UiStrings.formatSensitivityLabel(currentSens, zh)
+            tvSensitivityHint.text = UiStrings.obstacleSensitivityHint(zh)
+
+            tvEnlargeFilterTitle.text = UiStrings.enlargeFilterSectionTitle(zh)
+            spEnlargeFilter.contentDescription = UiStrings.enlargeFilterSpinnerDesc(zh)
+            tvEnlargeFilterHint.text = UiStrings.enlargeFilterHint(zh)
+
+            tvWakeWordTitle.text = UiStrings.wakeWordSectionTitle(zh)
+            swWakeWord.text = UiStrings.swWakeWord(zh)
+            tvWakeWordHint.text = UiStrings.wakeWordHint(zh)
+
+            tvAccessibilityTitle.text = UiStrings.accessibilitySectionTitle(zh)
+            tvSpeechSpeedTitle.text = UiStrings.speechSpeedHeader(zh)
+            sbSpeechRate.contentDescription = UiStrings.speechSpeedDesc(zh)
+            val currentRate = 0.8f + (sbSpeechRate.progress.coerceIn(0, 12) * 0.1f)
+            tvSpeechRateValue.text = UiStrings.formatSpeechRateLabel(currentRate, zh)
+            tvVerbosityTitle.text = UiStrings.verbosityHeader(zh)
+            spVerbosity.contentDescription = UiStrings.verbositySpinnerDesc(zh)
+
+            swEarcons.text = UiStrings.swEarcons(zh)
+            swVolumeShortcuts.text = UiStrings.swVolumeShortcuts(zh)
+            swAutoConnect.text = UiStrings.swAutoConnect(zh)
+            swDocFraming.text = UiStrings.swDocFraming(zh)
+
+            tvSafetyPowerTitle.text = UiStrings.safetyPowerSectionTitle(zh)
+            swOfflineFallback.text = UiStrings.swOfflineFallback(zh)
+            swPowerSaver.text = UiStrings.swPowerSaver(zh)
+            swQuietObstacle.text = UiStrings.swQuietObstacle(zh)
+
+            tvBackendTitle.text = UiStrings.backendSectionTitle(zh)
+            tvSettingsSafetyDisclaimer.text = UiStrings.safetyDisclaimer(zh)
+            btnSaveSettings.text = UiStrings.saveSettingsButton(zh)
+            btnSaveSettings.contentDescription = UiStrings.saveSettingsDesc(zh)
+
+            // Rebuild localized spinner adapters while preserving the selected raw token
+            setupSpinner(spModel, selectedModelRaw, UiStrings.modelOptions(zh))
+            etCustomModel.visibility = if (selectedModelRaw == "Custom") View.VISIBLE else View.GONE
+            setupSpinner(spLanguage, selectedLanguageRaw, UiStrings.languageOptions(zh))
+            setupSpinner(spOcrModel, selectedOcrModelRaw, UiStrings.ocrModelOptions(zh))
+            setupSpinner(spDetectionModel, selectedDetectionModelRaw, UiStrings.detectionModelOptions(zh))
+            setupSpinner(spPerfMode, selectedPerfModeRaw, UiStrings.perfModeOptions(zh))
+            setupSpinner(spEnlargeFilter, selectedEnlargeFilterRaw, UiStrings.enlargeFilterOptions(zh))
+            setupSpinner(spVerbosity, selectedVerbosityRaw, UiStrings.verbosityOptions(zh))
+
+            runCatching {
+                renderDetectionBackend(tvBackend, tvBackendHint, selectedDetectionModelRaw, zh)
+            }.onFailure { e ->
+                Log.e("SettingsActivity", "Error rendering backend indicator", e)
+            }
+        } finally {
+            isApplyingLanguage = false
         }
     }
 
@@ -323,58 +496,49 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun saveSettings() {
         try {
+            val zh = previewZh
             // Validate model selection before persisting any setting so failed validation never partially saves.
-            val selectedModel = spModel.selectedItem?.toString() ?: settingsManager.getModel()
-            val modelToSave = if (selectedModel == "Custom") {
+            val modelToSave = if (selectedModelRaw == "Custom") {
                 val customModel = etCustomModel.text.toString().trim()
                 if (customModel.isEmpty()) {
-                    Toast.makeText(this, "Please enter a custom model name", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, UiStrings.toastEnterCustomModel(zh), Toast.LENGTH_SHORT).show()
                     return
                 }
                 customModel
             } else {
-                selectedModel
+                selectedModelRaw
             }
+
+            // Save UI language preference
+            settingsManager.setUiLanguage(selectedUiLanguageRaw)
 
             // Save device selection
             settingsManager.setSelectedDevice(
-                spDevice.selectedItem?.toString() ?: settingsManager.getSelectedDevice()
+                spDevice.selectedItem?.toString() ?: settingsManager.getSelectedDevice(),
             )
 
-            // Save other settings
+            // Save text settings
             settingsManager.setRayNeoIp(etRayNeoIp.text.toString())
-
-            // Save API settings
             settingsManager.setApiUrl(etApiUrl.text.toString())
             settingsManager.setApiKey(etApiKey.text.toString())
-
-            // Save Rokid secret
             settingsManager.setRokidSecret(etRokidSecret.text.toString())
 
-            // Save validated model setting
+            // Save validated model & language/OCR/detection raw tokens
             settingsManager.setModel(modelToSave)
+            settingsManager.setLanguage(selectedLanguageRaw)
+            settingsManager.setOcrModel(selectedOcrModelRaw)
+            settingsManager.setDetectionModel(selectedDetectionModelRaw)
+            settingsManager.setPerfMode(selectedPerfModeRaw)
 
-            // Save language settings
-            settingsManager.setLanguage(languageRaw(spLanguage.selectedItem?.toString() ?: settingsManager.getLanguage()))
-
-            // Save OCR model settings (persist the raw token the logic reads)
-            settingsManager.setOcrModel(ocrModelRaw(spOcrModel.selectedItem?.toString() ?: settingsManager.getOcrModel()))
-
-            // Save detection model & performance profile settings
-            val savedDetection = detectionModelRaw(spDetectionModel.selectedItem?.toString() ?: settingsManager.getDetectionModel())
-            settingsManager.setDetectionModel(savedDetection)
-            settingsManager.setPerfMode(perfModeRaw(spPerfMode.selectedItem?.toString() ?: settingsManager.getPerfMode()))
             val sensitivity = 0.5f + (sbSensitivity.progress.coerceIn(0, 15) * 0.1f)
             settingsManager.setObstacleSensitivity(sensitivity)
-            settingsManager.setEnlargeFilter(
-                enlargeFilterRaw(spEnlargeFilter.selectedItem?.toString() ?: settingsManager.getEnlargeFilter())
-            )
+            settingsManager.setEnlargeFilter(selectedEnlargeFilterRaw)
             settingsManager.setWakeWordEnabled(swWakeWord.isChecked)
+
             val speechRate = 0.8f + (sbSpeechRate.progress.coerceIn(0, 12) * 0.1f)
             settingsManager.setSpeechRate(speechRate)
-            settingsManager.setVerbosity(
-                verbosityRaw(spVerbosity.selectedItem?.toString() ?: settingsManager.getVerbosity())
-            )
+            settingsManager.setVerbosity(selectedVerbosityRaw)
+
             settingsManager.setEarconsEnabled(swEarcons.isChecked)
             settingsManager.setVolumeShortcutsEnabled(swVolumeShortcuts.isChecked)
             settingsManager.setAutoConnectEnabled(swAutoConnect.isChecked)
@@ -382,31 +546,21 @@ class SettingsActivity : AppCompatActivity() {
             settingsManager.setOfflineFallbackEnabled(swOfflineFallback.isChecked)
             settingsManager.setPowerSaverEnabled(swPowerSaver.isChecked)
             settingsManager.setQuietObstacleEnabled(swQuietObstacle.isChecked)
+
             runCatching {
-                renderDetectionBackend(tvBackend, tvBackendHint, savedDetection)
+                renderDetectionBackend(tvBackend, tvBackendHint, selectedDetectionModelRaw, zh)
             }
 
-            Toast.makeText(this, "Settings saved successfully", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, UiStrings.toastSettingsSaved(zh), Toast.LENGTH_SHORT).show()
             Log.d("SettingsActivity", "Settings saved successfully")
         } catch (e: Exception) {
             Log.e("SettingsActivity", "Error saving settings", e)
-            Toast.makeText(this, "Failed to save settings", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, UiStrings.toastSettingsSaveFailed(previewZh), Toast.LENGTH_SHORT).show()
         }
     }
 
-    // ---------------------------------------------------------------------
-    // Spinner adapters
-    // ---------------------------------------------------------------------
-
-    // Build a spinner adapter and select the option whose raw value matches [selected]
-    // (or the first option if none is present).
-    //
-    // Each entry is a (display label, raw value) pair: the UI shows the friendly label,
-    // but the value persisted and read by the logic module is the raw token. Selecting
-    // on the label alone would mis-resolve a stored value that differs from its label
-    // (e.g. the model language is stored as "yue" but displayed as "yue (Cantonese)").
-    private fun setupSpinner(spinner: Spinner, selected: String, options: List<Pair<String, String>>) {
-        val index = options.indexOfFirst { it.second == selected }.takeIf { it >= 0 } ?: 0
+    private fun setupSpinner(spinner: Spinner, selectedRaw: String, options: List<Pair<String, String>>) {
+        val index = options.indexOfFirst { it.second == selectedRaw }.takeIf { it >= 0 } ?: 0
         spinner.adapter = ArrayAdapter(
             this,
             android.R.layout.simple_spinner_item,
@@ -414,81 +568,13 @@ class SettingsActivity : AppCompatActivity() {
         ).apply {
             setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
         }
-        spinner.setSelection(index)
-    }
-
-    // The settings UI shows friendly labels, but the value persisted must be the
-    // exact token read by the logic module.
-    private fun languageRaw(selected: String): String = when (selected) {
-        "en (English)" -> "en"
-        "yue (Cantonese)" -> "yue"
-        else -> selected
-    }
-
-    private fun ocrModelRaw(selected: String): String = when (selected) {
-        "hybrid" -> "hybrid"
-        "mlkit-zh (ML Kit offline zh)" -> "mlkit-zh"
-        "mlkit-en (ML Kit offline en)" -> "mlkit-en"
-        "vision-ai (Vision AI online)" -> "vision-ai"
-        else -> selected
-    }
-
-    // The object-detection model the obstacle monitor uses. The raw values are the
-    // tokens [BlindHelperEntry.resolveDetectionModel] reads, so the persisted value
-    // and the resolved [com.xgglass.core.DetectionModel] stay in sync.
-    private fun detectionModelRaw(selected: String): String = when (selected) {
-        "hybrid (YOLO + Cloud AI)", "hybrid" -> "hybrid"
-        "yolo (On-device YOLOv8n offline)", "yolo" -> "yolo"
-        "mlkit (On-device ML Kit offline)", "mlkit (Obstacle / Object Detection)", "mlkit" -> "mlkit"
-        "ai (Vision AI online)", "ai" -> "ai"
-        else -> selected
-    }
-
-    private fun formatSpeechRateLabel(value: Float): String {
-        val rounded = (value * 10f).roundToInt() / 10f
-        val label = when {
-            rounded < 1.0f -> "Slow"
-            rounded >= 1.6f -> "Very Fast"
-            rounded >= 1.2f -> "Fast"
-            else -> "Normal"
-        }
-        return "$label (${"%.1f".format(Locale.US, rounded)}x)"
-    }
-
-    private fun verbosityRaw(selected: String): String = when {
-        selected.startsWith("Brief", ignoreCase = true) || selected.equals("brief", ignoreCase = true) -> "brief"
-        selected.startsWith("Detailed", ignoreCase = true) || selected.equals("detailed", ignoreCase = true) -> "detailed"
-        else -> "normal"
-    }
-
-    private fun formatSensitivityLabel(value: Float): String {
-        val label = when {
-            value < 0.9f -> "Conservative — closer alerts"
-            value > 1.2f -> "Sensitive — earlier alerts"
-            else -> "Normal"
-        }
-        return "$label (${"%.1f".format(Locale.US, value)}x)"
-    }
-
-    private fun perfModeRaw(selected: String): String = when {
-        selected.contains("High Accuracy", ignoreCase = true) || selected.equals("high_accuracy", ignoreCase = true) -> "high_accuracy"
-        selected.startsWith("Fast", ignoreCase = true) || selected.equals("fast_depth", ignoreCase = true) || selected.equals("fast", ignoreCase = true) -> "fast_depth"
-        else -> "balanced"
-    }
-
-    private fun enlargeFilterRaw(selected: String): String = when (selected) {
-        "Sharpen (Enhanced Upscale)", "sharpen" -> "sharpen"
-        "Normal", "normal" -> "normal"
-        "High Contrast", "high_contrast" -> "high_contrast"
-        "Invert Colors", "invert" -> "invert"
-        "Yellow on Black (Low Vision)", "yellow_on_black" -> "yellow_on_black"
-        else -> "sharpen"
+        spinner.setSelection(index, false)
     }
 
     override fun onResume() {
         super.onResume()
         if (::tvStatus.isInitialized) {
-            tvStatus.text = "Status: idle"
+            tvStatus.text = UiStrings.statusIdle(previewZh)
         }
     }
 

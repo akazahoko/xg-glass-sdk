@@ -44,7 +44,7 @@ class ApproachTracker(
         }
 
         val sens = sensitivity.coerceIn(0.5f, 2.0f)
-        val minSpeed = (0.75f / sens).coerceIn(0.45f, 1.3f)
+        val minSpeed = (0.95f / sens).coerceIn(0.55f, 1.5f)
         val maxTtc = (2.8f * sens).coerceIn(1.8f, 4.5f)
 
         var best: ApproachRisk? = null
@@ -59,6 +59,7 @@ class ApproachTracker(
 
             val cx = (item.box.left + item.box.right) * 0.5f
             val direction = SpatialMath.toDirection(cx)
+            if (direction == DirectionSector.LEFT || direction == DirectionSector.RIGHT) continue
             val key = item.trackingId?.let { "id:$it" } ?: "${item.label.lowercase()}:${direction.name}"
 
             val prev = baselines[key]

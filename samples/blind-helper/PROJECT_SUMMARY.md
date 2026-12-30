@@ -1,7 +1,7 @@
 # Blind Helper (`xg-glass-sdk`) — Project Summary Snapshot
 
-> **Snapshot date:** 2026-12-28  
-> **Git `HEAD`:** `9e1cb02` + QA fix pass on `main` *(all 16 commands, 5 eyes-free UX upgrades, `.docx` report & A1 `.pptx` poster, Chinese teammate guide, 35+ bugs fixed, 358/358 automated tests passing, 0 crashes on emulator)*  
+> **Snapshot date:** 2026-12-30  
+> **Git `HEAD`:** `05a51b0` + AI-first accuracy & Chinese UI pass on `main` *(instant `EN` ↔ `繁體中文` UI toggle, AI-first `Find Object` / `OCR` / `AndroidObjectLocator`, Test Photo → Live Camera banner & auto-clear, non-blocking `TOO_BLURRY`, concise obstacle alerts & Door > Refrigerator priority)*  
 > **Purpose:** Complete, self-contained reference to reload project context cleanly after `/compact` or share progress with teammates. *(Contains zero API keys or secrets.)*
 
 ---
@@ -59,7 +59,7 @@
 
 ---
 
-## 3. Current System Architecture (`HEAD = 9e1cb02` + QA Fix Pass)
+## 3. Current System Architecture (`HEAD = 05a51b0` + AI-First & Chinese UI Pass)
 
 ### `kotlin/core` (Pure Kotlin / KMP)
 - **`Audio.kt`:** `AudioSource.Tts(text, languageTag = null)`
@@ -162,7 +162,8 @@
 
 | Commit | Summary |
 |---|---|
-| `QA fix pass` | Fix 35+ bugs across 24 files (`Enlarge View` `UnsatisfiedLinkError` fallback, `Obstacle Mode` ART `SIGSEGV` decomposition verified 5/5 clean runs, `RokidConnectionPublicationTest` `ocrExtract` compile fix, `IntentParser`/Quiet Mode/EXIF/detector lock/UI/Settings/TalkBack fixes) + add [`docs/TEAMMATE_GUIDE_ZH.md`](docs/TEAMMATE_GUIDE_ZH.md) |
+| `AI-first + ZH UI` | Upgrade `Find Object` / `HYBRID` OCR / `AndroidObjectLocator` to AI-first with offline fallback & continuous live preview; add instant `EN` ↔ `繁體中文 (香港)` UI toggle (`UiStrings.kt`, `btnUiLang`, `spUiLanguage`); add Test Photo → Live Camera banner & auto-clear; relax indoor `TOO_BLURRY` + best-photo retry; shorten obstacle alerts & boost Door > Refrigerator weighting; corridor-only TTC (`minSpeed=0.95f`) |
+| `05a51b0` | Fix 35+ bugs across 24 files (`Enlarge View` `UnsatisfiedLinkError` fallback, `Obstacle Mode` ART `SIGSEGV` decomposition verified 5/5 clean runs, `RokidConnectionPublicationTest` `ocrExtract` compile fix, `IntentParser`/Quiet Mode/EXIF/detector lock/UI/Settings/TalkBack fixes) + add [`docs/TEAMMATE_GUIDE_ZH.md`](docs/TEAMMATE_GUIDE_ZH.md) |
 | `9e1cb02` | Add 5 eyes-free UX upgrades (16 commands: Follow-Up Q&A, Repeat Last, Auto-Connect & Voice Help, Quiet/Haptic-Only Obstacle Mode, Audio Document Framing, Close-Up Item/Color ID) + polished `.docx` report & A1 `.pptx` poster w/ real QR code |
 | `1e40bf2` | Add progress report draft, A1 poster/pitch & 2026-12-28 guide; fix 3 compiler warnings and add `AndroidMotionMonitorTest` + `LanguageHelperTest` (`94/94` unit tests) |
 | `202d051` | Fix YOLO/OV70 output tensor classification (`classifyOutputShape`/`selectDetectionTensor`) and refresh 3-video OV70 benchmarks (`0` → `14` urgent + `18` side beacons, `2.13 FPS`) |
@@ -244,15 +245,12 @@
 - **Retake / retry prompt flow (`CaptureQuality` + `RetryPolicy`):** ✅ Completed (`AndroidImageProcessor.assessCaptureQuality` checks dark/overexposed/blurry live frames; `runWithRetryPrompt` prompts & retries once automatically).
 - **Safety disclaimer:** ✅ Completed (high-contrast amber notice on both `MainActivity` and `SettingsActivity`).
 
-### Verification Snapshot (Full QA Pass + Chinese Teammate Guide, 2026-12-28)
-- **Automated tests (JDK 21, `EXIT_CODE=0`):** **358/358 passed, 0 failures, 2 skipped**
-  - Root SDK Gradle: **218/218 passed** (`:core` `78`, `:app-contract` `4`, `:core-android` `19`, `:device-simulator` `6`, `:device-rokid` `21` *[fixed missing `ocrExtract` override]*, `:device-rayneo-runtime` `10`, `:device-inmo-runtime` `20`, `:device-even` `34`, `:device-omi` `26`).
-  - Blind Helper (`:xgglass_app_logic:testDebugUnitTest`): **8/8 passed** (`BlindHelperLogicTest` `4` + `LanguageHelperTest` `4`).
-  - Python CLI (`tools/`): `python -m pytest -v` → **132 passed, 2 skipped** *(Windows symlink tests in `test_downloads.py`)*.
-- **Compiler warnings:** **0 Kotlin warnings** in `:xgglass_app_logic:compileDebugKotlin` and `:app:compileDebugKotlin`.
+### Verification Snapshot (AI-First Accuracy + Chinese UI + Real-Phone Fixes, 2026-12-30)
+- **Automated tests (JDK 21, `EXIT_CODE=0`):** **80/80 `:core`**, **4/4 `:app-contract`**, **19/19 `:core-android`**, **12/12 `:xgglass_app_logic`** (`BlindHelperLogicTest` `8` + `LanguageHelperTest` `4`), `tools/` `python -m pytest -v` → **132 passed, 2 skipped** *(all 6 device adapters compiled cleanly; 0 failures)*.
+- **Compiler warnings:** **0 Kotlin warnings** across `:core-android` (touched `AndroidObjectLocator.kt` fixed), `:xgglass_app_logic:compileDebugKotlin`, and `:app:compileDebugKotlin`.
 - **Fresh APKs built (`samples\blind-helper\app\build\outputs\apk\debug\`):** `app-arm64-v8a-debug.apk` (`157.0 MB`), `app-x86_64-debug.apk` (`144.0 MB`), `app-armeabi-v7a-debug.apk` (`132.6 MB`).
-- **Live E2E & stress test (`emulator-5554`, `app-x86_64-debug.apk`):** **5/5 clean Obstacle Mode runs** (incl. 3× 10–11 s normal + 1× 6.1 s Quiet/Haptic-Only, `PID=18609` unchanged throughout), `Enlarge View` 2.2× graceful center-crop fallback + Vision AI, `Welcome` → `Repeat Last Answer` exact replay; full `adb logcat -d` scan reported **0** `FATAL EXCEPTION`, **0** `E/AndroidRuntime`, **0** `SIGSEGV`, **0** `SIGABRT`, **0** `ANR`, **0** `OutOfMemoryError`, **0** `UnsatisfiedLinkError`, **0** `recycled bitmap`.
-- **Deliverables & hygiene:** Added Traditional Chinese teammate guide [`docs/TEAMMATE_GUIDE_ZH.md`](docs/TEAMMATE_GUIDE_ZH.md); `PROGRESS_REPORT_DRAFT.docx` (`1010.9 KB`, `16` tables, `3` figures) and `MIDTERM_POSTER.pptx` (`991.0 KB`, `23.39 × 33.11 in`, `4` images incl. `qr_repo.png`, `0` out-of-bounds shapes) intact; zero `java.*`/`android.*` imports in `kotlin/core/src/commonMain`, zero API keys/secrets, zero phone brand/model names (legacy phone-model KDoc removed from `AndroidLiteObjectDetector.kt`). `git diff -- samples/blind-helper/app/build.gradle.kts` is empty; `0` `.mp4` files inside repo.
+- **Live E2E (`emulator-5554`, `app-x86_64-debug.apk`, `PID=28034`):** `EN` ↔ `繁體中文 (香港)` toggle updated all 16 commands, badges, headers, and `SettingsActivity` cleanly; Test Photo amber banner (`改用即時相機` / `Use Live Camera`) and Obstacle Mode auto-clear verified; blurry emulator camera (`sharpness=4.8`) proceeded cleanly on `Read Text` (`1975 ms`), `Check Currency` (`1401 ms`), `Check Expiry` (`1395 ms`) with **0** `TOO_BLURRY` hard-fails; `Find Object` voice flow graceful; continuous **51.5 s Obstacle Mode** run (`215` local ~`4.1 FPS`, `38` depth, `14` cloud VLM) showed concise alerts with **0** crashes / **0** `SIGSEGV`.
+- **Hygiene:** Zero `java.*`/`android.*` imports in `kotlin/core/src/commonMain`, zero API keys/secrets, zero phone brand/model names, `samples/blind-helper/app/build.gradle.kts` untouched, `0` `.mp4` files inside repo.
 - **Emulator (`emulator-5554`):** Refreshed `high_accuracy` (`OV70`) benchmark passed 3/3 (`summary=True`, `engine=OV70`, `errs=0`, 14 urgent / 18 side beacons); clean debug APK (`XG_SIM_VIDEO_PATH=""`) rebuilt and reinstalled; `blind_helper_settings.xml` restored to original keys.
 
 ### Proposal Audit (MZ02 Fig. 1 & Table 1 — Functional Gaps Implemented in `6b8a8cc`)

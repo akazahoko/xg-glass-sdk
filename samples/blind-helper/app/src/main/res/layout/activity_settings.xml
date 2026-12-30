@@ -78,6 +78,7 @@
             android:visibility="gone">
 
             <TextView
+                android:id="@+id/tvSnLicenseLabel"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
@@ -93,6 +94,7 @@
                     android:id="@+id/btnPickSnLicense"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    android:minHeight="48dp"
                     android:text="Select SN License (.lc)"
                     android:textSize="12sp" />
 
@@ -119,6 +121,7 @@
 
         <!-- AI API settings -->
         <TextView
+            android:id="@+id/tvAiApiTitle"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
@@ -132,6 +135,7 @@
             android:id="@+id/etApiUrl"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:minHeight="48dp"
             android:hint="API URL"
             android:inputType="textUri"
             android:layout_marginTop="8dp" />
@@ -140,11 +144,13 @@
             android:id="@+id/etApiKey"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:minHeight="48dp"
             android:hint="API Key"
             android:inputType="textPassword"
             android:layout_marginTop="8dp" />
 
         <TextView
+            android:id="@+id/tvModelLabel"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:paddingTop="12dp"
@@ -165,28 +171,77 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
+            android:minHeight="48dp"
             android:hint="Custom model ID (e.g. gemini-3.8-flash)"
             android:inputType="textNoSuggestions"
             android:visibility="gone" />
+
+        <!-- Language settings -->
+        <TextView
+            android:id="@+id/tvLanguageTitle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:accessibilityHeading="true"
+            android:paddingBottom="4dp"
+            android:text="LANGUAGE"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tvUiLanguageLabel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="UI Language / 介面語言"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <Spinner
+            android:id="@+id/spUiLanguage"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:minHeight="48dp"
+            android:contentDescription="App interface language" />
+
+        <TextView
+            android:id="@+id/tvSpeechLanguageLabel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="Speech / AI Language"
+            android:textSize="13sp"
+            android:textStyle="bold" />
 
         <Spinner
             android:id="@+id/spLanguage"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
+            android:layout_marginTop="4dp"
             android:minHeight="48dp"
             android:contentDescription="Response language" />
+
+        <TextView
+            android:id="@+id/tvOcrModelLabel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="OCR Model"
+            android:textSize="13sp"
+            android:textStyle="bold" />
 
         <Spinner
             android:id="@+id/spOcrModel"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
+            android:layout_marginTop="4dp"
             android:minHeight="48dp"
             android:contentDescription="Text recognition OCR model" />
 
         <!-- Object-detection model used by the on-device obstacle monitor -->
         <TextView
+            android:id="@+id/tvDetectionModelTitle"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
@@ -206,6 +261,7 @@
 
         <!-- Performance profile: balances accuracy vs FPS for budget vs flagship phones -->
         <TextView
+            android:id="@+id/tvPerfModeTitle"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
@@ -225,6 +281,7 @@
 
         <!-- Obstacle sensitivity / range multiplier (0.5x to 2.0x) -->
         <TextView
+            android:id="@+id/tvSensitivityTitle"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
@@ -253,6 +310,7 @@
             android:progress="5" />
 
         <TextView
+            android:id="@+id/tvSensitivityHint"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:paddingTop="2dp"
@@ -262,6 +320,7 @@
 
         <!-- Enlarge view filter / upscale -->
         <TextView
+            android:id="@+id/tvEnlargeFilterTitle"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
@@ -280,6 +339,7 @@
             android:contentDescription="Enlarge view color filter and upscale mode" />
 
         <TextView
+            android:id="@+id/tvEnlargeFilterHint"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:paddingTop="2dp"
@@ -289,6 +349,7 @@
 
         <!-- Hands-free wake word -->
         <TextView
+            android:id="@+id/tvWakeWordTitle"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
@@ -302,12 +363,14 @@
             android:id="@+id/swWakeWord"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:minHeight="48dp"
             android:paddingTop="4dp"
             android:paddingBottom="4dp"
             android:text="Listen for &quot;Hey Glass&quot; / &quot;你好眼鏡&quot;"
             android:textSize="14sp" />
 
         <TextView
+            android:id="@+id/tvWakeWordHint"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:paddingTop="2dp"
@@ -317,6 +380,7 @@
 
         <!-- Accessibility & audio -->
         <TextView
+            android:id="@+id/tvAccessibilityTitle"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
@@ -327,6 +391,7 @@
             android:textStyle="bold" />
 
         <TextView
+            android:id="@+id/tvSpeechSpeedTitle"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
@@ -355,6 +420,7 @@
             android:progress="2" />
 
         <TextView
+            android:id="@+id/tvVerbosityTitle"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
@@ -377,6 +443,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
+            android:minHeight="48dp"
             android:paddingTop="4dp"
             android:paddingBottom="4dp"
             android:text="Audio earcons (capture and listening chimes)"
@@ -387,6 +454,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
+            android:minHeight="48dp"
             android:paddingTop="4dp"
             android:paddingBottom="4dp"
             android:text="Hardware button shortcuts (Volume Up: Voice, Volume Down: Describe, Long-press: Obstacle)"
@@ -397,6 +465,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
+            android:minHeight="48dp"
             android:paddingTop="4dp"
             android:paddingBottom="4dp"
             android:text="Auto-connect on launch (skip tapping Connect)"
@@ -407,6 +476,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
+            android:minHeight="48dp"
             android:paddingTop="4dp"
             android:paddingBottom="4dp"
             android:text="Audio document framing guide (before Read Text, Banknote, Expiry)"
@@ -414,6 +484,7 @@
 
         <!-- Safety & power -->
         <TextView
+            android:id="@+id/tvSafetyPowerTitle"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
@@ -428,6 +499,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
+            android:minHeight="48dp"
             android:paddingTop="4dp"
             android:paddingBottom="4dp"
             android:text="Auto-offline fallback (use on-device detection and OCR if network drops)"
@@ -438,6 +510,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
+            android:minHeight="48dp"
             android:paddingTop="4dp"
             android:paddingBottom="4dp"
             android:text="Stillness power-saver (reduce check rate while standing still)"
@@ -448,6 +521,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
+            android:minHeight="48dp"
             android:paddingTop="4dp"
             android:paddingBottom="4dp"
             android:text="Quiet / haptic-only obstacle alerts (beeps &amp; vibration, no speech)"
@@ -455,6 +529,7 @@
 
         <!-- Backend indicator: shows which object-detection backend is actually in use -->
         <TextView
+            android:id="@+id/tvBackendTitle"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
@@ -501,6 +576,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
+            android:minHeight="48dp"
             android:contentDescription="Save all Blind Helper settings"
             android:text="Save Settings" />
 

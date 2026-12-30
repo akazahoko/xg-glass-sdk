@@ -61,10 +61,29 @@ import kotlinx.coroutines.withContext
 
 class MainActivity : AppCompatActivity() {
 
+    private enum class StatusKey {
+        IDLE,
+        CONNECTING,
+        CONNECTED,
+        DISCONNECTED,
+        FAILED,
+        DISCONNECT_FAILED,
+        PERMISSIONS_REQUIRED,
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val entry = BlindHelperEntry()
+    private lateinit var tvAppTitle: TextView
+    private lateinit var btnUiLang: Button
     private lateinit var tvStatus: TextView
+    private lateinit var tvSafetyDisclaimer: TextView
+    private lateinit var tvSystemStatusTitle: TextView
+    private lateinit var tvDetHeader: TextView
+    private lateinit var tvOcrHeader: TextView
+    private lateinit var tvAiModelHeader: TextView
+    private lateinit var tvLogTitle: TextView
     private lateinit var tvLog: TextView
+    private lateinit var tvDisplayTitle: TextView
     private lateinit var tvDisplay: TextView
     private lateinit var tvDetBackend: TextView
     private lateinit var tvDetBackendHint: TextView
@@ -72,10 +91,17 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvOcrBackendHint: TextView
     private lateinit var tvAiModelBadge: TextView
     private lateinit var tvAiModelHint: TextView
+    private lateinit var spDevice: Spinner
+    private lateinit var llTestPhotoBanner: LinearLayout
+    private lateinit var tvTestPhotoBanner: TextView
+    private lateinit var btnUseLiveCamera: Button
+    private lateinit var tvInputTitle: TextView
     private lateinit var ivPreview: ImageView
     private lateinit var ivDisplayImage: ImageView
     private lateinit var tvInputPlaceholder: TextView
     private lateinit var llCommands: LinearLayout
+    private lateinit var tvToolsTitle: TextView
+    private lateinit var btnOpenSettings: Button
     private lateinit var llUtilityCommands: LinearLayout
     private lateinit var btnConnect: Button
     private lateinit var btnDisconnect: Button
@@ -84,13 +110,21 @@ class MainActivity : AppCompatActivity() {
     private var eventsJob: Job? = null
     private var probeJob: Job? = null
     private var lastProbedKey: Triple<String, String, String>? = null
+    private var lastAiOnline: Boolean? = null
+    private var isCheckingAi: Boolean = false
     private var activeWakeWordLang: String? = null
     private var settingsManager: SettingsManager? = null
     private var hasAutoConnected = false
     private var volumeDownLongPressed = false
+    private var currentStatusKey: StatusKey = StatusKey.IDLE
+    private var isTestPhotoActive: Boolean = false
+    private var hasPreviewImage: Boolean = false
+    private var hasAiOutput: Boolean = false
     private val lastPreviewAtMs = AtomicLong(0L)
     private val previewGeneration = AtomicLong(0L)
     private val logRing = ArrayDeque<String>(80)
+
+    private fun isZh(): Boolean = settingsManager?.getUiLanguage() == "zh"
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -102,8 +136,8 @@ class MainActivity : AppCompatActivity() {
         if (hasCamera && hasAudio) {
             connectSimulator()
         } else {
-            tvStatus.text = "Camera and microphone permissions are required."
-            tvStatus.contentDescription = null
+            currentStatusKey = StatusKey.PERMISSIONS_REQUIRED
+            renderStatusText()
         }
     }
 
@@ -113,6 +147,7 @@ class MainActivity : AppCompatActivity() {
         if (uri == null) return@registerForActivityResult
         val gen = previewGeneration.incrementAndGet()
         scope.launch {
+            val zh = isZh()
             try {
                 val loaded: Pair<ByteArray, Bitmap?>? = withContext(Dispatchers.IO) {
                     val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
@@ -131,20 +166,22 @@ class MainActivity : AppCompatActivity() {
                     return@launch
                 }
                 if (loaded == null) {
-                    Toast.makeText(this@MainActivity, "Could not load the selected image.", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@MainActivity, UiStrings.toastLoadImageFailed(zh), Toast.LENGTH_SHORT).show()
                     return@launch
                 }
                 val (bytes, bitmap) = loaded
                 if (bytes.isEmpty()) {
-                    Toast.makeText(this@MainActivity, "The selected image is empty.", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@MainActivity, UiStrings.toastImageEmpty(zh), Toast.LENGTH_SHORT).show()
                     return@launch
                 }
                 if (bitmap == null) {
-                    Toast.makeText(this@MainActivity, "Could not read the selected image.", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@MainActivity, UiStrings.toastImageUnreadable(zh), Toast.LENGTH_SHORT).show()
                     return@launch
                 }
                 if (previewGeneration.get() == gen) {
-                    showPreview(bitmap)
+                    showPreview(bitmap, isTestPhoto = true)
+                    isTestPhotoActive = true
+                    llTestPhotoBanner.visibility = View.VISIBLE
                     appendLog("Test photo loaded (${bytes.size / 1024} KB)")
                 } else {
                     bitmap.recycle()
@@ -154,7 +191,7 @@ class MainActivity : AppCompatActivity() {
             } catch (e: Exception) {
                 Log.e("MainActivity", "Failed to load test photo", e)
                 if (!isFinishing && !isDestroyed) {
-                    Toast.makeText(this@MainActivity, "Could not load the selected image.", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@MainActivity, UiStrings.toastLoadImageFailed(zh), Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -170,9 +207,20 @@ class MainActivity : AppCompatActivity() {
         AndroidMotionMonitor.init(applicationContext)
         AndroidWakeWordListener.init(applicationContext)
         TestPhotoStore.init(applicationContext)
+        // Always start fresh in live camera mode on app launch.
+        TestPhotoStore.clear()
 
+        tvAppTitle = findViewById(R.id.tvAppTitle)
+        btnUiLang = findViewById(R.id.btnUiLang)
         tvStatus = findViewById(R.id.tvStatus)
+        tvSafetyDisclaimer = findViewById(R.id.tvSafetyDisclaimer)
+        tvSystemStatusTitle = findViewById(R.id.tvSystemStatusTitle)
+        tvDetHeader = findViewById(R.id.tvDetHeader)
+        tvOcrHeader = findViewById(R.id.tvOcrHeader)
+        tvAiModelHeader = findViewById(R.id.tvAiModelHeader)
+        tvLogTitle = findViewById(R.id.tvLogTitle)
         tvLog = findViewById(R.id.tvLog)
+        tvDisplayTitle = findViewById(R.id.tvDisplayTitle)
         tvDisplay = findViewById(R.id.tvDisplay)
         tvDetBackend = findViewById(R.id.tvDetBackend)
         tvDetBackendHint = findViewById(R.id.tvDetBackendHint)
@@ -180,28 +228,36 @@ class MainActivity : AppCompatActivity() {
         tvOcrBackendHint = findViewById(R.id.tvOcrBackendHint)
         tvAiModelBadge = findViewById(R.id.tvAiModelBadge)
         tvAiModelHint = findViewById(R.id.tvAiModelHint)
+        spDevice = findViewById(R.id.spDevice)
+        llTestPhotoBanner = findViewById(R.id.llTestPhotoBanner)
+        tvTestPhotoBanner = findViewById(R.id.tvTestPhotoBanner)
+        btnUseLiveCamera = findViewById(R.id.btnUseLiveCamera)
+        tvInputTitle = findViewById(R.id.tvInputTitle)
         ivPreview = findViewById(R.id.ivPreview)
         ivDisplayImage = findViewById(R.id.ivDisplayImage)
         tvInputPlaceholder = findViewById(R.id.tvInputPlaceholder)
         llCommands = findViewById(R.id.llCommands)
+        tvToolsTitle = findViewById(R.id.tvToolsTitle)
+        btnOpenSettings = findViewById(R.id.btnOpenSettings)
         llUtilityCommands = findViewById(R.id.llUtilityCommands)
         btnConnect = findViewById(R.id.btnConnect)
         btnDisconnect = findViewById(R.id.btnDisconnect)
-        tvStatus.text = "Status: idle"
-
-        val spDevice = findViewById<Spinner>(R.id.spDevice)
-        val deviceAdapter = ArrayAdapter(
-            this,
-            android.R.layout.simple_spinner_item,
-            arrayOf("Simulator"),
-        )
-        deviceAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
-        spDevice.adapter = deviceAdapter
         findViewById<LinearLayout>(R.id.llRokidConfig).visibility = View.GONE
 
-        val btnOpenSettings = findViewById<Button>(R.id.btnOpenSettings)
-        
-        btnOpenSettings?.setOnClickListener {
+        // Initialize settings manager - this is the single source of truth for all settings
+        settingsManager = SettingsManager(this)
+
+        btnUiLang.setOnClickListener {
+            val next = if (isZh()) "en" else "zh"
+            settingsManager?.setUiLanguage(next)
+            applyUiLanguage(probeAi = false)
+        }
+
+        btnUseLiveCamera.setOnClickListener {
+            clearTestPhotoAndShowLiveCamera()
+        }
+
+        btnOpenSettings.setOnClickListener {
             Log.d("MainActivity", "Settings button clicked")
             try {
                 val intent = Intent(this, SettingsActivity::class.java)
@@ -209,27 +265,29 @@ class MainActivity : AppCompatActivity() {
                 Log.d("MainActivity", "Started SettingsActivity successfully")
             } catch (e: Exception) {
                 Log.e("MainActivity", "Failed to start SettingsActivity", e)
-                Toast.makeText(this, "Unable to open settings. Please restart the app.", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, UiStrings.toastUnableOpenSettings(isZh()), Toast.LENGTH_SHORT).show()
             }
         }
-
-        // Initialize settings manager - this is the single source of truth for all settings
-        settingsManager = SettingsManager(this)
 
         entry.onSettingUpdated = { key, value ->
             settingsManager?.saveAllSettings(mapOf(key to value))
             val shouldProbe = key == "ai_api_base_url" || key == "ai_api_key" || key == "ai_api_model"
             runOnUiThread { renderStatusBadges(probeAi = shouldProbe) }
         }
+        entry.onTestPhotoCleared = {
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    clearTestPhotoBannerUi(updatePlaceholder = false)
+                }
+            }
+        }
         entry.contextProvider = { client?.let { buildAppContext(it) } }
 
-        renderStatusBadges(probeAi = true)
+        currentStatusKey = StatusKey.IDLE
+        applyUiLanguage(probeAi = true)
 
         btnConnect.setOnClickListener { requestPermissionsThenConnect() }
         btnDisconnect.setOnClickListener { disconnectSimulator() }
-
-        renderCommands(connected = false)
-        loadAndShowSavedTestPhoto()
 
         if (settingsManager?.getAutoConnectEnabled() == true && !hasAutoConnected) {
             hasAutoConnected = true
@@ -260,15 +318,16 @@ class MainActivity : AppCompatActivity() {
                 activeWakeWordLang = null
             }
         }
-        // Rebuild the command list when returning from SettingsActivity (settings may have changed)
-        if (::llCommands.isInitialized) renderCommands(connected = client != null)
-        // Re-render the status badges so they always match the persisted settings.
+        // Re-apply UI language (may have changed in SettingsActivity), rebuild commands,
+        // and re-render status badges so they always match the persisted settings.
         val apiUrl = settingsManager?.getApiUrl()?.trim() ?: ""
         val apiKey = settingsManager?.getApiKey()?.trim() ?: ""
         val model = settingsManager?.getModel()?.trim() ?: ""
         val currentKey = Triple(apiUrl, apiKey, model)
         val alreadyProbingSameKey = probeJob?.isActive == true && lastProbedKey == currentKey
-        renderStatusBadges(probeAi = !alreadyProbingSameKey)
+        if (::llCommands.isInitialized) {
+            applyUiLanguage(probeAi = !alreadyProbingSameKey)
+        }
     }
 
     override fun onDestroy() {
@@ -384,13 +443,14 @@ class MainActivity : AppCompatActivity() {
     private fun connectSimulator() {
         if (client != null) return
         btnConnect.isEnabled = false
-        tvStatus.text = "Status: connecting to simulator..."
-        tvStatus.contentDescription = null
+        currentStatusKey = StatusKey.CONNECTING
+        renderStatusText()
         scope.launch {
             val simulator = SimulatorGlassesClient(
                 activity = this@MainActivity,
                 displaySink = { text ->
                     runOnUiThread {
+                        hasAiOutput = true
                         tvDisplay.text = text
                         ivDisplayImage.visibility = View.GONE
                     }
@@ -403,8 +463,13 @@ class MainActivity : AppCompatActivity() {
             client = simulator
             stateJob = launch {
                 simulator.state.collect { state ->
-                    tvStatus.text = "Status: $state"
-                    tvStatus.contentDescription = null
+                    currentStatusKey = when (state) {
+                        ConnectionState.Disconnected -> StatusKey.DISCONNECTED
+                        ConnectionState.Connecting -> StatusKey.CONNECTING
+                        ConnectionState.Connected -> StatusKey.CONNECTED
+                        is ConnectionState.Error -> StatusKey.FAILED
+                    }
+                    renderStatusText()
                     btnDisconnect.visibility =
                         if (state is ConnectionState.Connected) View.VISIBLE else View.GONE
                 }
@@ -423,12 +488,11 @@ class MainActivity : AppCompatActivity() {
             try {
                 val result = simulator.connect()
                 if (result.isSuccess) {
-                    tvStatus.text = "Status: connected (Simulator)"
-                    tvStatus.contentDescription = null
+                    currentStatusKey = StatusKey.CONNECTED
+                    renderStatusText()
                     btnDisconnect.visibility = View.VISIBLE
-                    tvInputPlaceholder.text = "Connected — waiting for camera frame or test photo."
+                    clearTestPhotoAndShowLiveCamera()
                     renderCommands(connected = true)
-                    loadAndShowSavedTestPhoto()
                     if (settingsManager?.getWakeWordEnabled() == true) {
                         val lang = settingsManager?.getLanguage()?.trim()?.lowercase() ?: "en"
                         activeWakeWordLang = lang
@@ -444,9 +508,9 @@ class MainActivity : AppCompatActivity() {
                     simulator.disconnect()
                     client = null
                     btnDisconnect.visibility = View.GONE
-                    tvStatus.text = "Status: connection failed"
-                    tvStatus.contentDescription = null
-                    tvInputPlaceholder.text = "Connect glasses to see the camera feed here."
+                    currentStatusKey = StatusKey.FAILED
+                    renderStatusText()
+                    updateInputPlaceholderText()
                     renderCommands(connected = false)
                 }
             } catch (ce: CancellationException) {
@@ -459,9 +523,9 @@ class MainActivity : AppCompatActivity() {
                 simulator.disconnect()
                 client = null
                 btnDisconnect.visibility = View.GONE
-                tvStatus.text = "Status: connection failed"
-                tvStatus.contentDescription = null
-                tvInputPlaceholder.text = "Connect glasses to see the camera feed here."
+                currentStatusKey = StatusKey.FAILED
+                renderStatusText()
+                updateInputPlaceholderText()
                 renderCommands(connected = false)
             } finally {
                 btnConnect.isEnabled = true
@@ -483,50 +547,145 @@ class MainActivity : AppCompatActivity() {
                 activeClient.disconnect()
                 client = null
                 btnDisconnect.visibility = View.GONE
-                tvStatus.text = "Status: idle"
-                tvStatus.contentDescription = null
-                tvInputPlaceholder.text = "Connect glasses to see the camera feed here."
+                currentStatusKey = StatusKey.IDLE
+                renderStatusText()
+                updateInputPlaceholderText()
                 renderCommands(connected = false)
             } catch (e: Exception) {
                 Log.e("MainActivity", "Failed to disconnect simulator", e)
-                tvStatus.text = "Status: disconnect failed"
-                tvStatus.contentDescription = null
+                currentStatusKey = StatusKey.DISCONNECT_FAILED
+                renderStatusText()
             } finally {
                 btnDisconnect.isEnabled = true
             }
         }
     }
 
+    private fun applyUiLanguage(probeAi: Boolean = false) {
+        val zh = isZh()
+        tvAppTitle.text = UiStrings.appTitle(zh)
+        btnUiLang.text = UiStrings.uiLangToggleLabel(zh)
+        btnUiLang.contentDescription = UiStrings.uiLangToggleContentDesc(zh)
+
+        renderStatusText()
+        tvSafetyDisclaimer.text = UiStrings.safetyDisclaimer(zh)
+        tvSystemStatusTitle.text = UiStrings.systemStatusTitle(zh)
+        tvDetHeader.text = UiStrings.objectDetectionHeader(zh)
+        tvOcrHeader.text = UiStrings.ocrHeader(zh)
+        tvAiModelHeader.text = UiStrings.aiModelHeader(zh)
+
+        val deviceAdapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_spinner_item,
+            arrayOf(UiStrings.deviceSimulatorLabel(zh)),
+        )
+        deviceAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        spDevice.adapter = deviceAdapter
+        spDevice.contentDescription = UiStrings.selectDeviceDesc(zh)
+
+        btnConnect.text = UiStrings.connectButton(zh)
+        btnConnect.contentDescription = UiStrings.connectButtonDesc(zh)
+        btnDisconnect.text = UiStrings.disconnectButton(zh)
+        btnDisconnect.contentDescription = UiStrings.disconnectButtonDesc(zh)
+
+        tvTestPhotoBanner.text = UiStrings.testPhotoBannerText(zh)
+        btnUseLiveCamera.text = UiStrings.useLiveCameraButton(zh)
+        btnUseLiveCamera.contentDescription = UiStrings.useLiveCameraDesc(zh)
+        llTestPhotoBanner.visibility = if (isTestPhotoActive) View.VISIBLE else View.GONE
+
+        tvInputTitle.text = UiStrings.cameraInputTitle(zh)
+        updateInputPlaceholderText()
+        ivPreview.contentDescription = when {
+            !hasPreviewImage -> UiStrings.previewEmptyDesc(zh)
+            isTestPhotoActive -> UiStrings.previewTestPhotoDesc(zh)
+            else -> UiStrings.previewLiveDesc(zh)
+        }
+
+        tvDisplayTitle.text = UiStrings.aiResponseTitle(zh)
+        if (!hasAiOutput) {
+            tvDisplay.text = UiStrings.aiResponsePlaceholder(zh)
+        }
+        ivDisplayImage.contentDescription = UiStrings.displayImageDesc(zh)
+
+        tvToolsTitle.text = UiStrings.toolsAndSettingsTitle(zh)
+        btnOpenSettings.text = UiStrings.settingsButton(zh)
+        btnOpenSettings.contentDescription = UiStrings.settingsButtonDesc(zh)
+        tvLogTitle.text = UiStrings.systemLogTitle(zh)
+        if (logRing.isEmpty()) {
+            tvLog.text = UiStrings.logsInitialPlaceholder(zh)
+        }
+
+        renderCommands(connected = client != null)
+        renderStatusBadges(probeAi = probeAi)
+    }
+
+    private fun renderStatusText() {
+        val zh = isZh()
+        tvStatus.text = when (currentStatusKey) {
+            StatusKey.IDLE -> UiStrings.statusIdle(zh)
+            StatusKey.CONNECTING -> UiStrings.statusConnecting(zh)
+            StatusKey.CONNECTED -> UiStrings.statusConnected(zh)
+            StatusKey.DISCONNECTED -> UiStrings.statusDisconnected(zh)
+            StatusKey.FAILED -> UiStrings.statusFailed(zh)
+            StatusKey.DISCONNECT_FAILED -> UiStrings.statusDisconnectFailed(zh)
+            StatusKey.PERMISSIONS_REQUIRED -> UiStrings.statusPermissionsRequired(zh)
+        }
+        tvStatus.contentDescription = null
+    }
+
+    private fun updateInputPlaceholderText() {
+        val zh = isZh()
+        tvInputPlaceholder.text = if (client != null) {
+            UiStrings.cameraPlaceholderConnected(zh)
+        } else {
+            UiStrings.cameraPlaceholderDisconnected(zh)
+        }
+    }
+
+    private fun clearTestPhotoAndShowLiveCamera() {
+        previewGeneration.incrementAndGet()
+        scope.launch(Dispatchers.IO) { TestPhotoStore.clear() }
+        entry.latestDetections.set(0L to emptyList())
+        clearTestPhotoBannerUi(updatePlaceholder = true)
+        appendLog("Switched to live camera")
+    }
+
+    private fun clearTestPhotoBannerUi(updatePlaceholder: Boolean) {
+        val wasActive = isTestPhotoActive || llTestPhotoBanner.visibility == View.VISIBLE
+        isTestPhotoActive = false
+        llTestPhotoBanner.visibility = View.GONE
+        if (updatePlaceholder) {
+            hasPreviewImage = false
+            ivPreview.setImageDrawable(null)
+            ivPreview.contentDescription = UiStrings.previewEmptyDesc(isZh())
+            updateInputPlaceholderText()
+            tvInputPlaceholder.visibility = View.VISIBLE
+            tvInputPlaceholder.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        } else if (wasActive) {
+            appendLog("Switched to live camera")
+        }
+    }
+
     private fun renderCommands(connected: Boolean) {
+        val zh = isZh()
+        val minTouchPx = (48 * resources.displayMetrics.density).toInt()
         llCommands.removeAllViews()
         llUtilityCommands.removeAllViews()
         llUtilityCommands.addView(Button(this).apply {
-            text = "Pick Test Photo"
-            contentDescription = "Pick test photo from device"
+            text = UiStrings.pickTestPhoto(zh)
+            contentDescription = UiStrings.pickTestPhotoDesc(zh)
+            minHeight = minTouchPx
             setOnClickListener { pickTestPhotoLauncher.launch("image/*") }
         })
         llUtilityCommands.addView(Button(this).apply {
-            text = "Clear Test Photo"
-            contentDescription = "Clear loaded test photo"
-            setOnClickListener {
-                previewGeneration.incrementAndGet()
-                scope.launch(Dispatchers.IO) { TestPhotoStore.clear() }
-                entry.latestDetections.set(0L to emptyList())
-                ivPreview.setImageDrawable(null)
-                ivPreview.contentDescription = "No image loaded"
-                tvInputPlaceholder.text = if (client != null) {
-                    "Connected — waiting for camera frame or test photo."
-                } else {
-                    "Connect glasses to see the camera feed here."
-                }
-                tvInputPlaceholder.visibility = View.VISIBLE
-                tvInputPlaceholder.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
-                appendLog("Test photo cleared")
-            }
+            text = UiStrings.clearTestPhoto(zh)
+            contentDescription = UiStrings.clearTestPhotoDesc(zh)
+            minHeight = minTouchPx
+            setOnClickListener { clearTestPhotoAndShowLiveCamera() }
         })
         if (!connected) {
             llCommands.addView(TextView(this).apply {
-                text = "Connect the simulator to use Blind Helper actions."
+                text = UiStrings.commandsDisconnectedHint(zh)
                 textSize = 16f
                 setPadding(0, 8, 0, 8)
             })
@@ -538,9 +697,10 @@ class MainActivity : AppCompatActivity() {
                 orientation = LinearLayout.HORIZONTAL
             }
             rowCommands.forEach { command ->
+                val localizedTitle = UiStrings.commandTitle(command.id, command.title, zh)
                 row.addView(Button(this).apply {
-                    text = command.title
-                    contentDescription = "${command.title} button"
+                    text = localizedTitle
+                    contentDescription = UiStrings.commandButtonContentDesc(localizedTitle, zh)
                     minHeight = (64 * resources.displayMetrics.density).toInt()
                     layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                     setOnClickListener { runCommand(command) }
@@ -553,13 +713,15 @@ class MainActivity : AppCompatActivity() {
         }
         val simulator = client ?: return
         llUtilityCommands.addView(Button(this).apply {
-            text = "Simulate Tap"
-            contentDescription = "Simulate glasses tap gesture"
+            text = UiStrings.simulateTap(zh)
+            contentDescription = UiStrings.simulateTapDesc(zh)
+            minHeight = minTouchPx
             setOnClickListener { simulator.simulateTap(1) }
         })
         llUtilityCommands.addView(Button(this).apply {
-            text = "Simulate Long-press"
-            contentDescription = "Simulate glasses long-press gesture"
+            text = UiStrings.simulateLongPress(zh)
+            contentDescription = UiStrings.simulateLongPressDesc(zh)
+            minHeight = minTouchPx
             setOnClickListener { simulator.simulateLongPress() }
         })
     }
@@ -573,24 +735,28 @@ class MainActivity : AppCompatActivity() {
      */
     private fun renderStatusBadges(probeAi: Boolean = true) {
         val settings = settingsManager
+        val zh = isZh()
         try {
             // Object-detection backend, from the dedicated detection-model setting.
-            renderDetectionBackend(tvDetBackend, tvDetBackendHint, settings?.getDetectionModel() ?: "")
-            tvDetBackend.contentDescription = "Object detection backend: ${tvDetBackend.text}"
+            renderDetectionBackend(tvDetBackend, tvDetBackendHint, settings?.getDetectionModel() ?: "", zh)
+            tvDetBackend.contentDescription = UiStrings.detBackendDesc(tvDetBackend.text.toString(), zh)
 
             // OCR backend, from the OCR-model setting.
-            renderOcrBackend(tvOcrBackend, tvOcrBackendHint, settings?.getOcrModel() ?: "")
-            tvOcrBackend.contentDescription = "OCR backend: ${tvOcrBackend.text}"
+            renderOcrBackend(tvOcrBackend, tvOcrBackendHint, settings?.getOcrModel() ?: "", zh)
+            tvOcrBackend.contentDescription = UiStrings.ocrBackendDesc(tvOcrBackend.text.toString(), zh)
 
             // AI-model availability: probe /models on Dispatchers.IO with auth header, then paint
             // the badge on the main thread from the result.
             val apiUrl = settings?.getApiUrl()?.trim() ?: ""
             val apiKey = settings?.getApiKey()?.trim() ?: ""
             val model = settings?.getModel()?.trim() ?: ""
+            val currentKey = Triple(apiUrl, apiKey, model)
             if (apiUrl.isBlank() || apiKey.isBlank()) {
                 probeJob?.cancel()
                 probeJob = null
                 lastProbedKey = null
+                lastAiOnline = null
+                isCheckingAi = false
                 renderAiAvailability(
                     tvAiModelBadge,
                     tvAiModelHint,
@@ -598,15 +764,20 @@ class MainActivity : AppCompatActivity() {
                     hasApiKey = apiKey.isNotEmpty(),
                     online = false,
                     model = model,
+                    zh = zh,
                 )
-                tvAiModelBadge.contentDescription = "AI model status: ${tvAiModelBadge.text}"
-            } else if (probeAi || lastProbedKey != Triple(apiUrl, apiKey, model)) {
+                tvAiModelBadge.contentDescription = UiStrings.aiModelDesc(tvAiModelBadge.text.toString(), zh)
+            } else if (probeAi || lastProbedKey != currentKey) {
                 probeJob?.cancel()
-                lastProbedKey = Triple(apiUrl, apiKey, model)
-                tvAiModelBadge.text = "Checking..."
-                tvAiModelBadge.contentDescription = "AI model status: Checking"
+                lastProbedKey = currentKey
+                isCheckingAi = true
+                tvAiModelBadge.text = UiStrings.checking(zh)
+                tvAiModelBadge.contentDescription = UiStrings.aiModelDesc(UiStrings.checking(zh), zh)
                 probeJob = scope.launch {
                     val online = probeAiOnline(apiUrl, apiKey)
+                    lastAiOnline = online
+                    isCheckingAi = false
+                    val nowZh = isZh()
                     renderAiAvailability(
                         tvAiModelBadge,
                         tvAiModelHint,
@@ -614,9 +785,24 @@ class MainActivity : AppCompatActivity() {
                         hasApiKey = true,
                         online = online,
                         model = model,
+                        zh = nowZh,
                     )
-                    tvAiModelBadge.contentDescription = "AI model status: ${tvAiModelBadge.text}"
+                    tvAiModelBadge.contentDescription = UiStrings.aiModelDesc(tvAiModelBadge.text.toString(), nowZh)
                 }
+            } else if (isCheckingAi) {
+                tvAiModelBadge.text = UiStrings.checking(zh)
+                tvAiModelBadge.contentDescription = UiStrings.aiModelDesc(UiStrings.checking(zh), zh)
+            } else {
+                renderAiAvailability(
+                    tvAiModelBadge,
+                    tvAiModelHint,
+                    apiUrl,
+                    hasApiKey = true,
+                    online = lastAiOnline == true,
+                    model = model,
+                    zh = zh,
+                )
+                tvAiModelBadge.contentDescription = UiStrings.aiModelDesc(tvAiModelBadge.text.toString(), zh)
             }
         } catch (e: Exception) {
             Log.e("MainActivity", "Error rendering status badges", e)
@@ -708,7 +894,10 @@ class MainActivity : AppCompatActivity() {
         scope = scope,
         log = { message ->
             runOnUiThread {
-                if (message.startsWith("AI output: ")) tvDisplay.text = message.removePrefix("AI output: ")
+                if (message.startsWith("AI output: ")) {
+                    hasAiOutput = true
+                    tvDisplay.text = message.removePrefix("AI output: ")
+                }
                 appendLog(message)
             }
         },
@@ -729,7 +918,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     if (bitmap != null && !isFinishing && !isDestroyed) {
                         if (previewGeneration.get() == gen) {
-                            showPreview(bitmap)
+                            showPreview(bitmap, isTestPhoto = false)
                         } else {
                             bitmap.recycle()
                         }
@@ -820,26 +1009,14 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
-    private fun loadAndShowSavedTestPhoto() {
-        val gen = previewGeneration.get()
-        scope.launch {
-            val bitmap = withContext(Dispatchers.IO) {
-                val bytes = TestPhotoStore.loadBytesOrNull() ?: return@withContext null
-                decodeSampledBitmap(bytes, maxDim = 1080, mutable = false)
-            }
-            if (bitmap != null && !isFinishing && !isDestroyed) {
-                if (previewGeneration.get() == gen) {
-                    showPreview(bitmap)
-                } else {
-                    bitmap.recycle()
-                }
-            }
-        }
-    }
-
-    private fun showPreview(bitmap: Bitmap) {
+    private fun showPreview(bitmap: Bitmap, isTestPhoto: Boolean) {
+        hasPreviewImage = true
         ivPreview.setImageBitmap(bitmap)
-        ivPreview.contentDescription = "Live camera preview"
+        ivPreview.contentDescription = if (isTestPhoto) {
+            UiStrings.previewTestPhotoDesc(isZh())
+        } else {
+            UiStrings.previewLiveDesc(isZh())
+        }
         tvInputPlaceholder.visibility = View.GONE
         tvInputPlaceholder.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }

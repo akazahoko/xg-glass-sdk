@@ -1,6 +1,6 @@
 # Blind Helper（`xg-glass-sdk`）隊友中文進度指南
 
-> **更新日期：** 2026-12-28  
+> **更新日期：** 2026-12-30  
 > **適用對象：** HKUST ECE FYP **MZ02** 隊友（CHAU Sai Fung、CHEUNG Chin Ho、FONG Ka Po）  
 > **指導教授：** Prof. Zili Meng（`zilim@ust.hk`）  
 > **Git Repository：** `https://github.com/akazahoko/xg-glass-sdk.git`（*本文件不含任何 API Key 或密碼*）
@@ -12,7 +12,14 @@
 **Blind Helper** 係我哋基於 **`xg.glass` 統一智能眼鏡開發 SDK** 製作嘅參考 App，專為視障及低視力人士設計，支援**香港廣東話＋英文雙語**，採用**離線優先（On-device ML）＋ HKUST GenAI（免 VPN）**混合架構。
 
 **一句話總結目前狀態：**  
-所有 Proposal 功能、Group A/B/C 升級、5 項免視覺 UX 升級、OV70 模型修復、全面 QA 測試（**358/358 測試全部通過、35+ 項 bug 已修復、模擬器 0 崩潰**），以及中期報告 `.docx` 同 A1 `.pptx` 海報初稿**全部已完成**，而家準備好做**實機測試同 1 月中提交**。
+所有 Proposal 功能、Group A/B/C 升級、5 項免視覺 UX 升級、OV70 模型修復、**AI 優先準確度升級、中英文介面一鍵切換、實機室內防模糊及避障精簡優化**、全面 QA 測試（**0 崩潰**），以及中期報告 `.docx` 同 A1 `.pptx` 海報初稿**全部已完成**，而家準備好做**實機測試同 1 月中提交**。
+
+### 2026-12-30 最新更新重點
+- **一鍵切換繁體中文介面：** 主畫面右上角新增 **`中文` / `EN`** 按鈕（設定頁亦有 `介面語言` 選項），即時切換所有 16 個指令、系統狀態徽章、提示欄及設定頁。
+- **AI 優先大幅提升準確度：** `Find Object` 尋物雷達、`Read Text` 混合 OCR、`Enlarge View` 目標／指物放大均改為**聯網時優先使用雲端 Vision AI**，離線或失敗時自動退回本地模型；尋物期間鏡頭畫面持續即時更新。
+- **測試相片切換回鏡頭：** 揀選測試相片後會顯示橙黃色提示欄與**「改用即時相機」**按鈕；重開 App、重新連線或啟動避障／尋物時亦會自動清除舊測試相片。
+- **實機室內影相修復：** 放寬室內 `TOO_BLURRY` 門檻並改為重拍一次後以最清晰相片繼續交俾 AI 識別（唔再硬性阻擋）。
+- **避障播報更精簡＋門優先過雪櫃：** 縮短避障播報字數（只報方向／物件及近距離米數）、只對前方走廊目標觸發快速靠近警告（側面路人保留立體聲「咇咇」），並提高 `door` / `closed door` / `glass door` 權重同時壓低 `refrigerator` 誤報。
 
 ### 重要死線（Deadlines）
 
@@ -56,9 +63,9 @@
 |---:|---|---|---|---|
 | 1 | `Speak Welcome` | 測試語音 | 離線 TTS | 即時測試廣東話／英文語音輸出，同時寫入最近回覆（可用 `Repeat Last` 重播） |
 | 2 | `Describe Scene` | 描述前方環境 | Vision AI＋離線備援 | 描述前方環境同主要障礙；斷網自動退回離線 OV70 前 3 物件播報 |
-| 3 | `Read Text` | 讀出文字 | Smart Hybrid OCR | 短文用離線 ML Kit；長文（>150 字）或疑似價錢亂碼自動轉 Vision AI；可選開啓**語音文件對位引導**（影前 3.5 秒提示上下左右／近啲／遠啲） |
-| 4 | `Enlarge View (2.2x)` | 2.2 倍放大 | 本地放大＋AI 描述 | 支援**語音指定目標放大**、**手指指物放大**（MediaPipe＋AI 備援），配合 **5 種低視力濾鏡**（`Normal / Sharpen / High Contrast / Invert / Yellow-on-Black`） |
-| 5 | `Find Object (Radar)` | 尋物雷達 | OV70＋AI 備援 | 語音講想搵咩物件，實時追蹤並用**左右立體聲「咇咇」聲**引導轉身對準目標，鎖定後提示；6 秒未見到可觸發一次雲端協助 |
+| 3 | `Read Text` | 讀出文字 | AI 優先混合 OCR | 聯網優先使用雲端 Vision AI 提高準確度，離線或失敗自動退回 ML Kit；可選開啓**語音文件對位引導**（影前 3.5 秒提示上下左右／近啲／遠啲） |
+| 4 | `Enlarge View (2.2x)` | 2.2 倍放大 | AI 優先定位＋放大 | 支援**語音指定目標放大**、**手指指物放大**（聯網 AI 優先，離線退回 MediaPipe＋OV70），配合 **5 種低視力濾鏡**（`Normal / Sharpen / High Contrast / Invert / Yellow-on-Black`） |
+| 5 | `Find Object (Radar)` | 尋物雷達 | AI 優先＋OV70 備援 | 語音講想搵任何物件，聯網時 AI 優先定位並顯示綠框（畫面持續即時更新），配合**左右立體聲「咇咇」聲**引導對準目標；離線或失敗自動退回本地 OV70 |
 | 6 | `Ask Question (Voice)` | 語音問答 | STT＋Vision AI | 支援廣東話／英文提問、**3 輪／60 秒免重拍多輪追問**（例如「追問：咩顏色？」）、語音指令控制靈敏度／靜音模式／語音說明（`"help"`／`"有咩功能"`） |
 | 7 | `Traffic Light / Crosswalk` | 交通燈／斑馬線 | 高細節 Vision AI | 檢查紅燈／綠燈／閃綠公仔、斑馬線及來車，**強制附帶過馬路安全提醒**（唔會取代聽車聲同個人判斷） |
 | 8 | `Banknote / Price Tag` | 銀紙／八達通／價錢牌 | 高細節 Vision AI＋OCR | 識別港幣 `$10/$20/$50/$100/$500/$1,000`、八達通餘額畫面、貨架價錢牌，**睇唔清絕不亂估**，斷網自動改用離線中文 OCR |
@@ -101,14 +108,13 @@
 
 ## 5. 最新測試成績與 Benchmark 數據
 
-### A. 全面自動化測試與 QA 結果（2026-12-28）
-- **自動化測試總數：`358 / 358` 全部通過，`0` 失敗，`2` 跳過（Windows symlink 測試）**
-  - Root SDK Gradle：**`218 / 218`**（`:core` 78、`:app-contract` 4、`:core-android` 19、`:device-simulator` 6、`:device-rokid` **21 [已修復編譯錯誤]**、`:device-rayneo-runtime` 10、`:device-inmo-runtime` 20、`:device-even` 34、`:device-omi` 26）
-  - Blind Helper 邏輯單元測試：**`8 / 8`**（`BlindHelperLogicTest` 4 + `LanguageHelperTest` 4），`:xgglass_app_logic` 及 `:app` **0 Kotlin 警告**
-  - Python CLI（`tools/`）：**`132 passed, 2 skipped`**
-- **模擬器（`emulator-5554`）實機級 E2E 壓力測試：**
-  - 修復咗 **35+ 項 QA bug**，包括兩個真實閃退：`Enlarge View` 喺 `x86_64` 缺 MediaPipe `.so` 嘅 `UnsatisfiedLinkError`，同埋 `Obstacle Mode` 嘅 ART interpreter `SIGSEGV`（已將 `startObstacleModeCommand` 拆細成 14–75 行嘅小 helper）。
-  - 修復後連續進行 **5 次避障壓力測試（包括靜音純震動模式）＋放大＋歡迎語重播**：**`PID` 全程不變、`0` 次 `SIGSEGV`、`0` 次 `FATAL EXCEPTION`、`0` 次 `ANR` / `OOM` / `UnsatisfiedLinkError`**。
+### A. 全面自動化測試與 QA 結果（2026-12-30）
+- **自動化測試全部通過（`0` 失敗）：**
+  - Root SDK Gradle：`:core` **80/80**、`:app-contract` **4/4**、`:core-android` **19/19**（全部 6 個裝置模組編譯通過）
+  - Blind Helper 邏輯單元測試：`:xgglass_app_logic` **`12 / 12`**（`BlindHelperLogicTest` 8 + `LanguageHelperTest` 4），`:xgglass_app_logic` 及 `:app` **0 Kotlin 警告**
+  - Python CLI（`tools/`）：**`132 passed, 2 skipped`**（Windows symlink 測試）
+- **模擬器（`emulator-5554`）實機級 E2E 驗證：**
+  - 中英文 UI 一鍵切換、設定頁中文顯示、測試相片橙黃色提示欄與自動切換回即時鏡頭、室內模糊相片不硬擋並由 AI 優先成功辨識（`Read Text 1975 ms`、`Currency 1401 ms`、`Expiry 1395 ms`）、`Find Object` 語音流程，以及 **51.5 秒連續避障壓力測試（215 次本地檢測 ~4.1 FPS）**：**`0` 次 `SIGSEGV`、`0` 次 `FATAL EXCEPTION`、`0` 次 `ANR` / `OOM` / `UnsatisfiedLinkError`**。
 - **程式碼衛生：** `kotlin/core/src/commonMain` 零 `java.*`/`android.*` import、零 API Key 外洩、零手機品牌／型號名稱。
 
 ### B. 6 款 Vision AI 模型實測（60/60 calls，HKUST GenAI 免 VPN）

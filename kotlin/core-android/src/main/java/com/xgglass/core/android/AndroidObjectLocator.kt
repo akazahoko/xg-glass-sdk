@@ -10,20 +10,49 @@ import kotlinx.coroutines.CancellationException
 /**
  * Locates a user-requested object inside an image for targeted magnification (`enlarge_view`).
  *
- * 1) Tries the fast on-device 70-class open-vocabulary detector first (EN + Cantonese aliases).
- * 2) Falls back to Vision AI JSON bounding-box grounding when configured online.
+ * 1) When [preferCloud] is true and Vision AI is configured online, queries Vision AI first for
+ *    accurate JSON bounding-box grounding (respecting explicit `{"found": false}`).
+ * 2) Falls back to the fast on-device 70-class open-vocabulary detector (EN + Cantonese aliases)
+ *    when offline, [preferCloud] is false, or Vision AI encounters an error.
  */
 object AndroidObjectLocator {
+    private const val LOCATE_SYSTEM_PROMPT =
+        "You are a precise object grounding assistant. Locate the requested object in the image and respond with ONLY raw JSON, no markdown or extra text. Use normalized coordinates from 0 to 1000 in [ymin, xmin, ymax, xmax] order: {\"found\":true,\"label\":\"<name>\",\"box\":[ymin,xmin,ymax,xmax]}. If not clearly visible, reply ONLY {\"found\":false}."
+
+    private const val POINTER_SYSTEM_PROMPT =
+        "You are a precise pointing-gesture grounding assistant. Look for a human hand or finger pointing at an object, sign, or menu item in this image. Return the bounding box of what the finger is pointing AT (not the hand itself) as ONLY raw JSON with no markdown, using normalized coordinates 0 to 1000 in [ymin, xmin, ymax, xmax] order: {\"found\":true,\"label\":\"<short name>\",\"box\":[ymin,xmin,ymax,xmax]}. If no pointing finger is visible, reply ONLY {\"found\":false}."
+
     suspend fun locate(
         jpegBytes: ByteArray,
         targetQuery: String,
         aiConfig: VisionAiClient.VisionAiConfig? = null,
         languageHint: String = "en",
+        preferCloud: Boolean = true,
     ): Result<PointedObjectResult?> {
         val query = targetQuery.trim()
         if (jpegBytes.isEmpty() || query.isEmpty()) return Result.success(null)
 
+        val cloudConfig = aiConfig?.takeIf { it.baseUrl.isNotBlank() && it.apiKey.isNotBlank() }
+
         try {
+            if (preferCloud && cloudConfig != null) {
+                val aiRes = VisionAiClient.analyzeImage(
+                    config = cloudConfig,
+                    jpegBytes = jpegBytes,
+                    systemPrompt = LOCATE_SYSTEM_PROMPT,
+                    userPrompt = "Locate: $query",
+                    maxTokens = 256,
+                    detail = "high",
+                    maxWidth = 800,
+                )
+                aiRes.onSuccess { res ->
+                    return Result.success(ObjectLocatorParser.parseVisionAiResponse(res.text, query))
+                }
+                if (aiRes.exceptionOrNull() is CancellationException) {
+                    throw aiRes.exceptionOrNull() as CancellationException
+                }
+            }
+
             val localDet = AndroidDetectionEngine.detect(
                 jpegBytes,
                 DetectionOptions(
@@ -39,21 +68,21 @@ object AndroidObjectLocator {
                 if (match != null) return Result.success(match)
             }
 
-            if (aiConfig != null && aiConfig.baseUrl.isNotBlank() && aiConfig.apiKey.isNotBlank()) {
-                val systemPrompt = "You are a precise object grounding assistant. Locate the requested object in the image and respond with ONLY raw JSON, no markdown or extra text. Use normalized coordinates from 0 to 1000 in [ymin, xmin, ymax, xmax] order: {\"found\":true,\"label\":\"<name>\",\"box\":[ymin,xmin,ymax,xmax]}. If not clearly visible, reply ONLY {\"found\":false}."
-                val userPrompt = "Locate: $query"
+            if (!preferCloud && cloudConfig != null) {
                 val aiRes = VisionAiClient.analyzeImage(
-                    config = aiConfig,
+                    config = cloudConfig,
                     jpegBytes = jpegBytes,
-                    systemPrompt = systemPrompt,
-                    userPrompt = userPrompt,
+                    systemPrompt = LOCATE_SYSTEM_PROMPT,
+                    userPrompt = "Locate: $query",
                     maxTokens = 256,
                     detail = "high",
                     maxWidth = 800,
                 )
                 aiRes.onSuccess { res ->
-                    val parsed = ObjectLocatorParser.parseVisionAiResponse(res.text, query)
-                    return Result.success(parsed)
+                    return Result.success(ObjectLocatorParser.parseVisionAiResponse(res.text, query))
+                }
+                if (aiRes.exceptionOrNull() is CancellationException) {
+                    throw aiRes.exceptionOrNull() as CancellationException
                 }
             }
             return Result.success(null)
@@ -66,18 +95,45 @@ object AndroidObjectLocator {
 
     /**
      * Hybrid finger-pointing locator:
-     * 1) Fast offline MediaPipe Hand Landmarker + optional 70-class object snap.
-     * 2) Optional online Vision AI fallback locating what the user's finger is pointing at.
+     * 1) When [preferCloud] and [allowCloudFallback] are true and Vision AI is configured online,
+     *    queries Vision AI first (respecting explicit `{"found": false}`).
+     * 2) Falls back to offline MediaPipe Hand Landmarker + optional 70-class object snap when
+     *    offline, [preferCloud] is false, or Vision AI encounters an error.
      */
     suspend fun locatePointedTarget(
         jpegBytes: ByteArray,
         aiConfig: VisionAiClient.VisionAiConfig? = null,
         languageHint: String = "en",
         allowCloudFallback: Boolean = true,
+        preferCloud: Boolean = true,
     ): Result<PointedObjectResult?> {
         if (jpegBytes.isEmpty()) return Result.success(null)
 
+        val cloudConfig = if (allowCloudFallback) {
+            aiConfig?.takeIf { it.baseUrl.isNotBlank() && it.apiKey.isNotBlank() }
+        } else {
+            null
+        }
+
         try {
+            if (preferCloud && cloudConfig != null) {
+                val aiRes = VisionAiClient.analyzeImage(
+                    config = cloudConfig,
+                    jpegBytes = jpegBytes,
+                    systemPrompt = POINTER_SYSTEM_PROMPT,
+                    userPrompt = "Locate the exact object or text area the user's finger is pointing at.",
+                    maxTokens = 256,
+                    detail = "high",
+                    maxWidth = 800,
+                )
+                aiRes.onSuccess { res ->
+                    return Result.success(ObjectLocatorParser.parseVisionAiResponse(res.text, "pointed area"))
+                }
+                if (aiRes.exceptionOrNull() is CancellationException) {
+                    throw aiRes.exceptionOrNull() as CancellationException
+                }
+            }
+
             val pointer = AndroidHandPointerDetector.detectPointer(jpegBytes).getOrNull()
             if (pointer != null) {
                 val localItems = AndroidDetectionEngine.detect(
@@ -93,20 +149,21 @@ object AndroidObjectLocator {
                 return Result.success(HandPointerMath.toTargetCropBox(pointer, localItems))
             }
 
-            if (allowCloudFallback && aiConfig != null && aiConfig.baseUrl.isNotBlank() && aiConfig.apiKey.isNotBlank()) {
-                val systemPrompt = "You are a precise pointing-gesture grounding assistant. Look for a human hand or finger pointing at an object, sign, or menu item in this image. Return the bounding box of what the finger is pointing AT (not the hand itself) as ONLY raw JSON with no markdown, using normalized coordinates 0 to 1000 in [ymin, xmin, ymax, xmax] order: {\"found\":true,\"label\":\"<short name>\",\"box\":[ymin,xmin,ymax,xmax]}. If no pointing finger is visible, reply ONLY {\"found\":false}."
-                val userPrompt = "Locate the exact object or text area the user's finger is pointing at."
+            if (!preferCloud && cloudConfig != null) {
                 val aiRes = VisionAiClient.analyzeImage(
-                    config = aiConfig,
+                    config = cloudConfig,
                     jpegBytes = jpegBytes,
-                    systemPrompt = systemPrompt,
-                    userPrompt = userPrompt,
+                    systemPrompt = POINTER_SYSTEM_PROMPT,
+                    userPrompt = "Locate the exact object or text area the user's finger is pointing at.",
                     maxTokens = 256,
                     detail = "high",
                     maxWidth = 800,
                 )
                 aiRes.onSuccess { res ->
                     return Result.success(ObjectLocatorParser.parseVisionAiResponse(res.text, "pointed area"))
+                }
+                if (aiRes.exceptionOrNull() is CancellationException) {
+                    throw aiRes.exceptionOrNull() as CancellationException
                 }
             }
             return Result.success(null)

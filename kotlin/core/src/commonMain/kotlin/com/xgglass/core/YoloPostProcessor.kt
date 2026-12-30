@@ -151,18 +151,69 @@ object YoloPostProcessor {
         }
         val coordsNormalized = maxCoord <= 2.0f
 
+        val lowerLabels = Array(numClasses) { labels[it].trim().lowercase() }
+        val isDoorClass = BooleanArray(numClasses) {
+            lowerLabels[it] == "door" || lowerLabels[it] == "closed door" || lowerLabels[it] == "glass door"
+        }
+        val isFridgeClass = BooleanArray(numClasses) { lowerLabels[it] == "refrigerator" }
+        val applyDoorOverFridge = isDoorClass.any { it } && isFridgeClass.any { it }
+
         val candidates = ArrayList<Candidate>()
         for (i in 0 until numBoxes) {
-            var bestClass = -1
-            var bestScore = confidenceThreshold
+            var rawBestClass = -1
+            var rawBestScore = 0f
+            var weightedBestClass = -1
+            var weightedBestScore = 0f
+            var bestDoorClass = -1
+            var bestDoorRawScore = 0f
+
             for (c in 0 until numClasses) {
-                val score = valueAt(4 + c, i)
-                if (score > bestScore) {
-                    bestScore = score
-                    bestClass = c
+                val rawScore = valueAt(4 + c, i)
+                if (rawScore > rawBestScore) {
+                    rawBestScore = rawScore
+                    rawBestClass = c
+                }
+                val weightedScore = if (applyDoorOverFridge) {
+                    when {
+                        isDoorClass[c] -> {
+                            if (rawScore > bestDoorRawScore) {
+                                bestDoorRawScore = rawScore
+                                bestDoorClass = c
+                            }
+                            (rawScore * 1.25f).coerceAtMost(1.0f)
+                        }
+                        isFridgeClass[c] -> rawScore * 0.60f
+                        else -> rawScore
+                    }
+                } else {
+                    rawScore
+                }
+                if (weightedScore > weightedBestScore) {
+                    weightedBestScore = weightedScore
+                    weightedBestClass = c
                 }
             }
-            if (bestClass < 0) continue
+
+            var bestClass = weightedBestClass
+            var bestScore = weightedBestScore
+            var meetsThreshold = bestClass >= 0 && bestScore > confidenceThreshold
+
+            if (applyDoorOverFridge &&
+                rawBestClass >= 0 &&
+                isFridgeClass[rawBestClass] &&
+                bestDoorClass >= 0 &&
+                bestDoorRawScore >= 0.18f &&
+                bestDoorRawScore >= 0.55f * rawBestScore
+            ) {
+                val boostedDoor = (bestDoorRawScore * 1.25f).coerceAtMost(1.0f)
+                if (weightedBestClass < 0 || weightedBestClass == rawBestClass || isDoorClass[weightedBestClass]) {
+                    bestClass = bestDoorClass
+                    bestScore = boostedDoor
+                    meetsThreshold = boostedDoor > confidenceThreshold || rawBestScore > confidenceThreshold
+                }
+            }
+
+            if (!meetsThreshold || bestClass < 0) continue
 
             var cx = valueAt(0, i)
             var cy = valueAt(1, i)

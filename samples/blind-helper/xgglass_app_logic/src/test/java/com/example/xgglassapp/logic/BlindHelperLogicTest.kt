@@ -1,9 +1,17 @@
 package com.example.xgglassapp.logic
 
+import com.xgglass.core.BoundingBoxNorm
+import com.xgglass.core.DetectedItem
 import com.xgglass.core.DetectionModel
+import com.xgglass.core.DirectionSector
+import com.xgglass.core.DistanceLevel
+import com.xgglass.core.HorizontalZone
+import com.xgglass.core.SpatialAlert
 import java.util.Locale
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BlindHelperLogicTest {
@@ -105,5 +113,99 @@ class BlindHelperLogicTest {
             "the price",
             BlindHelperEntry.extractFollowUpPrompt("the price", "follow up the price"),
         )
+    }
+
+    @Test
+    fun `userSettings includes UI language with en default`() {
+        val field = BlindHelperEntry().userSettings()
+            .find { it.key == BlindHelperEntry.KEY_UI_LANGUAGE }
+        assertNotNull("Expected KEY_UI_LANGUAGE in userSettings()", field)
+        assertEquals("blind_helper_ui_language", field?.key)
+        assertEquals("en", field?.defaultValue)
+    }
+
+    @Test
+    fun `obstaclePriorityWeight prioritizes doors and hazards over refrigerator`() {
+        val doorWeight = BlindHelperEntry.obstaclePriorityWeight("door")
+        val fridgeWeight = BlindHelperEntry.obstaclePriorityWeight("refrigerator")
+        assertTrue("Expected door weight > refrigerator weight", doorWeight > fridgeWeight)
+        assertEquals(1.6f, doorWeight, 0.001f)
+        assertEquals(1.6f, BlindHelperEntry.obstaclePriorityWeight("closed door"), 0.001f)
+        assertEquals(1.6f, BlindHelperEntry.obstaclePriorityWeight("glass door"), 0.001f)
+        assertEquals(1.6f, BlindHelperEntry.obstaclePriorityWeight("stairs"), 0.001f)
+        assertEquals(1.6f, BlindHelperEntry.obstaclePriorityWeight("escalator"), 0.001f)
+        assertEquals(1.6f, BlindHelperEntry.obstaclePriorityWeight("curb"), 0.001f)
+        assertEquals(1.6f, BlindHelperEntry.obstaclePriorityWeight("drop_off"), 0.001f)
+        assertEquals(1.6f, BlindHelperEntry.obstaclePriorityWeight("pillar"), 0.001f)
+        assertEquals(1.6f, BlindHelperEntry.obstaclePriorityWeight("wall"), 0.001f)
+        assertEquals(1.6f, BlindHelperEntry.obstaclePriorityWeight("wall_or_door"), 0.001f)
+        assertEquals(0.45f, fridgeWeight, 0.001f)
+        assertEquals(1.0f, BlindHelperEntry.obstaclePriorityWeight("person"), 0.001f)
+        assertEquals(1.0f, BlindHelperEntry.obstaclePriorityWeight("chair"), 0.001f)
+    }
+
+    @Test
+    fun `shouldSuppressFridgeFalsePositive filters low-confidence tall doorway-like fridges only`() {
+        val tallLowConfFridge = DetectedItem(
+            label = "refrigerator",
+            confidence = 0.50f,
+            box = BoundingBoxNorm(left = 0.30f, top = 0.15f, right = 0.60f, bottom = 0.75f),
+        )
+        val highConfFridge = tallLowConfFridge.copy(confidence = 0.75f)
+        val wideLowConfFridge = DetectedItem(
+            label = "refrigerator",
+            confidence = 0.48f,
+            box = BoundingBoxNorm(left = 0.15f, top = 0.25f, right = 0.75f, bottom = 0.75f),
+        )
+        val shortLowConfFridge = DetectedItem(
+            label = "refrigerator",
+            confidence = 0.45f,
+            box = BoundingBoxNorm(left = 0.40f, top = 0.40f, right = 0.60f, bottom = 0.75f),
+        )
+        val tallLowConfDoor = tallLowConfFridge.copy(label = "door")
+
+        assertTrue(BlindHelperEntry.shouldSuppressFridgeFalsePositive(tallLowConfFridge))
+        assertFalse(BlindHelperEntry.shouldSuppressFridgeFalsePositive(highConfFridge))
+        assertFalse(BlindHelperEntry.shouldSuppressFridgeFalsePositive(wideLowConfFridge))
+        assertFalse(BlindHelperEntry.shouldSuppressFridgeFalsePositive(shortLowConfFridge))
+        assertFalse(BlindHelperEntry.shouldSuppressFridgeFalsePositive(tallLowConfDoor))
+    }
+
+    @Test
+    fun `formatSpatialWarning stays concise and includes distance only when close`() {
+        val farPerson = SpatialAlert(
+            label = "person",
+            zone = HorizontalZone.LEFT,
+            azimuthDeg = -15f,
+            distanceLevel = DistanceLevel.NEAR,
+            distanceM = 2.2f,
+            pan = -0.4f,
+            isUrgent = true,
+            direction = DirectionSector.FRONT_LEFT,
+        )
+        val closeDoor = SpatialAlert(
+            label = "door",
+            zone = HorizontalZone.CENTER,
+            azimuthDeg = 0f,
+            distanceLevel = DistanceLevel.CLOSE,
+            distanceM = 1.0f,
+            pan = 0f,
+            isUrgent = true,
+            direction = DirectionSector.FRONT,
+        )
+        val nearButWithin1_5m = closeDoor.copy(
+            distanceLevel = DistanceLevel.NEAR,
+            distanceM = 1.4f,
+        )
+        val dropOff = closeDoor.copy(label = "drop_off")
+
+        assertEquals("左前有人", BlindHelperEntry.formatSpatialWarning(farPerson, cantonese = true))
+        assertEquals("Person front left", BlindHelperEntry.formatSpatialWarning(farPerson, cantonese = false))
+        assertEquals("正前有門，1米", BlindHelperEntry.formatSpatialWarning(closeDoor, cantonese = true))
+        assertEquals("Door front, 1m", BlindHelperEntry.formatSpatialWarning(closeDoor, cantonese = false))
+        assertEquals("正前有門，1.5米", BlindHelperEntry.formatSpatialWarning(nearButWithin1_5m, cantonese = true))
+        assertEquals("Door front, 1.5m", BlindHelperEntry.formatSpatialWarning(nearButWithin1_5m, cantonese = false))
+        assertEquals("正前有落差", BlindHelperEntry.formatSpatialWarning(dropOff, cantonese = true))
+        assertEquals("Drop-off ahead", BlindHelperEntry.formatSpatialWarning(dropOff, cantonese = false))
     }
 }
