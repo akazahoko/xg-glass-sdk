@@ -10,6 +10,7 @@ import com.xgglass.core.ApproachRisk
 import com.xgglass.core.ApproachTracker
 import com.xgglass.core.AssistMode
 import com.xgglass.core.AudioSource
+import com.xgglass.core.BoundingBoxNorm
 import com.xgglass.core.CaptureIssue
 import com.xgglass.core.CaptureOptions
 import com.xgglass.core.CapturedImage
@@ -27,6 +28,7 @@ import com.xgglass.core.DisplayOptions
 import com.xgglass.core.DistanceLevel
 import com.xgglass.core.DocumentFramingMath
 import com.xgglass.core.EarconType
+import com.xgglass.core.FilteredObstacle
 import com.xgglass.core.FinderGuidance
 import com.xgglass.core.FinderMatch
 import com.xgglass.core.FramingDirection
@@ -38,6 +40,8 @@ import com.xgglass.core.ImageScaleMode
 import com.xgglass.core.IntentParser
 import com.xgglass.core.LowVisionFilter
 import com.xgglass.core.ObjectFinderMath
+import com.xgglass.core.ObstacleCategory
+import com.xgglass.core.ObstaclePolicy
 import com.xgglass.core.OcrModel
 import com.xgglass.core.OcrOptions
 import com.xgglass.core.PhotoQuality
@@ -3059,6 +3063,9 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         val lastLocalKeyRef = AtomicReference("")
         val lastLocalDistRef = AtomicReference<Float?>(null)
         val lastLocalAlertAtMsRef = AtomicReference(0L)
+        val lastLocalAlertDirRef = AtomicReference<DirectionSector?>(null)
+        val lastLocalAlertGenericRef = AtomicReference(false)
+        val pinnedAlertBoxRef = AtomicReference<Pair<Long, DetectedItem>?>(null)
         val lastSideBeepLeftAtMsRef = AtomicReference(0L)
         val lastSideBeepRightAtMsRef = AtomicReference(0L)
         val lastSafeAnnouncedAtMsRef = AtomicReference(0L)
@@ -3090,14 +3097,14 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             selectedDetectionModel == DetectionModel.FAST_LITE ||
             selectedDetectionModel == DetectionModel.BALANCED_LITE2
         val systemPrompt = if (cantonese) {
-            "你係智能眼鏡實時障礙物助手。只報清晰擋路嘅實體障礙或危險（門、樓梯、路緣、濕滑地面、人、車、牆）。唔好估。如果暢通或唔肯定，只答「SAFE」。否則只准講最多5個中文字，格式例如：「正前有門」、「左前有人」、「前面樓梯」。嚴禁描述外觀、顏色、背景、細節或者多餘字詞。"
+            "你係智能眼鏡實時障礙物助手。只報會撞倒、絆倒或受傷嘅危險（車、單車、樓梯、落差、積水），或者大件擋住行路通道嘅障礙（人、檯、牆、門、柱、路障）。忽略細小物件、招牌、海報、螢幕同唔阻路嘅側邊物件。如果明顯擋路但唔肯定係乜，msg 填「正前有障礙物」，唔好估。只輸出單行 JSON，box 用 0 至 1000 [ymin,xmin,ymax,xmax]：暢通答 {\"safe\":true}；擋路或危險答 {\"safe\":false,\"msg\":\"<最多5個中文字>\",\"dir\":\"left|front_left|front|front_right|right\",\"box\":[ymin,xmin,ymax,xmax]}。"
         } else {
-            "You are a real-time walking obstacle detector inside smart glasses. Report only clearly visible obstacles blocking the path (door, stairs, curb, wet floor, person, car, wall). NEVER guess. If clear or unsure, reply ONLY SAFE. Otherwise reply in 4 words or fewer, e.g. \"Front door\", \"Stairs ahead\", \"Person front left\". NEVER describe appearance, colors, background, or extra details."
+            "You are a real-time walking obstacle detector inside smart glasses. ONLY report hazards that could hurt, crash, or trip the user (vehicles, bikes, stairs, drop-offs, wet floors) OR large obstacles physically blocking the walking path (people, desks/tables, walls, doors, pillars, barriers). Ignore small items, signs, posters, screens, or side objects that do not block walking. If clearly blocking but unsure what it is, say \"Obstacle front\" — NEVER guess! Reply ONLY with single-line JSON using [ymin,xmin,ymax,xmax] in 0..1000: clear -> {\"safe\":true}; blocked/hazard -> {\"safe\":false,\"msg\":\"<4 words or fewer>\",\"dir\":\"left|front_left|front|front_right|right\",\"box\":[ymin,xmin,ymax,xmax]}."
         }
         val userPrompt = if (cantonese) {
-            "只報清晰擋路障礙（最多5個中文字，唔好講細節）。暢通或唔肯定答 SAFE。"
+            "只報危險或大件擋路障礙（單行 JSON）。唔肯定係乜就 msg 寫「正前有障礙物」，暢通答 {\"safe\":true}。"
         } else {
-            "Report any clear blocking obstacle in 4 words or fewer, no details. If clear or unsure, reply SAFE."
+            "Report only hazards or large blocking obstacles as single-line JSON. If unsure what is blocking, use msg \"Obstacle front\". If clear, reply {\"safe\":true}."
         }
         return ObstacleRunConfig(
             canStream = ctx.client.capabilities.canStreamVideo,
@@ -3381,29 +3388,13 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         val localStep = runLocalObstacleStep(
             scope = scope,
             ctx = ctx,
+            config = config,
+            state = state,
             frameBytes = frameBytes,
             loopStart = loopStart,
-            obstacleOptions = config.obstacleOptions,
-            selectedDetectionModel = config.selectedDetectionModel,
-            perfMode = config.perfMode,
-            language = config.language,
-            cantonese = config.cantonese,
             obstacleSensitivity = currentSensitivity,
-            isOfflineOnly = config.isOfflineOnly,
             fallbackOfflineActive = fallbackOfflineActive,
             useLocalNow = useLocalNow,
-            approachTracker = state.approachTracker,
-            latestDepthRef = state.latestDepthRef,
-            lastApproachAlertAtMsRef = state.lastApproachAlertAtMsRef,
-            lastLocalAlertAtMsRef = state.lastLocalAlertAtMsRef,
-            lastLocalKeyRef = state.lastLocalKeyRef,
-            lastLocalDistRef = state.lastLocalDistRef,
-            hadObstacleOrJustStartedRef = state.hadObstacleOrJustStartedRef,
-            lastSideBeepLeftAtMsRef = state.lastSideBeepLeftAtMsRef,
-            lastSideBeepRightAtMsRef = state.lastSideBeepRightAtMsRef,
-            maybeAnnounceSafe = { text, throttle ->
-                maybeAnnounceSafe(scope, ctx, config, state, text, throttle)
-            },
         )
         if (localStep.checked) {
             state.localCheckCount.incrementAndGet()
@@ -3422,7 +3413,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             effectiveDepthIntervalMs = effectiveDepthIntervalMs,
         )
 
-        // 2) Background Cloud VLM context check every ~3.5s
+        // 2) Background Cloud VLM context check every ~2.5s (5s when stationary)
         maybeLaunchObstacleCloudCheck(scope, ctx, config, state, frameBytes)
 
         if (isStill) delay(380L)
@@ -3513,7 +3504,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         val cooldownMs = if (sameAlert) 2_500L else 1_100L
         if (nowDepth - state.lastLocalAlertAtMsRef.get() < cooldownMs) return
 
-        emitObstacleDepthAlert(jobScope, ctx, config, state, depth, stabilizedDepth, alertKey, nowDepth)
+        emitObstacleDepthAlert(jobScope, ctx, config, state, depth, stabilizedDepth, alertKey, nowDepth, frameBytes)
     }
 
     private suspend fun emitObstacleDepthAlert(
@@ -3525,13 +3516,30 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         stabilizedDepth: SpatialAlert,
         alertKey: String,
         nowDepth: Long,
+        frameBytes: ByteArray,
     ) {
-        val message = formatSpatialWarning(stabilizedDepth, config.cantonese)
+        val isDropOff = stabilizedDepth.label.equals("drop_off", ignoreCase = true)
+        val isCloseSurface = stabilizedDepth.label.equals("close_surface", ignoreCase = true)
+        val message = if (!depth.isFlatCloseSurface && isCloseSurface) {
+            if (config.cantonese) "正前有障礙物" else "Obstacle front"
+        } else {
+            formatSpatialWarning(stabilizedDepth, config.cantonese)
+        }
         val currDist = stabilizedDepth.distanceM
         val distLog = currDist?.let { "%.1fm".format(it) } ?: "?"
         val displayText = message
-        val urgentHaptic = stabilizedDepth.distanceLevel == DistanceLevel.CLOSE ||
-            stabilizedDepth.label.equals("drop_off", ignoreCase = true)
+        val urgentHaptic = stabilizedDepth.distanceLevel == DistanceLevel.CLOSE || isDropOff
+        val depthBoxLabel = when {
+            isDropOff -> "drop_off"
+            isCloseSurface -> "obstacle"
+            else -> stabilizedDepth.label
+        }
+        val depthItem = DetectedItem(
+            label = depthBoxLabel,
+            confidence = 0.85f,
+            box = ObstaclePolicy.sectorAlertBox(stabilizedDepth.direction, isDropOff),
+            estimatedDistanceM = currDist,
+        )
         if (quietObstacleEnabled(ctx.settings)) {
             if (ctx.client.capabilities.canDisplayText) {
                 ctx.client.display(displayText, DisplayOptions())
@@ -3539,7 +3547,10 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             state.lastLocalKeyRef.set(alertKey)
             state.lastLocalDistRef.set(currDist)
             state.lastLocalAlertAtMsRef.set(nowDepth)
+            state.lastLocalAlertDirRef.set(stabilizedDepth.direction)
+            state.lastLocalAlertGenericRef.set(isGenericObstacleLabel(stabilizedDepth.label))
             state.hadObstacleOrJustStartedRef.set(true)
+            pinObstacleAlertBox(ctx, state, depthItem, frameBytes)
             jobScope.launch {
                 AndroidSpatialAudioPlayer.playDirectionalBeep(
                     pan = stabilizedDepth.pan,
@@ -3564,7 +3575,10 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             state.lastLocalKeyRef.set(alertKey)
             state.lastLocalDistRef.set(currDist)
             state.lastLocalAlertAtMsRef.set(nowDepth)
+            state.lastLocalAlertDirRef.set(stabilizedDepth.direction)
+            state.lastLocalAlertGenericRef.set(isGenericObstacleLabel(stabilizedDepth.label))
             state.hadObstacleOrJustStartedRef.set(true)
+            pinObstacleAlertBox(ctx, state, depthItem, frameBytes)
             triggerObstacleHaptic(ctx, urgentDouble = urgentHaptic)
             ctx.log(
                 "DEPTH (${depth.latencyMs} ms, dir=${stabilizedDepth.direction}, dist=$distLog, flat=${depth.isFlatCloseSurface}): $message"
@@ -3581,6 +3595,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
     ) {
         val now = System.currentTimeMillis()
         val model = config.selectedDetectionModel
+        val cloudIntervalMs = if (state.wasStationary) 3_500L else 1_000L
         if (model == DetectionModel.MLKIT ||
             model == DetectionModel.YOLO ||
             model == DetectionModel.YOLO_OPEN_VOCAB ||
@@ -3588,7 +3603,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             model == DetectionModel.BALANCED_LITE2 ||
             config.aiConfig.apiKey.isBlank() ||
             state.cloudJob?.isActive == true ||
-            now - state.lastCloudStartedAtMs < 3_500L
+            now - state.lastCloudStartedAtMs < cloudIntervalMs
         ) {
             return
         }
@@ -3626,6 +3641,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                     answer = res.text.trim(),
                     latencyMs = res.latencyMs,
                     resolvedModel = res.resolvedModel,
+                    frameBytes = frameBytes,
                 )
             },
             onFailure = { err ->
@@ -3643,18 +3659,16 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         answer: String,
         latencyMs: Long,
         resolvedModel: String,
+        frameBytes: ByteArray,
     ) {
         state.consecutiveCloudErrors.set(0)
         val cloudNum = state.cloudCheckCount.incrementAndGet()
         state.cloudLatencyTotalMs.addAndGet(latencyMs)
-        val isSafe = answer.equals("SAFE", ignoreCase = true) ||
-            answer.startsWith("SAFE", ignoreCase = true) ||
-            answer == "安全"
+        val parsed = ObstaclePolicy.parseCloudObstacleResponse(answer)
         ctx.log("Cloud VLM #$cloudNum ($latencyMs ms, $resolvedModel): $answer")
 
         val currentNow = System.currentTimeMillis()
-        val recentLocalAlert = (currentNow - state.lastLocalAlertAtMsRef.get()) < 1_500L
-        if (isSafe) {
+        if (parsed.isSafe) {
             val curLocalCount = state.localCheckCount.get()
             val avgLocal = if (curLocalCount > 0) state.localLatencyTotalMs.get() / curLocalCount else 0L
             ctx.log("Cloud VLM safe (avgLocal=${avgLocal}ms, cloud=${latencyMs}ms)")
@@ -3663,41 +3677,65 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             return
         }
 
-        val isRepeat = answer.equals(state.lastCloudWarning, ignoreCase = true) &&
+        val displayMsg = parsed.message.ifBlank {
+            if (config.cantonese) "正前有障礙物" else "Obstacle front"
+        }
+        val elapsedSinceLocal = currentNow - state.lastLocalAlertAtMsRef.get()
+        val suppressDueToLocal = elapsedSinceLocal < 1_800L &&
+            !state.lastLocalAlertGenericRef.get() &&
+            state.lastLocalAlertDirRef.get() == parsed.direction
+        val isRepeat = displayMsg.equals(state.lastCloudWarning, ignoreCase = true) &&
             (currentNow - state.lastCloudWarningAtMs) < 5_000L
-        if (isRepeat || recentLocalAlert) return
+        if (isRepeat) return
+        if (suppressDueToLocal) {
+            ctx.log("Cloud VLM suppressed (specific local alert ${elapsedSinceLocal}ms ago, dir=${parsed.direction}): $displayMsg")
+            return
+        }
+
+        val cloudBoxLabel = when {
+            parsed.isDropOff -> if (config.cantonese) "落差" else "Drop-off"
+            else -> displayMsg.trim().take(18).ifBlank { if (config.cantonese) "障礙物" else "Obstacle" }
+        }
+        val cloudItem = DetectedItem(
+            label = cloudBoxLabel,
+            confidence = 0.90f,
+            box = parsed.box,
+        )
 
         if (quietObstacleEnabled(ctx.settings)) {
             if (ctx.client.capabilities.canDisplayText) {
-                ctx.client.display(answer, DisplayOptions())
+                ctx.client.display(displayMsg, DisplayOptions())
             }
-            state.lastCloudWarning = answer
+            state.lastCloudWarning = displayMsg
             state.lastCloudWarningAtMs = currentNow
             state.hadObstacleOrJustStartedRef.set(true)
+            pinObstacleAlertBox(ctx, state, cloudItem, frameBytes)
             jobScope.launch {
                 AndroidSpatialAudioPlayer.playDirectionalBeep(
-                    pan = 0f,
+                    pan = directionToPan(parsed.direction),
                     urgent = true,
                 )
             }
-            triggerObstacleHaptic(ctx, urgentDouble = false)
-            ctx.log("Cloud VLM [QUIET]: $answer")
+            triggerObstacleHaptic(ctx, urgentDouble = parsed.isDropOff)
+            ctx.log("Cloud VLM [QUIET] (dir=${parsed.direction}, drop=${parsed.isDropOff}): $displayMsg")
             return
         }
         val dispatched = dispatchSpeech(
             scope = jobScope,
             ctx = ctx,
-            text = answer,
+            text = displayMsg,
             priority = SpeechPriority.URGENT,
-            displayText = answer,
+            displayText = displayMsg,
             speechRate = 1.15f,
         )
         if (dispatched) {
-            state.lastCloudWarning = answer
+            state.lastCloudWarning = displayMsg
             state.lastCloudWarningAtMs = currentNow
             state.hadObstacleOrJustStartedRef.set(true)
+            pinObstacleAlertBox(ctx, state, cloudItem, frameBytes)
+            triggerObstacleHaptic(ctx, urgentDouble = parsed.isDropOff)
         } else {
-            ctx.log("Cloud VLM warning (speech skipped): $answer")
+            ctx.log("Cloud VLM warning (speech skipped): $displayMsg")
         }
     }
 
@@ -3737,33 +3775,58 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         val urgent: Int = 0,
     )
 
+    private fun pinObstacleAlertBox(
+        ctx: UniversalAppContext,
+        state: ObstacleRunState,
+        item: DetectedItem,
+        frameBytes: ByteArray,
+        holdMs: Long = 2_500L,
+    ) {
+        val now = System.currentTimeMillis()
+        state.pinnedAlertBoxRef.set((now + holdMs) to item)
+        latestDetections.updateAndGet { (ts, current) ->
+            val base = if (now - ts <= 1_000L) current else emptyList()
+            now to mergeWithPinnedBox(base, state, now)
+        }
+        ctx.onCapturedImage?.invoke(
+            CapturedImage(jpegBytes = frameBytes, sourceModel = ctx.environment.model)
+        )
+    }
+
+    private fun mergeWithPinnedBox(
+        liveItems: List<DetectedItem>,
+        state: ObstacleRunState,
+        now: Long,
+    ): List<DetectedItem> {
+        val pinned = state.pinnedAlertBoxRef.get() ?: return liveItems
+        val (expiryMs, pinnedItem) = pinned
+        if (now >= expiryMs) {
+            state.pinnedAlertBoxRef.compareAndSet(pinned, null)
+            return liveItems
+        }
+        val pinnedLabel = pinnedItem.label.trim().lowercase()
+        val hasDuplicate = liveItems.any { live ->
+            live.label.trim().lowercase() == pinnedLabel ||
+                boxIoU(live.box, pinnedItem.box) >= 0.35f
+        }
+        return if (hasDuplicate) liveItems else liveItems + pinnedItem
+    }
+
     private suspend fun runLocalObstacleStep(
         scope: CoroutineScope,
         ctx: UniversalAppContext,
+        config: ObstacleRunConfig,
+        state: ObstacleRunState,
         frameBytes: ByteArray,
         loopStart: Long,
-        obstacleOptions: DetectionOptions,
-        selectedDetectionModel: DetectionModel,
-        perfMode: String,
-        language: String,
-        cantonese: Boolean,
         obstacleSensitivity: Float,
-        isOfflineOnly: Boolean,
         fallbackOfflineActive: Boolean,
         useLocalNow: Boolean,
-        approachTracker: ApproachTracker,
-        latestDepthRef: AtomicReference<Pair<Long, DepthEstimate>?>,
-        lastApproachAlertAtMsRef: AtomicReference<Long>,
-        lastLocalAlertAtMsRef: AtomicReference<Long>,
-        lastLocalKeyRef: AtomicReference<String>,
-        lastLocalDistRef: AtomicReference<Float?>,
-        hadObstacleOrJustStartedRef: AtomicReference<Boolean>,
-        lastSideBeepLeftAtMsRef: AtomicReference<Long>,
-        lastSideBeepRightAtMsRef: AtomicReference<Long>,
-        maybeAnnounceSafe: suspend (String, Boolean) -> Unit,
     ): LocalObstacleStepResult {
         if (!useLocalNow) {
-            latestDetections.set(0L to emptyList())
+            val now = System.currentTimeMillis()
+            val merged = mergeWithPinnedBox(emptyList(), state, now)
+            latestDetections.set(if (merged.isEmpty()) 0L to emptyList() else now to merged)
             ctx.onCapturedImage?.invoke(
                 CapturedImage(jpegBytes = frameBytes, sourceModel = ctx.environment.model)
             )
@@ -3771,18 +3834,20 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         }
         val localBackendModel = selectLocalBackendModel(
             fallbackOfflineActive = fallbackOfflineActive,
-            selectedDetectionModel = selectedDetectionModel,
-            perfMode = perfMode,
+            selectedDetectionModel = config.selectedDetectionModel,
+            perfMode = config.perfMode,
         )
         val localResult = ctx.client.detectorExtraction(
             frameBytes,
-            obstacleOptions.copy(
+            config.obstacleOptions.copy(
                 model = localBackendModel,
-                languageHint = LanguageHelper.ocrLanguageHint(language),
+                languageHint = LanguageHelper.ocrLanguageHint(config.language),
             ),
         )
         localResult.onFailure { err ->
-            latestDetections.set(0L to emptyList())
+            val now = System.currentTimeMillis()
+            val merged = mergeWithPinnedBox(emptyList(), state, now)
+            latestDetections.set(if (merged.isEmpty()) 0L to emptyList() else now to merged)
             ctx.onCapturedImage?.invoke(
                 CapturedImage(jpegBytes = frameBytes, sourceModel = ctx.environment.model)
             )
@@ -3797,8 +3862,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             DetectionModel.FAST_LITE -> "LITE0"
             else -> "MLKit"
         }
-        var urgentDelta = 0
-        val freshDepth = latestDepthRef.get()
+        val freshDepth = state.latestDepthRef.get()
             ?.takeIf { (System.currentTimeMillis() - it.first) <= 2_000L }
             ?.second
         val enrichedItems = det.items
@@ -3806,118 +3870,222 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             .map { item ->
                 item.copy(estimatedDistanceM = SpatialMath.estimateDistanceMeters(item, freshDepth))
             }
-        latestDetections.set(System.currentTimeMillis() to enrichedItems)
+        val filteredObstacles: List<FilteredObstacle> = enrichedItems.mapNotNull { item ->
+            ObstaclePolicy.evaluateForObstacleAlert(item, obstacleSensitivity)
+        }
+        val filteredItems = filteredObstacles.map { it.item }
+        val nowDet = System.currentTimeMillis()
+        latestDetections.set(nowDet to mergeWithPinnedBox(filteredItems, state, nowDet))
         ctx.onCapturedImage?.invoke(
             CapturedImage(jpegBytes = frameBytes, sourceModel = ctx.environment.model)
         )
-        var approachAlertFired = false
-        val approachRisk: ApproachRisk? = approachTracker.update(
-            enrichedItems,
+        val approachAlertFired = maybeEmitApproachAlert(
+            scope = scope,
+            ctx = ctx,
+            config = config,
+            state = state,
+            frameBytes = frameBytes,
+            engineTag = engineTag,
+            filteredObstacles = filteredObstacles,
+            freshDepth = freshDepth,
+            obstacleSensitivity = obstacleSensitivity,
+        )
+        val spatialOutcome = maybeEmitSpatialAlert(
+            scope = scope,
+            ctx = ctx,
+            config = config,
+            state = state,
+            frameBytes = frameBytes,
+            engineTag = engineTag,
+            detLatencyMs = detLatencyMs,
+            filteredObstacles = filteredObstacles,
+            freshDepth = freshDepth,
+            obstacleSensitivity = obstacleSensitivity,
+            approachAlertFired = approachAlertFired,
+            fallbackOfflineActive = fallbackOfflineActive,
+        )
+        maybeEmitSideBeacon(
+            scope = scope,
+            ctx = ctx,
+            state = state,
+            enrichedItems = enrichedItems,
+            spokenItem = spatialOutcome.spokenItem,
+        )
+        return LocalObstacleStepResult(checked = true, latencyMs = detLatencyMs, urgent = spatialOutcome.urgentDelta)
+    }
+
+    private data class SpatialOutcome(
+        val urgentDelta: Int = 0,
+        val spokenItem: DetectedItem? = null,
+    )
+
+    private suspend fun maybeEmitApproachAlert(
+        scope: CoroutineScope,
+        ctx: UniversalAppContext,
+        config: ObstacleRunConfig,
+        state: ObstacleRunState,
+        frameBytes: ByteArray,
+        engineTag: String,
+        filteredObstacles: List<FilteredObstacle>,
+        freshDepth: DepthEstimate?,
+        obstacleSensitivity: Float,
+    ): Boolean {
+        val filteredItems = filteredObstacles.map { it.item }
+        val approachRisk: ApproachRisk? = state.approachTracker.update(
+            filteredItems,
             System.currentTimeMillis(),
             obstacleSensitivity,
         )
-        if (approachRisk != null && approachRisk.isImminent) {
-            val nowApproach = System.currentTimeMillis()
-            if (nowApproach - lastApproachAlertAtMsRef.get() >= 2_800L) {
-                val dir = directionPhrase(approachRisk.direction, cantonese)
-                val noun = localizedObstacleNoun(approachRisk.label, cantonese)
-                val approachMsg = if (cantonese) {
-                    "${dir}有${noun}靠近"
-                } else {
-                    "$noun approaching $dir"
-                }
-                val displayText = approachMsg
-                if (quietObstacleEnabled(ctx.settings)) {
-                    if (ctx.client.capabilities.canDisplayText) {
-                        ctx.client.display(displayText, DisplayOptions())
-                    }
-                    approachAlertFired = true
-                    lastApproachAlertAtMsRef.set(nowApproach)
-                    lastLocalAlertAtMsRef.set(nowApproach)
-                    hadObstacleOrJustStartedRef.set(true)
-                    scope.launch {
-                        AndroidSpatialAudioPlayer.playDirectionalBeep(
-                            pan = approachRisk.pan,
-                            urgent = true,
-                        )
-                    }
-                    triggerObstacleHaptic(ctx, urgentDouble = true)
-                    ctx.log(
-                        "$engineTag approach alert [QUIET] (TTC=${"%.1f".format(approachRisk.ttcSeconds)}s, v=${"%.1f".format(approachRisk.closingSpeedMps)}m/s, dir=${approachRisk.direction}, pan=${"%.2f".format(approachRisk.pan)}, ${approachRisk.label}): $approachMsg"
-                    )
-                } else {
-                    val dispatched = dispatchSpeech(
-                        scope = scope,
-                        ctx = ctx,
-                        text = approachMsg,
-                        priority = SpeechPriority.URGENT,
-                        displayText = displayText,
-                        speechRate = 1.25f,
-                    )
-                    if (dispatched) {
-                        approachAlertFired = true
-                        lastApproachAlertAtMsRef.set(nowApproach)
-                        lastLocalAlertAtMsRef.set(nowApproach)
-                        hadObstacleOrJustStartedRef.set(true)
-                        scope.launch {
-                            AndroidSpatialAudioPlayer.playDirectionalBeep(
-                                pan = approachRisk.pan,
-                                urgent = true,
-                            )
-                        }
-                        triggerObstacleHaptic(ctx, urgentDouble = true)
-                        ctx.log(
-                            "$engineTag approach alert (TTC=${"%.1f".format(approachRisk.ttcSeconds)}s, v=${"%.1f".format(approachRisk.closingSpeedMps)}m/s, dir=${approachRisk.direction}, pan=${"%.2f".format(approachRisk.pan)}, ${approachRisk.label}): $approachMsg"
-                        )
-                    }
-                }
+        if (approachRisk == null || !approachRisk.isImminent) return false
+        val nowApproach = System.currentTimeMillis()
+        if (nowApproach - state.lastApproachAlertAtMsRef.get() < 2_800L) return false
+
+        val matchedObstacle = filteredObstacles
+            .filter { fo ->
+                val sector = SpatialMath.toSpatialAlert(fo.item, sensitivity = obstacleSensitivity, depthEstimate = freshDepth)?.direction
+                fo.item.label.equals(approachRisk.label, ignoreCase = true) && (sector == null || sector == approachRisk.direction)
             }
+            .maxByOrNull { fo ->
+                (fo.item.box.right - fo.item.box.left) * (fo.item.box.bottom - fo.item.box.top)
+            }
+            ?: filteredObstacles.firstOrNull { it.item.label.equals(approachRisk.label, ignoreCase = true) }
+        val pinLabel = when {
+            matchedObstacle?.isUncertain == true -> "obstacle"
+            isGenericObstacleLabel(approachRisk.label) -> "obstacle"
+            else -> matchedObstacle?.spokenLabel ?: approachRisk.label
         }
-        val allSpatial = enrichedItems.mapNotNull { item ->
+        val approachItem = (matchedObstacle?.item ?: DetectedItem(
+            label = pinLabel,
+            confidence = 0.85f,
+            box = ObstaclePolicy.sectorAlertBox(approachRisk.direction, isDropOff = false),
+            estimatedDistanceM = approachRisk.distanceM,
+        )).copy(label = pinLabel)
+        val isGeneric = matchedObstacle?.isUncertain == true || isGenericObstacleLabel(pinLabel)
+        val dir = directionPhrase(approachRisk.direction, config.cantonese)
+        val noun = localizedObstacleNoun(pinLabel, config.cantonese)
+        val approachMsg = if (config.cantonese) {
+            "${dir}有${noun}靠近"
+        } else {
+            "$noun approaching $dir"
+        }
+        if (quietObstacleEnabled(ctx.settings)) {
+            if (ctx.client.capabilities.canDisplayText) {
+                ctx.client.display(approachMsg, DisplayOptions())
+            }
+            state.lastApproachAlertAtMsRef.set(nowApproach)
+            state.lastLocalAlertAtMsRef.set(nowApproach)
+            state.lastLocalAlertDirRef.set(approachRisk.direction)
+            state.lastLocalAlertGenericRef.set(isGeneric)
+            state.hadObstacleOrJustStartedRef.set(true)
+            pinObstacleAlertBox(ctx, state, approachItem, frameBytes)
+            scope.launch {
+                AndroidSpatialAudioPlayer.playDirectionalBeep(
+                    pan = approachRisk.pan,
+                    urgent = true,
+                )
+            }
+            triggerObstacleHaptic(ctx, urgentDouble = true)
+            ctx.log(
+                "$engineTag approach alert [QUIET] (TTC=${"%.1f".format(approachRisk.ttcSeconds)}s, v=${"%.1f".format(approachRisk.closingSpeedMps)}m/s, dir=${approachRisk.direction}, pan=${"%.2f".format(approachRisk.pan)}, $pinLabel): $approachMsg"
+            )
+            return true
+        }
+        val dispatched = dispatchSpeech(
+            scope = scope,
+            ctx = ctx,
+            text = approachMsg,
+            priority = SpeechPriority.URGENT,
+            displayText = approachMsg,
+            speechRate = 1.25f,
+        )
+        if (!dispatched) return false
+        state.lastApproachAlertAtMsRef.set(nowApproach)
+        state.lastLocalAlertAtMsRef.set(nowApproach)
+        state.lastLocalAlertDirRef.set(approachRisk.direction)
+        state.lastLocalAlertGenericRef.set(isGeneric)
+        state.hadObstacleOrJustStartedRef.set(true)
+        pinObstacleAlertBox(ctx, state, approachItem, frameBytes)
+        scope.launch {
+            AndroidSpatialAudioPlayer.playDirectionalBeep(
+                pan = approachRisk.pan,
+                urgent = true,
+            )
+        }
+        triggerObstacleHaptic(ctx, urgentDouble = true)
+        ctx.log(
+            "$engineTag approach alert (TTC=${"%.1f".format(approachRisk.ttcSeconds)}s, v=${"%.1f".format(approachRisk.closingSpeedMps)}m/s, dir=${approachRisk.direction}, pan=${"%.2f".format(approachRisk.pan)}, $pinLabel): $approachMsg"
+        )
+        return true
+    }
+
+    private suspend fun maybeEmitSpatialAlert(
+        scope: CoroutineScope,
+        ctx: UniversalAppContext,
+        config: ObstacleRunConfig,
+        state: ObstacleRunState,
+        frameBytes: ByteArray,
+        engineTag: String,
+        detLatencyMs: Long,
+        filteredObstacles: List<FilteredObstacle>,
+        freshDepth: DepthEstimate?,
+        obstacleSensitivity: Float,
+        approachAlertFired: Boolean,
+        fallbackOfflineActive: Boolean,
+    ): SpatialOutcome {
+        val allSpatial = filteredObstacles.mapNotNull { fo ->
             SpatialMath.toSpatialAlert(
-                item,
+                fo.item,
                 sensitivity = obstacleSensitivity,
                 depthEstimate = freshDepth,
-            )?.let { alert -> item to alert }
+            )?.let { alert -> fo to alert }
         }
         val topSpatial = allSpatial
             .filter { (_, alert) -> alert.isUrgent }
-            .maxByOrNull { (item, alert) ->
-                val area = (item.box.right - item.box.left) * (item.box.bottom - item.box.top)
+            .maxByOrNull { (fo, alert) ->
+                val area = (fo.item.box.right - fo.item.box.left) * (fo.item.box.bottom - fo.item.box.top)
                 val zoneWeight = if (alert.zone == HorizontalZone.CENTER) 2.0f else 1.0f
-                val priorityWeight = obstaclePriorityWeight(item.label)
+                val priorityWeight = obstaclePriorityWeight(fo.item.label)
                 zoneWeight * priorityWeight * area
             }
         val stabilized = stabilizeSpatialAlert(
             topSpatial?.second,
-            topSpatial?.first?.trackingId,
+            topSpatial?.first?.item?.trackingId,
         )
         if (!approachAlertFired && stabilized != null) {
-            urgentDelta = 1
-            val message = formatSpatialWarning(stabilized, cantonese)
+            val message = formatSpatialWarning(stabilized, config.cantonese)
             val now = System.currentTimeMillis()
             val alertKey = "${stabilized.label.lowercase()}-${stabilized.direction.name}"
             val currDist = stabilized.distanceM
-            val prevDist = lastLocalDistRef.get()
+            val prevDist = state.lastLocalDistRef.get()
             val jumpedCloser = prevDist != null && currDist != null && (prevDist - currDist) >= 0.5f
-            val sameAlert = alertKey == lastLocalKeyRef.get() && !jumpedCloser
+            val sameAlert = alertKey == state.lastLocalKeyRef.get() && !jumpedCloser
             val cooldownMs = if (sameAlert) 2_500L else 1_100L
-            if (now - lastLocalAlertAtMsRef.get() >= cooldownMs) {
-                val cxPct = topSpatial?.first?.let {
+            if (now - state.lastLocalAlertAtMsRef.get() >= cooldownMs) {
+                val topObstacle = topSpatial?.first
+                val cxPct = topObstacle?.item?.let {
                     (((it.box.left + it.box.right) * 0.5f) * 100f).toInt()
                 } ?: -1
                 val distLog = currDist?.let { "%.1fm".format(it) } ?: "?"
-                val displayText = message
-                val urgentHaptic = stabilized.distanceLevel == DistanceLevel.CLOSE ||
-                    stabilized.label.equals("drop_off", ignoreCase = true)
+                val isDropOff = stabilized.label.equals("drop_off", ignoreCase = true)
+                val urgentHaptic = stabilized.distanceLevel == DistanceLevel.CLOSE || isDropOff
+                val isGeneric = topObstacle?.isUncertain == true || isGenericObstacleLabel(stabilized.label)
+                val pinnedItem = (topObstacle?.item ?: DetectedItem(
+                    label = stabilized.label,
+                    confidence = 0.85f,
+                    box = ObstaclePolicy.sectorAlertBox(stabilized.direction, isDropOff),
+                    estimatedDistanceM = currDist,
+                )).copy(label = topObstacle?.spokenLabel ?: stabilized.label)
                 if (quietObstacleEnabled(ctx.settings)) {
                     if (ctx.client.capabilities.canDisplayText) {
-                        ctx.client.display(displayText, DisplayOptions())
+                        ctx.client.display(message, DisplayOptions())
                     }
-                    lastLocalKeyRef.set(alertKey)
-                    lastLocalDistRef.set(currDist)
-                    lastLocalAlertAtMsRef.set(now)
-                    hadObstacleOrJustStartedRef.set(true)
+                    state.lastLocalKeyRef.set(alertKey)
+                    state.lastLocalDistRef.set(currDist)
+                    state.lastLocalAlertAtMsRef.set(now)
+                    state.lastLocalAlertDirRef.set(stabilized.direction)
+                    state.lastLocalAlertGenericRef.set(isGeneric)
+                    state.hadObstacleOrJustStartedRef.set(true)
+                    pinObstacleAlertBox(ctx, state, pinnedItem, frameBytes)
                     scope.launch {
                         AndroidSpatialAudioPlayer.playDirectionalBeep(
                             pan = stabilized.pan,
@@ -3934,14 +4102,17 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                         ctx = ctx,
                         text = message,
                         priority = SpeechPriority.URGENT,
-                        displayText = displayText,
+                        displayText = message,
                         speechRate = 1.15f,
                     )
                     if (dispatched) {
-                        lastLocalKeyRef.set(alertKey)
-                        lastLocalDistRef.set(currDist)
-                        lastLocalAlertAtMsRef.set(now)
-                        hadObstacleOrJustStartedRef.set(true)
+                        state.lastLocalKeyRef.set(alertKey)
+                        state.lastLocalDistRef.set(currDist)
+                        state.lastLocalAlertAtMsRef.set(now)
+                        state.lastLocalAlertDirRef.set(stabilized.direction)
+                        state.lastLocalAlertGenericRef.set(isGeneric)
+                        state.hadObstacleOrJustStartedRef.set(true)
+                        pinObstacleAlertBox(ctx, state, pinnedItem, frameBytes)
                         triggerObstacleHaptic(ctx, urgentDouble = urgentHaptic)
                         ctx.log(
                             "$engineTag obstacle ($detLatencyMs ms, dir=${stabilized.direction}, x=$cxPct%, dist=$distLog, level=${stabilized.distanceLevel}, pan=${"%.2f".format(stabilized.pan)}, ${stabilized.label}): $message"
@@ -3949,17 +4120,27 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                     }
                 }
             }
-        } else if (!approachAlertFired && (isOfflineOnly || fallbackOfflineActive)) {
-            val statusText = if (cantonese) "前方安全" else "Path clear"
-            maybeAnnounceSafe(statusText, true)
+            return SpatialOutcome(urgentDelta = 1, spokenItem = topSpatial?.first?.item)
         }
+        if (!approachAlertFired && (config.isOfflineOnly || fallbackOfflineActive)) {
+            val statusText = if (config.cantonese) "前方安全" else "Path clear"
+            maybeAnnounceSafe(scope, ctx, config, state, statusText, throttleDisplay = true)
+        }
+        return SpatialOutcome(urgentDelta = 0, spokenItem = null)
+    }
 
-        // Side-passerby stereo "bib-bib" beacon runs across all modes and independently of urgent alerts.
-        val spokenItem = if (stabilized != null) topSpatial?.first else null
+    private fun maybeEmitSideBeacon(
+        scope: CoroutineScope,
+        ctx: UniversalAppContext,
+        state: ObstacleRunState,
+        enrichedItems: List<DetectedItem>,
+        spokenItem: DetectedItem?,
+    ) {
         val topSide = enrichedItems
             .asSequence()
             .filter { item ->
-                if (item === spokenItem) return@filter false
+                if (spokenItem != null && (item.box == spokenItem.box || (item.trackingId != null && item.trackingId == spokenItem.trackingId))) return@filter false
+                if (ObstaclePolicy.classifyLabel(item.label) == ObstacleCategory.NON_BLOCKING) return@filter false
                 val cx = (item.box.left + item.box.right) * 0.5f
                 val w = (item.box.right - item.box.left).coerceAtLeast(0f)
                 val h = (item.box.bottom - item.box.top).coerceAtLeast(0f)
@@ -3977,7 +4158,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             val cx = (topSide.box.left + topSide.box.right) * 0.5f
             val pan = (cx * 2f - 1f).coerceIn(-1f, 1f)
             val isLeft = cx < 0.5f
-            val ref = if (isLeft) lastSideBeepLeftAtMsRef else lastSideBeepRightAtMsRef
+            val ref = if (isLeft) state.lastSideBeepLeftAtMsRef else state.lastSideBeepRightAtMsRef
             if (nowSide - ref.get() >= 1_800L) {
                 ref.set(nowSide)
                 scope.launch {
@@ -3988,7 +4169,6 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 )
             }
         }
-        return LocalObstacleStepResult(checked = true, latencyMs = detLatencyMs, urgent = urgentDelta)
     }
 
     private suspend fun cleanupObstacleRun(
@@ -4034,6 +4214,9 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                     }
                 }
             }
+            state.pinnedAlertBoxRef.set(null)
+            state.lastLocalAlertDirRef.set(null)
+            state.lastLocalAlertGenericRef.set(false)
             latestDetections.set(0L to emptyList())
             synchronized(spatialTracks) { spatialTracks.clear() }
             obstacleStateMutex.withLock {
@@ -4240,7 +4423,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 "stop sign" -> "停車牌"
                 "traffic light" -> "交通燈"
                 "wall_or_door" -> "牆或門"
-                "close_surface" -> "近距離障礙物"
+                "close_surface", "obstacle" -> "障礙物"
                 "door", "closed door" -> "門"
                 "glass door" -> "玻璃門"
                 "elevator" -> "升降機"
@@ -4317,7 +4500,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 "stop sign" -> "Stop sign"
                 "traffic light" -> "Traffic light"
                 "wall_or_door" -> "Wall or door"
-                "close_surface" -> "Close obstacle"
+                "close_surface", "obstacle" -> "Obstacle"
                 "door", "closed door" -> "Door"
                 "glass door" -> "Glass door"
                 "elevator" -> "Elevator"
@@ -4417,6 +4600,34 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             } else {
                 if (shortDist != null) "$noun $dir, $shortDist" else "$noun $dir"
             }
+        }
+
+        internal fun isGenericObstacleLabel(label: String): Boolean {
+            val lower = label.trim().lowercase()
+            return lower == "obstacle" || lower == "close_surface" || lower == "object"
+        }
+
+        private fun directionToPan(direction: DirectionSector): Float = when (direction) {
+            DirectionSector.LEFT -> -0.8f
+            DirectionSector.FRONT_LEFT -> -0.4f
+            DirectionSector.FRONT -> 0f
+            DirectionSector.FRONT_RIGHT -> 0.4f
+            DirectionSector.RIGHT -> 0.8f
+        }
+
+        private fun boxIoU(a: BoundingBoxNorm, b: BoundingBoxNorm): Float {
+            val interLeft = maxOf(a.left, b.left)
+            val interTop = maxOf(a.top, b.top)
+            val interRight = minOf(a.right, b.right)
+            val interBottom = minOf(a.bottom, b.bottom)
+            val interW = (interRight - interLeft).coerceAtLeast(0f)
+            val interH = (interBottom - interTop).coerceAtLeast(0f)
+            val interArea = interW * interH
+            if (interArea <= 0f) return 0f
+            val areaA = (a.right - a.left).coerceAtLeast(0f) * (a.bottom - a.top).coerceAtLeast(0f)
+            val areaB = (b.right - b.left).coerceAtLeast(0f) * (b.bottom - b.top).coerceAtLeast(0f)
+            val union = areaA + areaB - interArea
+            return if (union > 0f) interArea / union else 0f
         }
 
         internal fun formatSensitivity(value: Float): String =

@@ -1440,4 +1440,141 @@ class VisionAssistCoreTest {
         assertEquals(DirectionSector.FRONT, risk.direction)
         assertTrue(risk.isImminent)
     }
+
+    @Test
+    fun `obstacle policy filters non-blocking and small side items and keeps real blockers`() {
+        assertEquals(ObstacleCategory.HAZARD, ObstaclePolicy.classifyLabel("person"))
+        assertEquals(ObstacleCategory.HAZARD, ObstaclePolicy.classifyLabel("Wet Floor Sign"))
+        assertEquals(ObstacleCategory.BLOCKING, ObstaclePolicy.classifyLabel("table"))
+        assertEquals(ObstacleCategory.BLOCKING, ObstaclePolicy.classifyLabel("wall_or_door"))
+        assertEquals(ObstacleCategory.NON_BLOCKING, ObstaclePolicy.classifyLabel("tv"))
+        assertEquals(ObstacleCategory.NON_BLOCKING, ObstaclePolicy.classifyLabel("laptop"))
+
+        // Non-blocking items that do not dominate the center path are filtered out
+        val tv = DetectedItem("tv", 0.90f, BoundingBoxNorm(0.30f, 0.20f, 0.70f, 0.65f))
+        assertNull(ObstaclePolicy.evaluateForObstacleAlert(tv))
+        val laptop = DetectedItem("laptop", 0.92f, BoundingBoxNorm(0.35f, 0.45f, 0.65f, 0.70f))
+        assertNull(ObstaclePolicy.evaluateForObstacleAlert(laptop))
+
+        // Small side chair is ignored
+        val smallSideChair = DetectedItem("chair", 0.85f, BoundingBoxNorm(0.02f, 0.45f, 0.25f, 0.80f))
+        assertNull(ObstaclePolicy.evaluateForObstacleAlert(smallSideChair))
+
+        // High ceiling/wall object is ignored
+        val highWall = DetectedItem("wall", 0.90f, BoundingBoxNorm(0.20f, 0.05f, 0.80f, 0.35f))
+        assertNull(ObstaclePolicy.evaluateForObstacleAlert(highWall))
+
+        // Large center-blocking table, wall, and person are kept with exact spoken labels
+        val table = DetectedItem("table", 0.75f, BoundingBoxNorm(0.20f, 0.40f, 0.80f, 0.85f))
+        val tableRes = assertNotNull(ObstaclePolicy.evaluateForObstacleAlert(table))
+        assertEquals(ObstacleCategory.BLOCKING, tableRes.category)
+        assertEquals("table", tableRes.spokenLabel)
+        assertEquals("table", tableRes.item.label)
+        assertFalse(tableRes.isUncertain)
+
+        val wall = DetectedItem("wall", 0.65f, BoundingBoxNorm(0.15f, 0.15f, 0.85f, 0.85f))
+        val wallRes = assertNotNull(ObstaclePolicy.evaluateForObstacleAlert(wall))
+        assertEquals(ObstacleCategory.BLOCKING, wallRes.category)
+        assertEquals("wall", wallRes.spokenLabel)
+        assertFalse(wallRes.isUncertain)
+
+        val person = DetectedItem("person", 0.50f, BoundingBoxNorm(0.35f, 0.25f, 0.65f, 0.75f))
+        val personRes = assertNotNull(ObstaclePolicy.evaluateForObstacleAlert(person))
+        assertEquals(ObstacleCategory.HAZARD, personRes.category)
+        assertEquals("person", personRes.spokenLabel)
+        assertFalse(personRes.isUncertain)
+    }
+
+    @Test
+    fun `obstacle policy downgrades uncertain labels and huge non-blocking blockers to obstacle`() {
+        // Chair at 0.38 confidence is below 0.52 non-core threshold -> kept as uncertain "obstacle"
+        val uncertainChair = DetectedItem("chair", 0.38f, BoundingBoxNorm(0.25f, 0.20f, 0.75f, 0.80f))
+        val chairRes = assertNotNull(ObstaclePolicy.evaluateForObstacleAlert(uncertainChair))
+        assertEquals(ObstacleCategory.BLOCKING, chairRes.category)
+        assertEquals("obstacle", chairRes.spokenLabel)
+        assertEquals("obstacle", chairRes.item.label)
+        assertTrue(chairRes.isUncertain)
+
+        // close_surface and object always downgrade to "obstacle"
+        val closeSurface = DetectedItem("close_surface", 0.90f, BoundingBoxNorm(0.20f, 0.20f, 0.80f, 0.80f))
+        val surfaceRes = assertNotNull(ObstaclePolicy.evaluateForObstacleAlert(closeSurface))
+        assertEquals("obstacle", surfaceRes.spokenLabel)
+        assertEquals("obstacle", surfaceRes.item.label)
+        assertTrue(surfaceRes.isUncertain)
+
+        // Huge center-blocking refrigerator / tv pass the emergency gate as uncertain "obstacle"
+        val hugeFridge = DetectedItem("refrigerator", 0.88f, BoundingBoxNorm(0.20f, 0.15f, 0.80f, 0.90f))
+        val fridgeRes = assertNotNull(ObstaclePolicy.evaluateForObstacleAlert(hugeFridge))
+        assertEquals(ObstacleCategory.NON_BLOCKING, fridgeRes.category)
+        assertEquals("obstacle", fridgeRes.spokenLabel)
+        assertEquals("obstacle", fridgeRes.item.label)
+        assertTrue(fridgeRes.isUncertain)
+
+        val hugeTv = DetectedItem("tv", 0.92f, BoundingBoxNorm(0.25f, 0.20f, 0.75f, 0.90f))
+        val tvRes = assertNotNull(ObstaclePolicy.evaluateForObstacleAlert(hugeTv))
+        assertEquals(ObstacleCategory.NON_BLOCKING, tvRes.category)
+        assertEquals("obstacle", tvRes.spokenLabel)
+        assertTrue(tvRes.isUncertain)
+    }
+
+    @Test
+    fun `obstacle policy parses cloud json fenced json and plain text responses`() {
+        val safeJson = ObstaclePolicy.parseCloudObstacleResponse("""{"safe":true}""")
+        assertTrue(safeJson.isSafe)
+
+        val json1000 = ObstaclePolicy.parseCloudObstacleResponse(
+            """{"safe":false,"msg":"正前有門","dir":"front","box":[200,300,850,700]}""",
+        )
+        assertFalse(json1000.isSafe)
+        assertEquals("正前有門", json1000.message)
+        assertEquals(DirectionSector.FRONT, json1000.direction)
+        assertFalse(json1000.isDropOff)
+        assertEquals(0.30f, json1000.box.left, 0.001f)
+        assertEquals(0.20f, json1000.box.top, 0.001f)
+        assertEquals(0.70f, json1000.box.right, 0.001f)
+        assertEquals(0.85f, json1000.box.bottom, 0.001f)
+
+        val fenced01 = ObstaclePolicy.parseCloudObstacleResponse(
+            """
+            ```json
+            {"safe":false,"msg":"右前有落樓梯","dir":"front_right","box":[0.5,0.6,0.9,0.95]}
+            ```
+            """.trimIndent(),
+        )
+        assertFalse(fenced01.isSafe)
+        assertEquals("右前有落樓梯", fenced01.message)
+        assertEquals(DirectionSector.FRONT_RIGHT, fenced01.direction)
+        assertTrue(fenced01.isDropOff)
+        assertEquals(0.60f, fenced01.box.left, 0.001f)
+        assertEquals(0.50f, fenced01.box.top, 0.001f)
+        assertEquals(0.95f, fenced01.box.right, 0.001f)
+        assertEquals(0.90f, fenced01.box.bottom, 0.001f)
+
+        // Invalid box falls back to sector alert box; tiny valid box clamps to >= 0.08
+        val badBox = ObstaclePolicy.parseCloudObstacleResponse(
+            """{"safe":false,"msg":"小心落差","dir":"front","box":[800,700,200,300]}""",
+        )
+        assertTrue(badBox.isDropOff)
+        assertEquals(ObstaclePolicy.sectorAlertBox(DirectionSector.FRONT, isDropOff = true), badBox.box)
+
+        val tinyBox = ObstaclePolicy.parseCloudObstacleResponse(
+            """{"safe":false,"msg":"left pole","dir":"left","box":[500,500,510,510]}""",
+        )
+        assertTrue((tinyBox.box.right - tinyBox.box.left) >= 0.079f)
+        assertTrue((tinyBox.box.bottom - tinyBox.box.top) >= 0.079f)
+
+        // Plain text fallbacks
+        assertTrue(ObstaclePolicy.parseCloudObstacleResponse("SAFE").isSafe)
+        assertTrue(ObstaclePolicy.parseCloudObstacleResponse("安全").isSafe)
+
+        val plainFront = ObstaclePolicy.parseCloudObstacleResponse("正前有障礙物")
+        assertFalse(plainFront.isSafe)
+        assertEquals("正前有障礙物", plainFront.message)
+        assertEquals(DirectionSector.FRONT, plainFront.direction)
+        assertEquals(ObstaclePolicy.sectorAlertBox(DirectionSector.FRONT), plainFront.box)
+
+        val plainLeft = ObstaclePolicy.parseCloudObstacleResponse("左前有椅子")
+        assertEquals(DirectionSector.FRONT_LEFT, plainLeft.direction)
+        assertEquals(ObstaclePolicy.sectorAlertBox(DirectionSector.FRONT_LEFT), plainLeft.box)
+    }
 }

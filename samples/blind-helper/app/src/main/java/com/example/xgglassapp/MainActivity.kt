@@ -910,7 +910,7 @@ class MainActivity : AppCompatActivity() {
                     val bitmap = withContext(Dispatchers.IO) {
                         val decoded = decodeSampledBitmap(image.jpegBytes, maxDim = 720, mutable = true)
                         val (detTs, detItems) = entry.latestDetections.get()
-                        if (decoded != null && detItems.isNotEmpty() && (System.currentTimeMillis() - detTs) <= 1_500L) {
+                        if (decoded != null && detItems.isNotEmpty() && (System.currentTimeMillis() - detTs) <= 2_600L) {
                             drawDetectionBoxes(decoded, detItems)
                         } else {
                             decoded

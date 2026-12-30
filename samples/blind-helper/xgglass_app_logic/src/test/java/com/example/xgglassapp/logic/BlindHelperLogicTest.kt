@@ -208,4 +208,31 @@ class BlindHelperLogicTest {
         assertEquals("正前有落差", BlindHelperEntry.formatSpatialWarning(dropOff, cantonese = true))
         assertEquals("Drop-off ahead", BlindHelperEntry.formatSpatialWarning(dropOff, cantonese = false))
     }
+
+    @Test
+    fun `formatSpatialWarning maps close_surface and obstacle to concise obstacle noun`() {
+        val closeSurface = SpatialAlert(
+            label = "close_surface",
+            zone = HorizontalZone.CENTER,
+            azimuthDeg = 0f,
+            distanceLevel = DistanceLevel.NEAR,
+            distanceM = 2.0f,
+            pan = 0f,
+            isUrgent = true,
+            direction = DirectionSector.FRONT,
+        )
+        val uncertainObstacle = closeSurface.copy(label = "obstacle")
+        val closeObstacle = closeSurface.copy(
+            label = "obstacle",
+            distanceLevel = DistanceLevel.CLOSE,
+            distanceM = 0.8f,
+        )
+
+        assertEquals("正前有障礙物", BlindHelperEntry.formatSpatialWarning(closeSurface, cantonese = true))
+        assertEquals("Obstacle front", BlindHelperEntry.formatSpatialWarning(closeSurface, cantonese = false))
+        assertEquals("正前有障礙物", BlindHelperEntry.formatSpatialWarning(uncertainObstacle, cantonese = true))
+        assertEquals("Obstacle front", BlindHelperEntry.formatSpatialWarning(uncertainObstacle, cantonese = false))
+        assertEquals("正前有障礙物，1米內", BlindHelperEntry.formatSpatialWarning(closeObstacle, cantonese = true))
+        assertEquals("Obstacle front, under 1m", BlindHelperEntry.formatSpatialWarning(closeObstacle, cantonese = false))
+    }
 }
