@@ -1,6 +1,6 @@
 # Blind Helper（`xg-glass-sdk`）隊友中文進度指南
 
-> **更新日期：** 2026-12-30  
+> **更新日期：** 2026-12-31  
 > **適用對象：** HKUST ECE FYP **MZ02** 隊友（CHAU Sai Fung、CHEUNG Chin Ho、FONG Ka Po）  
 > **指導教授：** Prof. Zili Meng（`zilim@ust.hk`）  
 > **Git Repository：** `https://github.com/akazahoko/xg-glass-sdk.git`（*本文件不含任何 API Key 或密碼*）
@@ -12,9 +12,14 @@
 **Blind Helper** 係我哋基於 **`xg.glass` 統一智能眼鏡開發 SDK** 製作嘅參考 App，專為視障及低視力人士設計，支援**香港廣東話＋英文雙語**，採用**離線優先（On-device ML）＋ HKUST GenAI（免 VPN）**混合架構。
 
 **一句話總結目前狀態：**  
-所有 Proposal 功能、Group A/B/C 升級、5 項免視覺 UX 升級、OV70 模型修復、**AI 優先準確度升級、中英文介面一鍵切換、實機室內防模糊及避障精簡優化**、全面 QA 測試（**0 崩潰**），以及中期報告 `.docx` 同 A1 `.pptx` 海報初稿**全部已完成**，而家準備好做**實機測試同 1 月中提交**。
+所有 Proposal 功能、Group A/B/C 升級、5 項免視覺 UX 升級、OV70 模型修復、**AI 優先準確度升級、中英文介面一鍵切換、實機室內防模糊、必出綠框 `ObstaclePolicy` 避障策略同雲端 JSON 融合（`349f831`）**、全面 QA 測試（**0 崩潰**），以及跟足**官方 HKUST ECE 模板**嘅中期報告 `.docx` 同**直版 A0（`841×1189 mm`）`.pptx` 海報**初稿**全部已完成**，而家準備好做**實機測試同 1 月中提交**。
 
-### 2026-12-30 最新更新重點
+### 2026-12-31 最新更新重點（`349f831`）
+- **每個避障警報必有綠框：** 新增 `pinnedAlertBoxRef`（保持 `2.5 秒`）並將畫面綠框有效時間延長至 `2.6 秒`，確保全部 **4 條警報路徑**（本地 TTC、本地空間偵測、MiDaS 深度、雲端 VLM）都會同步喺預覽畫面畫出 `#00E676` 綠框。
+- **只報危險／大件阻擋物（`ObstaclePolicy`）：** 喺 `kotlin/core` 新增純 Kotlin 過濾策略，只對會撞倒／受傷嘅危險或大面積阻擋通道物件（人、車、樓梯、落差、門、牆、檯等）發出警報；若唔肯定係乜就簡短報「**障礙物**」，唔再亂估細小物件。
+- **雲端 JSON 融合加速：** 雲端避障提示改為單行 JSON（含 `0..1000` 座標框 `[ymin,xmin,ymax,xmax]`），檢查間隔改為**行路 `1.0 秒`／靜止 `3.5 秒`**，並只於 **`1.8 秒` 內同方向已有明確本地警報**時略過重複播報（容許雲端即時補充說明深度偵測嘅「障礙物」警報）。
+
+### 2026-12-30 更新重點（`b5300cc`）
 - **一鍵切換繁體中文介面：** 主畫面右上角新增 **`中文` / `EN`** 按鈕（設定頁亦有 `介面語言` 選項），即時切換所有 16 個指令、系統狀態徽章、提示欄及設定頁。
 - **AI 優先大幅提升準確度：** `Find Object` 尋物雷達、`Read Text` 混合 OCR、`Enlarge View` 目標／指物放大均改為**聯網時優先使用雲端 Vision AI**，離線或失敗時自動退回本地模型；尋物期間鏡頭畫面持續即時更新。
 - **測試相片切換回鏡頭：** 揀選測試相片後會顯示橙黃色提示欄與**「改用即時相機」**按鈕；重開 App、重新連線或啟動避障／尋物時亦會自動清除舊測試相片。
@@ -38,7 +43,7 @@
 
 1. **`kotlin/core`（純 Kotlin / KMP，零 Android/Java 依賴）**
    - 意圖解析（`IntentParser` 中英文指令、多輪追問、靜音／靈敏度語音控制）
-   - 空間 5 方位同距離估算（`SpatialMath`）、深度懸崖／落差偵測（`DepthAnalyzer`）
+   - 空間 5 方位同距離估算（`SpatialMath`）、深度懸崖／落差偵測（`DepthAnalyzer`）、**危險／阻擋物過濾與雲端 JSON 解析（`ObstaclePolicy`）**
    - 逼近速度與碰撞時間 TTC（`ApproachTracker`）、靜止省電偵測（`StillnessDetector`）
    - YOLO / SSD 解碼器、手勢指物數學（`HandPointerMath`）、尋物雷達（`ObjectFinderMath`）
    - 多輪對話記憶（`ConversationContext`）、文件對位（`DocumentFramingMath`）、12 色 HSV 分類（`ColorIdentifierMath`）、立體聲提示音 PCM（`SpatialAudioPcm`）
@@ -108,13 +113,14 @@
 
 ## 5. 最新測試成績與 Benchmark 數據
 
-### A. 全面自動化測試與 QA 結果（2026-12-30）
+### A. 全面自動化測試與 QA 結果（2026-12-31，`349f831`）
 - **自動化測試全部通過（`0` 失敗）：**
-  - Root SDK Gradle：`:core` **80/80**、`:app-contract` **4/4**、`:core-android` **19/19**（全部 6 個裝置模組編譯通過）
-  - Blind Helper 邏輯單元測試：`:xgglass_app_logic` **`12 / 12`**（`BlindHelperLogicTest` 8 + `LanguageHelperTest` 4），`:xgglass_app_logic` 及 `:app` **0 Kotlin 警告**
+  - Root SDK Gradle：`:core` **83/83**、`:app-contract` **4/4**、`:core-android` **19/19**（全部裝置模組編譯通過，另 `:device-rokid` 21/21）
+  - Blind Helper 邏輯單元測試：`:xgglass_app_logic` **`13 / 13`**（`BlindHelperLogicTest` 9 + `LanguageHelperTest` 4），`:core-android`（修改檔案）、`:xgglass_app_logic` 及 `:app` **0 Kotlin 警告**
   - Python CLI（`tools/`）：**`132 passed, 2 skipped`**（Windows symlink 測試）
 - **模擬器（`emulator-5554`）實機級 E2E 驗證：**
-  - 中英文 UI 一鍵切換、設定頁中文顯示、測試相片橙黃色提示欄與自動切換回即時鏡頭、室內模糊相片不硬擋並由 AI 優先成功辨識（`Read Text 1975 ms`、`Currency 1401 ms`、`Expiry 1395 ms`）、`Find Object` 語音流程，以及 **51.5 秒連續避障壓力測試（215 次本地檢測 ~4.1 FPS）**：**`0` 次 `SIGSEGV`、`0` 次 `FATAL EXCEPTION`、`0` 次 `ANR` / `OOM` / `UnsatisfiedLinkError`**。
+  - `349f831` 兩次連續避障實測（`25.0 秒`＋`17.2 秒`，本地約 `3.2 FPS`，**14/14 有效雲端 JSON 回應**，已目視確認 `drop_off 85% · 1.0m` 綠框同「正前有落差」同步顯示），**`0` 次 `SIGSEGV`、`0` 次崩潰**。
+  - `b5300cc` 中英文 UI 一鍵切換、設定頁中文顯示、測試相片橙黃色提示欄與自動切換回即時鏡頭、室內模糊相片不硬擋並由 AI 優先成功辨識（`Read Text 1975 ms`、`Currency 1401 ms`、`Expiry 1395 ms`）、`Find Object` 語音流程全數通過。
 - **程式碼衛生：** `kotlin/core/src/commonMain` 零 `java.*`/`android.*` import、零 API Key 外洩、零手機品牌／型號名稱。
 
 ### B. 6 款 Vision AI 模型實測（60/60 calls，HKUST GenAI 免 VPN）
@@ -147,9 +153,9 @@
 
 | 用途 | 檔案路徑 |
 |---|---|
-| **中期報告 Word 初稿** | [`docs/PROGRESS_REPORT_DRAFT.docx`](PROGRESS_REPORT_DRAFT.docx)（A4、16 張表、3 張 300-DPI 圖表） |
+| **官方 HKUST ECE 格式中期報告 Word 初稿** | [`docs/PROGRESS_REPORT_DRAFT.docx`](PROGRESS_REPORT_DRAFT.docx)（Calibri 11/14pt、官方邊界、羅馬/阿拉伯/橫向甘特圖頁碼、References `[1]`–`[14]`、Appendices A–C 含 3 位組員各 1 頁獨立貢獻） |
 | **中期報告 Markdown 原稿** | [`docs/PROGRESS_REPORT_DRAFT.md`](PROGRESS_REPORT_DRAFT.md) |
-| **A1 海報 PowerPoint** | [`docs/MIDTERM_POSTER.pptx`](MIDTERM_POSTER.pptx)（A1 直版、真實 GitHub QR Code） |
+| **官方直版 A0 海報 PowerPoint** | [`docs/MIDTERM_POSTER.pptx`](MIDTERM_POSTER.pptx)（官方 HKUST ECE 直版 A0 `841×1189 mm` 模板、保留官方系徽橫額、1 頁、≥300 DPI 圖表、真實 GitHub QR Code） |
 | **海報內容與 5 分鐘 Pitch 講稿** | [`docs/MIDTERM_POSTER_AND_PITCH.md`](MIDTERM_POSTER_AND_PITCH.md) |
 | **圖表與 QR Code** | `samples/blind-helper/docs/figures/`（`fig1` 架構、`fig2` AI Benchmark、`fig3` 避障 Benchmark、`qr_repo.png`） |
 | **2026-12-28 新功能詳細說明** | [`docs/CHANGELOG_2026-12-28_GUIDE.md`](CHANGELOG_2026-12-28_GUIDE.md) |
@@ -169,10 +175,10 @@
    - `S2`：2.2× 低視力黑底黃字（`Yellow on Black`）放大畫面
    - `S3`：設定頁（**切記遮蔽 API Key！**）
    - `S4`：香港本地化示範（港幣／八達通／紅綠燈／到期日）
-4. **匯出並提交：** 將更新好數字同截圖嘅報告匯出 PDF 交 **Canvas + FYPMS**；將 A1 海報匯出列印版 PDF 交 **FYPMS**。
+4. **匯出並提交：** 將更新好數字同截圖嘅**官方 HKUST ECE 格式報告**（開啟 Word 先按 `F9` 更新目錄頁碼）匯出 PDF 交 **Canvas + FYPMS**；將**官方直版 A0（`841×1189 mm`）海報**匯出列印版 PDF 交 **FYPMS**。
 
 ### 1 月 27 日（Mid-term Progress Day）前
-- 列印及張貼 A1 海報（1:00 PM 前完成，保留單據報銷 ≤ HKD 200）。
+- 列印及張貼 **直版 A0（`841×1189 mm`）海報**（1:00 PM 前完成，保留單據報銷 ≤ HKD 200）。
 - 三位隊友一齊對照 `MIDTERM_POSTER_AND_PITCH.md` 綵排 **5 分鐘 Pitch**。
 
 ### 2 月 – 5 月（Phase C — Final FYP）

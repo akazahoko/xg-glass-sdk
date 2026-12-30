@@ -3,16 +3,18 @@
 > **Project:** HKUST ECE Final Year Project (**MZ02**) — *xg.glass: Unified Smart Glasses Development SDK* (Reference App: **Blind Helper**)  
 > **Supervisor:** Prof. Zili Meng (`zilim@ust.hk`)  
 > **Team:** CHAU Sai Fung (`21065388`) · CHEUNG Chin Ho (`21065338`) · FONG Ka Po (`21057628`)  
-> **Data Snapshot:** 2026-12-28 (`main` @ `202d051` + 5 eyes-free UX upgrades, refreshed `OV70` 3-video benchmark)  
-> **Milestones:** **13 Jan 2027 (23:59)** upload progress report & poster (FYPMS) · **25 Jan 2027** poster stands ready (LTK/LTJ communal area) · **27 Jan 2027 (before 1:00 PM)** print & mount poster (up to HKD 200 reimbursed) · **27 Jan 2027 (1:45 PM reg · 2:00–5:30 PM, LTK)** ~5-minute pitch
+> **Data Snapshot:** 2026-12-31 (`main` @ `349f831` — AI-first accuracy, `EN` ↔ `繁體中文` UI, `ObstaclePolicy`, guaranteed green box, Cloud JSON `1.0 s / 3.5 s / 1.8 s` fusion)  
+> **Milestones:** **13 Jan 2027 (23:59)** upload progress report & **A0 vertical poster** (FYPMS) · **25 Jan 2027** poster stands ready (LTK/LTJ communal area) · **27 Jan 2027 (before 1:00 PM)** print & mount poster (up to HKD 200 reimbursed) · **27 Jan 2027 (1:45 PM reg · 2:00–5:30 PM, LTK)** ~5-minute pitch
 
 > **Privacy & Hygiene Note:** Contains zero API keys, secrets, or consumer phone brand/model names. All benchmark citations match [`benchmark_summary.md`](../benchmarks/results/benchmark_summary.md) and [`obstacle_benchmark_summary.md`](../benchmarks/results/obstacle_benchmark_summary.md) verbatim.
 
 ---
 
-## Part 1: Mid-Term Poster Blueprint & Copy (Portrait A1 / A0)
+## Part 1: Mid-Term Poster Blueprint & Copy (Official HKUST ECE Vertical A0)
 
-**Target Format:** Portrait **A1 (`594 × 841 mm`)** or **A0 (`841 × 1189 mm`)**, **3-column grid**, matte laminated print (budget ≤ HKD 200 reimbursed).
+**Target Format:** Built directly on the **official HKUST ECE Research Poster template** (`poster_template_final_2026.pptx`, **ONE slide only**, template canvas `950 × 1360 mm` / `37.40 × 53.54 in`, **printed in vertical A0 `841 × 1189 mm`**), **3-column grid**, **all graphics ≥ 300 effective DPI** (matte laminated print, budget ≤ HKD 200 reimbursed). Official HKUST ECE banner logo (`Picture 9`) is preserved intact alongside filled Title (`Table 1`) and Metadata (`Table 2`).
+
+**Generated File:** [`MIDTERM_POSTER.pptx`](MIDTERM_POSTER.pptx) (`3610 px` `fig1`, `3436 px` `fig2`, `3731 px` `fig3`, `1066 px` `qr_repo` → `329–402` effective DPI!).
 
 **Visual Design System (Accessible, High-Contrast):**
 - **Primary Navy:** `#003366` (headers, table headers, banner background)
@@ -79,9 +81,9 @@
 
 **Key Milestone Snapshot (At a Glance):**
 - **4** hardware/simulator adapters wired to one `GlassesClient` contract
-- **16** eyes-free Blind Helper commands (8 even rows)
-- **7** bundled offline AI assets (uncompressed `.tflite` + `.task` + labels)
-- **60/60** cloud Vision AI benchmark calls + **12/12** offline obstacle runs (`0` errors)
+- **16** bilingual Blind Helper commands (`EN` ↔ `繁體中文 (香港)` instant UI toggle)
+- **251+** automated tests (`83` `:core` + `4` `:app-contract` + `19` `:core-android` + `13` `:xgglass_app_logic` + `132` CLI pytest)
+- **0** crashes / `SIGSEGV` across continuous live E2E runs (`60/60` cloud + `12/12` offline trials)
 
 ---
 
@@ -185,7 +187,10 @@ flowchart TD
 
 **Safety-First Engineering:**
 - **3-Tier Priority Speech + Barge-In:** `URGENT` hazards interrupt `NORMAL` responses & `LOW` `"Path clear"` cues instantly (`1.15×` obstacle alerts, `1.25×` TTC, distance-jitter dedupe, `onStop()` mutex unlock).
-- **Approaching-Speed TTC Alerts:** `ApproachTracker` monitors closing speed (`m/s`) & time-to-collision across 30 FPS frames → urgent speech + stereo beep + `URGENT_DOUBLE` haptic (`1.4 s` cooldown).
+- **Guaranteed `#00E676` Green Box & `ObstaclePolicy` (`349f831`):** Pure-Kotlin `ObstaclePolicy` filters alerts to collision/trip hazards and large blocking obstacles (uncertain/low-confidence/`close_surface` speaks `"Obstacle"` / `"障礙物"`). `pinnedAlertBoxRef` (`2.5 s`) + `2.6 s` overlay freshness guarantee a green box on **all 4 alert paths** (Local TTC, Local spatial, MiDaS Depth, Cloud VLM).
+- **Tuned Cloud JSON Fusion (`349f831`):** Single-line JSON with `[ymin,xmin,ymax,xmax]` (`0..1000`) runs every **`1.0 s` walking / `3.5 s` stationary**, suppressing duplicates only when a specific local alert fired in the same direction within **`1.8 s`** (so Cloud clarifies generic depth warnings immediately).
+- **Door > Refrigerator Weighting (`b5300cc`):** `1.25×` door vs `0.60×` fridge priority + raw-top swap prevents closed doors from being misread as refrigerators.
+- **Approaching-Speed TTC Alerts:** Corridor-only `ApproachTracker` (`minSpeed = 0.95 m/s`, `2.8 s` cooldown) → urgent `1.25×` speech + stereo beep + `URGENT_DOUBLE` haptic.
 - **Step-Down / Drop-Off Heuristic:** `DepthAnalyzer` inspects lower-center floor bands (`x ∈ [0.30, 0.70]`) to warn of stairs-down / curbs ahead (`"Caution, step down or stairs ahead"` / `"小心，正前有落差或落樓梯"`).
 - **Auto-Offline Fallback:** After **2 consecutive cloud errors**, `VISION_AI` obstacle mode automatically switches to local `BALANCED_LITE2` + Depth; failed scene/Q&A/OCR calls fall back to `OV70` + `MLKIT_CHINESE`.
 - **Stillness Power-Saver:** Accelerometer `StillnessDetector` (`5 s` quiet) doubles depth interval & pauses `380 ms`/loop while standing still (with `3 s` post-alert guard).
@@ -268,7 +273,7 @@ Capture all 4 screenshots at native portrait resolution (`≥1080 px` wide), usi
 2. **Physical `arm64-v8a` Phone Benchmarks:** Re-run `run_obstacle_benchmark.py` across all 4 modes on real mobile hardware (with CPU/GPU/NPU delegate profiling) to replace emulator `x86_64` latency numbers.
 3. **Custom HKUST Campus Dataset:** Capture 20–30 s clips & photos across campus stairs, escalators, curbs, glass doors, wet-floor signs, and bilingual menus; evaluate accuracy, drop-off recall, and TTC timing.
 4. **Volunteer & NGO User Evaluation:** Conduct supervised usability sessions with visually impaired/blindfolded volunteers measuring task completion time, latency CDF, false-alarm rate, Cantonese clarity, and System Usability Scale (SUS).
-5. **Final SDK Polish & Packaging:** Finalize [`docs/vision-assist-sdk-api.md`](../../../docs/vision-assist-sdk-api.md), integration templates, and regression tests (**`98`** unit tests passing: `75` core + `19` core-android + `4` xgglass_app_logic; `132` CLI pytest passed, `2` skipped).
+5. **Final SDK Polish & Packaging:** Finalize [`docs/vision-assist-sdk-api.md`](../../../docs/vision-assist-sdk-api.md), integration templates, and regression tests (**`119`** Kotlin unit tests passing: `83` core + `4` app-contract + `19` core-android + `13` xgglass_app_logic; `132` CLI pytest passed, `2` skipped).
 
 ---
 
@@ -318,8 +323,8 @@ Capture all 4 screenshots at native portrait resolution (`≥1080 px` wide), usi
 - **Stage Cue:** Hold test device facing a prepared desk prop (water bottle, bilingual HK menu/price tag, mock HKD note, corridor banner). Keep volume clearly audible or mirror preview on laptop/tablet. Point briefly to **16-Command Grid** in Column 2.
 - **Script (~155 words):**
   > "Let's walk through **Blind Helper** live — keeping in mind it's an assistive aid, never a replacement for a cane or guide dog. First, notice the hands-free UX: audio-first connect chime, TalkBack support, hardware Volume shortcuts, and wake phrases like `'Hey Glass'` or `'你好眼鏡'`.
-  > **[Trigger 1 — Obstacle Mode (~25 s)]:** When I start Obstacle Mode, green boxes appear immediately with label, confidence, and fused approximate distance — offline, zero API cost. Objects on the side fire stereo `'bib-bib'` beacons; approaching hazards trigger urgent TTC alerts and double vibration; and urgent speech interrupts low-priority `'Path clear'` cues immediately.
-  > **[Trigger 2 — HK Localization (~25 s)]:** Next, for daily Hong Kong tasks, Smart OCR reads short text offline with ML Kit and escalates dense menus to Vision AI so prices aren't misread. We also have dedicated **Crosswalk**, **HKD Banknote / Octopus**, **Expiry / Medicine**, and **Find-Object Radar** modes — all outputting natural HK Cantonese.
+  > **[Trigger 1 — Obstacle Mode (~25 s)]:** When I start Obstacle Mode, our `ObstaclePolicy` filters alerts to genuine hazards and large blocking obstacles — saying simply `'Obstacle'` if uncertain instead of guessing. Every alert — Local TTC, Local spatial, MiDaS Depth, or Cloud JSON (running every 1 s walking with 1.8 s same-direction dedupe) — pins a bright green box with label, confidence, and fused distance. Side passersby fire stereo `'bib-bib'` beacons, and urgent speech cuts in instantly.
+  > **[Trigger 2 — HK Localization (~25 s)]:** Next, for daily Hong Kong tasks, our app now toggles instantly between English and Traditional Chinese UI. Smart Hybrid OCR, Find-Object Radar, and Enlarge View run AI-first when online for maximum accuracy with automatic offline fallback. We also have dedicated **Crosswalk**, **HKD Banknote / Octopus**, and **Expiry / Medicine** modes outputting natural HK Cantonese.
   > **[Trigger 3 — Enlarge View (~15 s)]:** Finally, **Enlarge View** crops what I ask for — or point at — with 2.2× progressive upscaling and low-vision filters like Yellow on Black."
 - **Contingency Rule:** If Wi-Fi drops or live audio gets noisy in LTK, switch immediately to **Demo Mode / cached `test_photo.jpg` / pre-recorded 45 s clip** on laptop and point to **Screenshots 1–4** in Column 3.
 
