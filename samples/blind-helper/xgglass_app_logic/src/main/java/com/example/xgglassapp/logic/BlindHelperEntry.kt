@@ -256,16 +256,16 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             ),
             UserSettingField(
                 key = KEY_DETECTION_MODEL,
-                label = "Detection Model",
-                hint = "hybrid, yolo, mlkit, or vision-ai",
-                defaultValue = "hybrid",
+                label = "Detection Model (Speed / Accuracy)",
+                hint = "lite0, lite2, ov70, yolo11n, ssd_mobilenet_v2, yolo, mlkit, or ai",
+                defaultValue = "lite2",
                 inputType = UserSettingInputType.TEXT,
             ),
             UserSettingField(
-                key = KEY_PERF_MODE,
-                label = "Performance Mode",
-                hint = "fast_depth, balanced, or high_accuracy",
-                defaultValue = "balanced",
+                key = KEY_HYBRID_CLOUD,
+                label = "Hybrid Cloud AI Assist",
+                hint = "true or false (run cloud Vision AI in parallel with the selected local model)",
+                defaultValue = "true",
                 inputType = UserSettingInputType.TEXT,
             ),
             UserSettingField(
@@ -1260,12 +1260,43 @@ class BlindHelperEntry : UniversalAppEntrySimple {
     private fun resolveDetectionModel(settings: Map<String, String>): DetectionModel {
         val raw = settings[KEY_DETECTION_MODEL]?.trim()?.lowercase()
             ?: settings[KEY_OCR_MODEL]?.trim()?.lowercase()
+        if (raw == null || raw.isBlank() || raw == "hybrid") {
+            // Legacy migration: old `hybrid` + performance tier selects the concrete local model.
+            return legacyLocalModelFor(settings)
+        }
         return when (raw) {
             "yolo", "yolov8", "yolov8n", "tflite" -> DetectionModel.YOLO
+            "yolo11", "yolo11n", "yolo11-nano", "yolo11_nano" -> DetectionModel.YOLO11_NANO
+            "ov70", "yoloe", "yoloe26", "yolo_open_vocab", "open-vocab", "open_vocab", "blind_nav" ->
+                DetectionModel.YOLO_OPEN_VOCAB
+            "lite0", "fast_lite", "fast-lite", "efficientdet_lite0", "efficientdet-lite0" ->
+                DetectionModel.FAST_LITE
+            "lite2", "balanced_lite2", "balanced-lite2", "efficientdet_lite2", "efficientdet-lite2" ->
+                DetectionModel.BALANCED_LITE2
+            "ssd", "ssdmv2", "ssdlite", "ssd_mobilenet_v2", "ssd-mobilenet-v2", "mobilenetv2" ->
+                DetectionModel.SSD_MOBILENET_V2
             "mlkit" -> DetectionModel.MLKIT
             "vision-ai", "vision_ai", "ai", "llm", "online" -> DetectionModel.VISION_AI
-            else -> DetectionModel.HYBRID
+            else -> DetectionModel.BALANCED_LITE2
         }
+    }
+
+    private fun legacyLocalModelFor(settings: Map<String, String>): DetectionModel =
+        when (settings[KEY_PERF_MODE]?.trim()?.lowercase()) {
+            "fast", "fast_depth" -> DetectionModel.FAST_LITE
+            "high_accuracy", "high", "oiv7", "ov" -> DetectionModel.YOLO_OPEN_VOCAB
+            else -> DetectionModel.BALANCED_LITE2
+        }
+
+    /** Hybrid cloud assist is an independent toggle applied on top of any local detector. */
+    private fun resolveHybridCloudEnabled(settings: Map<String, String>): Boolean {
+        val raw = settings[KEY_HYBRID_CLOUD]?.trim()?.lowercase()
+        if (raw != null) {
+            return raw == "true" || raw == "1" || raw == "yes" || raw == "on"
+        }
+        // Legacy fallback: only the old `hybrid` model token implied cloud assist.
+        val legacyModel = settings[KEY_DETECTION_MODEL]?.trim()?.lowercase()
+        return legacyModel == null || legacyModel.isBlank() || legacyModel == "hybrid"
     }
 
     private fun buildObstacleOptions(settings: Map<String, String>): DetectionOptions {
@@ -3118,7 +3149,8 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         val aiConfig: VisionAiClient.VisionAiConfig,
         val obstacleOptions: DetectionOptions,
         val selectedDetectionModel: DetectionModel,
-        val perfMode: String,
+        val profileName: String,
+        val cloudAssistEnabled: Boolean,
         val baseObstacleSensitivity: Float,
         val depthIntervalMs: Long,
         val enableDepth: Boolean,
@@ -3150,8 +3182,20 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         val localCheckCount = AtomicInteger(0)
         val localLatencyTotalMs = AtomicLong(0L)
         val localUrgentCount = AtomicInteger(0)
+        // P0 per-stage timing totals (averaged over checks in the summary log).
+        val localDecodeTotalMs = AtomicLong(0L)
+        val localPreprocessTotalMs = AtomicLong(0L)
+        val localInferenceTotalMs = AtomicLong(0L)
+        val localPostprocessTotalMs = AtomicLong(0L)
+        val trackerTotalMs = AtomicLong(0L)
         val depthCheckCount = AtomicInteger(0)
         val depthLatencyTotalMs = AtomicLong(0L)
+        val depthDecodeTotalMs = AtomicLong(0L)
+        val depthPreprocessTotalMs = AtomicLong(0L)
+        val depthInferenceTotalMs = AtomicLong(0L)
+        val depthPostprocessTotalMs = AtomicLong(0L)
+        val previewCallCount = AtomicInteger(0)
+        val previewLatencyTotalMs = AtomicLong(0L)
         var lastDepthCheckAtMs: Long = 0L
         val lastCalibLogAtMsRef = AtomicLong(0L)
         val cloudCheckCount = AtomicInteger(0)
@@ -3181,25 +3225,14 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         val aiConfig = buildAiConfig(ctx.settings)
         val obstacleOptions = buildObstacleOptions(ctx.settings)
         val selectedDetectionModel = obstacleOptions.model
-        val perfMode = when (ctx.settings[KEY_PERF_MODE]?.trim()?.lowercase()) {
-            "fast", "fast_depth" -> "fast_depth"
-            "high_accuracy", "high", "oiv7", "ov" -> "high_accuracy"
-            else -> "balanced"
-        }
+        val profileName = DetectionModelSelector.profileName(selectedDetectionModel)
+        val hybridCloudEnabled = resolveHybridCloudEnabled(ctx.settings)
+        val cloudAssistEnabled = selectedDetectionModel == DetectionModel.VISION_AI || hybridCloudEnabled
         val baseObstacleSensitivity = (ctx.settings[KEY_OBSTACLE_SENSITIVITY]?.toFloatOrNull() ?: 1.0f)
             .coerceIn(0.5f, 2.0f)
-        val depthIntervalMs = when (perfMode) {
-            "fast_depth" -> 1800L
-            "high_accuracy" -> 1200L
-            else -> 1500L
-        }
+        val depthIntervalMs = DetectionModelSelector.depthIntervalMs(selectedDetectionModel)
         val enableDepth = selectedDetectionModel != DetectionModel.VISION_AI
-        val isOfflineOnly = aiConfig.apiKey.isBlank() ||
-            selectedDetectionModel == DetectionModel.MLKIT ||
-            selectedDetectionModel == DetectionModel.YOLO ||
-            selectedDetectionModel == DetectionModel.YOLO_OPEN_VOCAB ||
-            selectedDetectionModel == DetectionModel.FAST_LITE ||
-            selectedDetectionModel == DetectionModel.BALANCED_LITE2
+        val isOfflineOnly = !cloudAssistEnabled || aiConfig.apiKey.isBlank()
         val systemPrompt = if (cantonese) {
             "你係智能眼鏡實時障礙物助手。只報會撞倒、絆倒或受傷嘅危險（車、單車、樓梯、落差、積水），或者大件擋住行路通道嘅障礙（人、檯、牆、門、柱、路障）。忽略細小物件、招牌、海報、螢幕同唔阻路嘅側邊物件。如果明顯擋路但唔肯定係乜，msg 填「正前有障礙物」，唔好估。如果見到前面係分叉路／岔路（中間被分隔、左右兩邊都有路行），喺 JSON 加入 \"fork\":true、\"branches\":\"left,right\"（逗號分隔，可用 left/front_left/front/front_right/right）同 \"fork_conf\":0.0-1.0；否則寫 \"fork\":false。只輸出單行 JSON，box 用 0 至 1000 [ymin,xmin,ymax,xmax]：暢通答 {\"safe\":true,\"fork\":false}；擋路或危險答 {\"safe\":false,\"msg\":\"<最多5個中文字>\",\"dir\":\"left|front_left|front|front_right|right\",\"box\":[ymin,xmin,ymax,xmax]}。"
         } else {
@@ -3220,7 +3253,8 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             aiConfig = aiConfig,
             obstacleOptions = obstacleOptions,
             selectedDetectionModel = selectedDetectionModel,
-            perfMode = perfMode,
+            profileName = profileName,
+            cloudAssistEnabled = cloudAssistEnabled,
             baseObstacleSensitivity = baseObstacleSensitivity,
             depthIntervalMs = depthIntervalMs,
             enableDepth = enableDepth,
@@ -3362,11 +3396,9 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 VideoStreamOptions(
                     preferredWidth = 640,
                     preferredHeight = 480,
-                    frameRateTier = if (config.isOfflineOnly) {
-                        VideoFrameRateTier.NATIVE
-                    } else {
-                        VideoFrameRateTier.HIGH
-                    },
+                    // 15 FPS is plenty for the detector loop (~3-8 FPS) and halves camera
+                    // analysis/JPEG work compared with NATIVE 30 FPS, avoiding camera stalls.
+                    frameRateTier = VideoFrameRateTier.HIGH,
                 )
             )
             state.session = streamRes.getOrNull()
@@ -3568,6 +3600,8 @@ class BlindHelperEntry : UniversalAppEntrySimple {
     ) {
         val nowSafe = System.currentTimeMillis()
         if (nowSafe - state.lastLocalAlertAtMsRef.get() < 3_000L) return
+        // Do not immediately say/display "Path clear" over a fork heads-up.
+        if (nowSafe - state.lastForkAlertAtMsRef.get() < 3_500L) return
         val shouldDisplay = !throttleDisplay || (nowSafe - state.lastDemoDisplayAtMs >= 1_500L)
         if (shouldDisplay && ctx.client.capabilities.canDisplayText) {
             if (throttleDisplay) state.lastDemoDisplayAtMs = nowSafe
@@ -3604,15 +3638,17 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         confidence: Float,
         source: String,
     ) {
-        if (branches.isEmpty()) return
+        val uniqueBranches = branches.distinct()
+        if (uniqueBranches.isEmpty()) return
         val now = System.currentTimeMillis()
         if (now - state.lastLocalAlertAtMsRef.get() < 2_500L) return
+        if (now - state.lastCloudWarningAtMs < 2_500L) return
         val prev = state.lastForkAlertAtMsRef.get()
         if (now - prev < 20_000L) return
         if (!state.lastForkAlertAtMsRef.compareAndSet(prev, now)) return
 
-        val hasLeft = branches.any { it == DirectionSector.LEFT || it == DirectionSector.FRONT_LEFT }
-        val hasRight = branches.any { it == DirectionSector.RIGHT || it == DirectionSector.FRONT_RIGHT }
+        val hasLeft = uniqueBranches.any { it == DirectionSector.LEFT || it == DirectionSector.FRONT_LEFT }
+        val hasRight = uniqueBranches.any { it == DirectionSector.RIGHT || it == DirectionSector.FRONT_RIGHT }
         val message = if (config.cantonese) {
             when {
                 hasLeft && hasRight -> "前方似乎有分叉路，左右兩邊都有路。"
@@ -3628,21 +3664,46 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 else -> "There may be a fork ahead. Please be careful."
             }
         }
-        ctx.log("Fork [$source] (conf=${"%.2f".format(confidence)}, branches=${branches.joinToString(",")}): $message")
-        dispatchSpeech(
-            scope = scope,
-            ctx = ctx,
-            text = message,
-            priority = SpeechPriority.NORMAL,
-            displayText = message,
-        )
-        scope.launch {
-            for (dir in branches) {
-                val pan = if (dir == DirectionSector.LEFT || dir == DirectionSector.FRONT_LEFT) -0.6f else 0.6f
-                AndroidSpatialAudioPlayer.playDirectionalBeep(pan = pan, urgent = false)
-                delay(170L)
+        val announceScope = ctx.scope ?: scope
+        fun playBranchBeacons() {
+            announceScope.launch {
+                for (dir in uniqueBranches) {
+                    val pan = when (dir) {
+                        DirectionSector.LEFT -> -0.6f
+                        DirectionSector.FRONT_LEFT -> -0.35f
+                        DirectionSector.FRONT -> 0f
+                        DirectionSector.FRONT_RIGHT -> 0.35f
+                        DirectionSector.RIGHT -> 0.6f
+                    }
+                    AndroidSpatialAudioPlayer.playDirectionalBeep(pan = pan, urgent = false)
+                    delay(170L)
+                }
             }
         }
+        val logText = "conf=${"%.2f".format(java.util.Locale.US, confidence)}, branches=${uniqueBranches.joinToString(",")}"
+        if (quietObstacleEnabled(ctx.settings)) {
+            if (ctx.client.capabilities.canDisplayText) {
+                ctx.client.display(message, DisplayOptions())
+            }
+            triggerObstacleHaptic(ctx, urgentDouble = false)
+            playBranchBeacons()
+            ctx.log("Fork [$source] [QUIET] ($logText): $message")
+            return
+        }
+        val dispatched = dispatchSpeech(
+            scope = announceScope,
+            ctx = ctx,
+            text = message,
+            priority = SpeechPriority.LOW,
+            displayText = message,
+        )
+        if (!dispatched) {
+            // Let the next depth/cloud frame retry instead of suppressing fork for 20 s.
+            state.lastForkAlertAtMsRef.compareAndSet(now, prev)
+            return
+        }
+        playBranchBeacons()
+        ctx.log("Fork [$source] ($logText): $message")
     }
 
     private fun maybeLaunchObstacleDepthCheck(
@@ -3677,11 +3738,21 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         val depthSensitivity = effectiveObstacleSensitivity(config.baseObstacleSensitivity)
         val depthResult = ctx.client.estimateDepth(frameBytes, depthSensitivity)
         depthResult.onFailure { err ->
+            state.forkConsecutive.set(0)
             ctx.log("Depth estimator error: ${err.message ?: err::class.simpleName}")
         }
-        val depth = depthResult.getOrNull() ?: return
+        val depth = depthResult.getOrNull() ?: run {
+            state.forkConsecutive.set(0)
+            return
+        }
         state.depthCheckCount.incrementAndGet()
         state.depthLatencyTotalMs.addAndGet(depth.latencyMs)
+        depth.stageTimings?.let { timings ->
+            state.depthDecodeTotalMs.addAndGet(timings.decodeMs)
+            state.depthPreprocessTotalMs.addAndGet(timings.preprocessMs)
+            state.depthInferenceTotalMs.addAndGet(timings.inferenceMs)
+            state.depthPostprocessTotalMs.addAndGet(timings.postprocessMs)
+        }
         val nowDepth = System.currentTimeMillis()
         state.latestDepthRef.set(nowDepth to depth)
         maybeLogDepthCalib(ctx, state, depth, nowDepth)
@@ -3802,13 +3873,8 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         frameBytes: ByteArray,
     ) {
         val now = System.currentTimeMillis()
-        val model = config.selectedDetectionModel
         val cloudIntervalMs = if (state.wasStationary) 3_500L else 1_000L
-        if (model == DetectionModel.MLKIT ||
-            model == DetectionModel.YOLO ||
-            model == DetectionModel.YOLO_OPEN_VOCAB ||
-            model == DetectionModel.FAST_LITE ||
-            model == DetectionModel.BALANCED_LITE2 ||
+        if (!config.cloudAssistEnabled ||
             config.aiConfig.apiKey.isBlank() ||
             state.cloudJob?.isActive == true ||
             now - state.lastCloudStartedAtMs < cloudIntervalMs
@@ -3986,6 +4052,21 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         val urgent: Int = 0,
     )
 
+    private fun emitObstaclePreview(
+        ctx: UniversalAppContext,
+        state: ObstacleRunState,
+        frameBytes: ByteArray,
+    ) {
+        val start = System.nanoTime()
+        ctx.onCapturedImage?.invoke(
+            CapturedImage(jpegBytes = frameBytes, sourceModel = ctx.environment.model)
+        )
+        state.previewCallCount.incrementAndGet()
+        state.previewLatencyTotalMs.addAndGet(
+            ((System.nanoTime() - start) / 1_000_000L).coerceAtLeast(0L),
+        )
+    }
+
     private fun pinObstacleAlertBox(
         ctx: UniversalAppContext,
         state: ObstacleRunState,
@@ -3999,9 +4080,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             val base = if (now - ts <= 1_000L) current else emptyList()
             now to mergeWithPinnedBox(base, state, now)
         }
-        ctx.onCapturedImage?.invoke(
-            CapturedImage(jpegBytes = frameBytes, sourceModel = ctx.environment.model)
-        )
+        emitObstaclePreview(ctx, state, frameBytes)
     }
 
     private fun mergeWithPinnedBox(
@@ -4038,15 +4117,12 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             val now = System.currentTimeMillis()
             val merged = mergeWithPinnedBox(emptyList(), state, now)
             latestDetections.set(if (merged.isEmpty()) 0L to emptyList() else now to merged)
-            ctx.onCapturedImage?.invoke(
-                CapturedImage(jpegBytes = frameBytes, sourceModel = ctx.environment.model)
-            )
+            emitObstaclePreview(ctx, state, frameBytes)
             return LocalObstacleStepResult()
         }
         val localBackendModel = DetectionModelSelector.selectLocal(
             fallbackOfflineActive = fallbackOfflineActive,
             selectedDetectionModel = config.selectedDetectionModel,
-            perfMode = config.perfMode,
         )
         val localResult = ctx.client.detectorExtraction(
             frameBytes,
@@ -4059,33 +4135,46 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             val now = System.currentTimeMillis()
             val merged = mergeWithPinnedBox(emptyList(), state, now)
             latestDetections.set(if (merged.isEmpty()) 0L to emptyList() else now to merged)
-            ctx.onCapturedImage?.invoke(
-                CapturedImage(jpegBytes = frameBytes, sourceModel = ctx.environment.model)
-            )
+            emitObstaclePreview(ctx, state, frameBytes)
             ctx.log("Local detector error ($localBackendModel): ${err.message ?: err::class.simpleName}")
         }
         val det = localResult.getOrNull() ?: return LocalObstacleStepResult()
+        det.timings?.let { timings ->
+            state.localDecodeTotalMs.addAndGet(timings.decodeMs)
+            state.localPreprocessTotalMs.addAndGet(timings.preprocessMs)
+            state.localInferenceTotalMs.addAndGet(timings.inferenceMs)
+            state.localPostprocessTotalMs.addAndGet(timings.postprocessMs)
+        }
         val detLatencyMs = det.latencyMs ?: (System.currentTimeMillis() - loopStart)
         val engineTag = when (det.usedModel) {
             DetectionModel.YOLO_OPEN_VOCAB -> "OV70"
             DetectionModel.BALANCED_LITE2 -> "LITE2"
             DetectionModel.YOLO -> "YOLO"
             DetectionModel.FAST_LITE -> "LITE0"
+            DetectionModel.YOLO11_NANO -> "YOLO11"
+            DetectionModel.SSD_MOBILENET_V2 -> "SSD"
             else -> "MLKit"
         }
         val freshDepth = state.latestDepthRef.get()
             ?.takeIf { (System.currentTimeMillis() - it.first) <= 2_000L }
             ?.second
         val nowDet = System.currentTimeMillis()
-        val enrichedItems = stabilizeObstacleItems(det.items, freshDepth, frameBytes, nowDet, state)
+        val (enrichedItems, trackerMs) = stabilizeObstacleItems(
+            rawItems = det.items,
+            freshDepth = freshDepth,
+            frameWidth = det.frameWidth,
+            frameHeight = det.frameHeight,
+            frameBytes = frameBytes,
+            nowMs = nowDet,
+            state = state,
+        )
+        state.trackerTotalMs.addAndGet(trackerMs)
         val filteredObstacles: List<FilteredObstacle> = enrichedItems.mapNotNull { item ->
             ObstaclePolicy.evaluateForObstacleAlert(item, obstacleSensitivity)
         }
         val filteredItems = filteredObstacles.map { it.item }
         latestDetections.set(nowDet to mergeWithPinnedBox(filteredItems, state, nowDet))
-        ctx.onCapturedImage?.invoke(
-            CapturedImage(jpegBytes = frameBytes, sourceModel = ctx.environment.model)
-        )
+        emitObstaclePreview(ctx, state, frameBytes)
         val approachAlertFired = maybeEmitApproachAlert(
             scope = scope,
             ctx = ctx,
@@ -4417,16 +4506,26 @@ class BlindHelperEntry : UniversalAppEntrySimple {
     private fun stabilizeObstacleItems(
         rawItems: List<DetectedItem>,
         freshDepth: DepthEstimate?,
+        frameWidth: Int,
+        frameHeight: Int,
         frameBytes: ByteArray,
         nowMs: Long,
         state: ObstacleRunState,
-    ): List<DetectedItem> {
-        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        runCatching {
-            android.graphics.BitmapFactory.decodeByteArray(frameBytes, 0, frameBytes.size, bounds)
+    ): Pair<List<DetectedItem>, Long> {
+        val frameW: Int
+        val frameH: Int
+        if (frameWidth > 0 && frameHeight > 0) {
+            frameW = frameWidth
+            frameH = frameHeight
+        } else {
+            // Fallback only for detectors that could not report source dimensions.
+            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            runCatching {
+                android.graphics.BitmapFactory.decodeByteArray(frameBytes, 0, frameBytes.size, bounds)
+            }
+            frameW = if (bounds.outWidth > 0) bounds.outWidth else 640
+            frameH = if (bounds.outHeight > 0) bounds.outHeight else 480
         }
-        val frameW = if (bounds.outWidth > 0) bounds.outWidth else 640
-        val frameH = if (bounds.outHeight > 0) bounds.outHeight else 480
         val geometry = AndroidCameraGeometry.current(frameW, frameH)
         val measured = rawItems
             .filterNot { ObstacleNarration.shouldSuppressFridgeFalsePositive(it) }
@@ -4435,8 +4534,14 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                     estimatedDistanceM = SpatialMath.estimateDistanceMeters(item, freshDepth, geometry),
                 )
             }
-        return state.obstacleTracker.update(measured, nowMs)
+        val trackerStart = System.nanoTime()
+        val tracked = state.obstacleTracker.update(measured, nowMs)
+        val trackerMs = ((System.nanoTime() - trackerStart) / 1_000_000L).coerceAtLeast(0L)
+        return tracked to trackerMs
     }
+
+    private fun avgPerCheck(totalMs: Long, count: Int): Long =
+        if (count > 0) totalMs / count else 0L
 
     private suspend fun cleanupObstacleRun(
         ctx: UniversalAppContext,
@@ -4502,6 +4607,17 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             val depthLatencyTotalMs = state.depthLatencyTotalMs.get()
             val cloudCheckCount = state.cloudCheckCount.get()
             val cloudLatencyTotalMs = state.cloudLatencyTotalMs.get()
+            val localDecodeAvg = avgPerCheck(state.localDecodeTotalMs.get(), localCheckCount)
+            val localPreprocessAvg = avgPerCheck(state.localPreprocessTotalMs.get(), localCheckCount)
+            val localInferenceAvg = avgPerCheck(state.localInferenceTotalMs.get(), localCheckCount)
+            val localPostprocessAvg = avgPerCheck(state.localPostprocessTotalMs.get(), localCheckCount)
+            val trackerAvg = avgPerCheck(state.trackerTotalMs.get(), localCheckCount)
+            val depthDecodeAvg = avgPerCheck(state.depthDecodeTotalMs.get(), depthCheckCount)
+            val depthPreprocessAvg = avgPerCheck(state.depthPreprocessTotalMs.get(), depthCheckCount)
+            val depthInferenceAvg = avgPerCheck(state.depthInferenceTotalMs.get(), depthCheckCount)
+            val depthPostprocessAvg = avgPerCheck(state.depthPostprocessTotalMs.get(), depthCheckCount)
+            val previewCount = state.previewCallCount.get()
+            val previewAvg = avgPerCheck(state.previewLatencyTotalMs.get(), previewCount)
             val obstacleSensitivity = effectiveObstacleSensitivity(config.baseObstacleSensitivity)
             val elapsedMs = (System.currentTimeMillis() - state.modeStartMs).coerceAtLeast(1L)
             val elapsedSecTenths = (elapsedMs / 100L) / 10.0
@@ -4511,10 +4627,17 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             val avgCloudMs = if (cloudCheckCount > 0) cloudLatencyTotalMs / cloudCheckCount else 0L
             val sourceMode = if (session != null) "stream" else "photo-fallback"
             ctx.log(
-                "Hybrid obstacle summary (${elapsedSecTenths}s, $sourceMode, perf=${config.perfMode}, sens=${ObstacleNarration.formatSensitivity(obstacleSensitivity)}x): " +
+                "Hybrid obstacle summary (${elapsedSecTenths}s, $sourceMode, model=${config.selectedDetectionModel.name}, " +
+                    "profile=${config.profileName}, hybridCloud=${config.cloudAssistEnabled}, " +
+                    "sens=${ObstacleNarration.formatSensitivity(obstacleSensitivity)}x): " +
                     "Local=$localCheckCount checks (~${localFpsTenths} FPS, avg ${avgLocalMs} ms, $localUrgentCount urgent), " +
                     "Depth=$depthCheckCount checks (avg ${avgDepthMs} ms), " +
-                    "Cloud=$cloudCheckCount checks (avg ${avgCloudMs} ms)"
+                    "Cloud=$cloudCheckCount checks (avg ${avgCloudMs} ms) | " +
+                    "Stages(avg/check): detect(decode=${localDecodeAvg}ms, preprocess=${localPreprocessAvg}ms, " +
+                    "inference=${localInferenceAvg}ms, postprocess=${localPostprocessAvg}ms), " +
+                    "tracker=${trackerAvg}ms, depth(decode=${depthDecodeAvg}ms, preprocess=${depthPreprocessAvg}ms, " +
+                    "inference=${depthInferenceAvg}ms, postprocess=${depthPostprocessAvg}ms), " +
+                    "preview=${previewAvg}ms/$previewCount calls, cloud=${avgCloudMs}ms"
             )
         }
     }
@@ -4610,6 +4733,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         const val KEY_UI_LANGUAGE = "blind_helper_ui_language"
         const val KEY_OCR_MODEL = "blind_helper_ocr_model"
         const val KEY_DETECTION_MODEL = "blind_helper_detection_model"
+        const val KEY_HYBRID_CLOUD = "blind_helper_hybrid_cloud"
         const val KEY_PERF_MODE = "blind_helper_perf_mode"
         const val KEY_OBSTACLE_SENSITIVITY = "blind_helper_obstacle_sensitivity"
         const val KEY_ENLARGE_FILTER = "blind_helper_enlarge_filter"

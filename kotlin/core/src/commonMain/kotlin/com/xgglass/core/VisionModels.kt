@@ -75,6 +75,8 @@ data class DepthEstimate(
     val calibShift: Float? = null,
     val pitchDownDeg: Float? = null,
     val wallAhead: Boolean = false,
+    /** Per-stage timing breakdown for profiling; null when unavailable. */
+    val stageTimings: StageTimings? = null,
 )
 
 /** Haptic feedback patterns for Android vibration */

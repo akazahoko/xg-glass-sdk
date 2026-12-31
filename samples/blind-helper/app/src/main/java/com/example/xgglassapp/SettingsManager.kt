@@ -131,23 +131,56 @@ class SettingsManager(private val context: Context) {
     }
 
     // ---------------------------------------------------------------------
-    // Object-detection model (shared with the logic module)
+    // Object-detection model + independent hybrid cloud assist
+    // (shared with the logic module)
     // ---------------------------------------------------------------------
     fun getDetectionModel(): String {
-        return sharedPreferences.getString("blind_helper_detection_model", DEFAULT_DETECTION_MODEL)
-            ?: DEFAULT_DETECTION_MODEL
+        val raw = sharedPreferences.getString(DETECTION_MODEL, null)
+            ?.trim()
+            ?.lowercase(Locale.ROOT)
+        if (raw == null || raw == "hybrid" || raw.isBlank()) {
+            // Legacy migration: old `hybrid` + performance tier decides the concrete local model.
+            return legacyLocalModelFor(getPerfMode())
+        }
+        return raw
     }
 
     fun setDetectionModel(detectionModel: String) {
-        sharedPreferences.edit().putString("blind_helper_detection_model", detectionModel).apply()
+        val normalized = detectionModel.trim().lowercase(Locale.ROOT)
+        sharedPreferences.edit().putString(DETECTION_MODEL, normalized).apply()
     }
 
+    /**
+     * Whether cloud Vision AI runs in parallel with the selected local detector.
+     * Legacy installs that stored `hybrid` as a model default to enabled; explicit local
+     * installs default to disabled until the user turns the switch on.
+     */
+    fun getHybridCloudEnabled(): Boolean {
+        val stored = sharedPreferences.getString(HYBRID_CLOUD, null)
+        if (stored != null) return stored.equals("true", ignoreCase = true)
+        val raw = sharedPreferences.getString(DETECTION_MODEL, null)
+            ?.trim()
+            ?.lowercase(Locale.ROOT)
+        return raw == null || raw == "hybrid"
+    }
+
+    fun setHybridCloudEnabled(enabled: Boolean) {
+        sharedPreferences.edit().putString(HYBRID_CLOUD, if (enabled) "true" else "false").apply()
+    }
+
+    /** Legacy performance key kept only for migrating old `hybrid` installs. */
     fun getPerfMode(): String {
         return sharedPreferences.getString(PERF_MODE, DEFAULT_PERF_MODE) ?: DEFAULT_PERF_MODE
     }
 
     fun setPerfMode(perfMode: String) {
         sharedPreferences.edit().putString(PERF_MODE, perfMode).apply()
+    }
+
+    private fun legacyLocalModelFor(perfMode: String): String = when (perfMode.trim().lowercase(Locale.ROOT)) {
+        "fast", "fast_depth" -> "lite0"
+        "high_accuracy", "high", "oiv7", "ov" -> "ov70"
+        else -> "lite2"
     }
 
     fun getObstacleSensitivity(): Float {
@@ -359,6 +392,7 @@ class SettingsManager(private val context: Context) {
         const val LANGUAGE = "blind_helper_language"
         const val OCR_MODEL = "blind_helper_ocr_model"
         const val DETECTION_MODEL = "blind_helper_detection_model"
+        const val HYBRID_CLOUD = "blind_helper_hybrid_cloud"
         const val PERF_MODE = "blind_helper_perf_mode"
         const val OBSTACLE_SENSITIVITY = "blind_helper_obstacle_sensitivity"
         const val ENLARGE_FILTER = "blind_helper_enlarge_filter"
@@ -385,7 +419,7 @@ class SettingsManager(private val context: Context) {
         const val DEFAULT_THEME_MODE = "auto"
         const val DEFAULT_LANGUAGE = "en"
         const val DEFAULT_OCR_MODEL = "hybrid"
-        const val DEFAULT_DETECTION_MODEL = "hybrid"
+        const val DEFAULT_DETECTION_MODEL = "lite2"
         const val DEFAULT_PERF_MODE = "balanced"
         const val DEFAULT_OBSTACLE_SENSITIVITY = "1.0"
         const val DEFAULT_ENLARGE_FILTER = "sharpen"
@@ -424,7 +458,7 @@ class SettingsManager(private val context: Context) {
         settings[LANGUAGE] = getLanguage()
         settings[OCR_MODEL] = getOcrModel()
         settings[DETECTION_MODEL] = getDetectionModel()
-        settings[PERF_MODE] = getPerfMode()
+        settings[HYBRID_CLOUD] = getHybridCloudEnabled().toString()
         settings[OBSTACLE_SENSITIVITY] = "%.1f".format(Locale.US, getObstacleSensitivity())
         settings[ENLARGE_FILTER] = getEnlargeFilter()
         settings[WAKE_WORD_ENABLED] = getWakeWordEnabled().toString()
@@ -477,7 +511,13 @@ class SettingsManager(private val context: Context) {
                     editor.putString(LANGUAGE, if (normalized == "zh") "yue" else "en")
                 }
                 OCR_MODEL -> editor.putString(OCR_MODEL, value)
-                DETECTION_MODEL -> editor.putString(DETECTION_MODEL, value)
+                DETECTION_MODEL -> {
+                    val normalized = value.trim().lowercase(Locale.ROOT)
+                    // Preserve a legacy "hybrid" token only if an old caller sends it; the UI
+                    // writes concrete local tokens from now on.
+                    editor.putString(DETECTION_MODEL, normalized)
+                }
+                HYBRID_CLOUD -> editor.putString(HYBRID_CLOUD, value.trim())
                 PERF_MODE -> editor.putString(PERF_MODE, value)
                 OBSTACLE_SENSITIVITY -> editor.putString(OBSTACLE_SENSITIVITY, value)
                 ENLARGE_FILTER -> editor.putString(ENLARGE_FILTER, value)

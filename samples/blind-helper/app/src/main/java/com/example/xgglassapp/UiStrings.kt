@@ -399,11 +399,20 @@ object UiStrings {
     }
 
     fun visionSectionTitle(zh: Boolean): String = if (zh) "視覺與障礙物偵測" else "Vision & Obstacle Detection"
-    fun detectionModelSectionTitle(zh: Boolean): String = if (zh) "物件偵測模型" else "DETECTION MODEL"
+    fun detectionModelSectionTitle(zh: Boolean): String = if (zh) "物件偵測模型（速度／準確度）" else "DETECTION MODEL (SPEED / ACCURACY)"
     fun detectionModelSpinnerDesc(zh: Boolean): String = if (zh) "物件偵測模型" else "Object detection model"
 
-    fun perfModeSectionTitle(zh: Boolean): String = if (zh) "效能模式" else "PERFORMANCE MODE"
-    fun perfModeSpinnerDesc(zh: Boolean): String = if (zh) "偵測效能模式" else "Detection performance mode"
+    fun hybridCloudSwitch(zh: Boolean): String = if (zh) {
+        "混合雲端 AI 輔助（與本機模型並行）"
+    } else {
+        "Hybrid cloud AI assist (parallel to local model)"
+    }
+
+    fun hybridCloudHint(zh: Boolean): String = if (zh) {
+        "已設定 API 金鑰時，雲端 Vision AI 會與所選本機模型並行分析；可隨時獨立開關。"
+    } else {
+        "Runs cloud Vision AI in parallel with the selected on-device model when an API key is configured. Toggle independently."
+    }
 
     fun obstacleSensitivitySectionTitle(zh: Boolean): String = if (zh) {
         "障礙物靈敏度 / 偵測距離"
@@ -634,32 +643,53 @@ object UiStrings {
 
     fun detectionModelOptions(zh: Boolean): List<Pair<String, String>> = if (zh) {
         listOf(
-            "hybrid（YOLO + 雲端 AI）" to "hybrid",
-            "yolo（裝置端 YOLOv8n 離線）" to "yolo",
-            "mlkit（裝置端 ML Kit 離線）" to "mlkit",
-            "ai（雲端視覺 AI）" to "ai",
+            "快速 — EfficientDet-Lite0 INT8（320px，COCO）" to "lite0",
+            "平衡 — EfficientDet-Lite2 INT8（448px，COCO）" to "lite2",
+            "高準確度（室內）— YOLOE-26n 70 類（320px）" to "ov70",
+            "快速 COCO — YOLO11n INT8（640px）" to "yolo11n",
+            "超輕量 — SSD-MobileNetV2 FP16（256px，COCO）" to "ssd_mobilenet_v2",
+            "舊版 — YOLOv8n FP16（640px，COCO）" to "yolo",
+            "通用輕量 — Google ML Kit" to "mlkit",
+            "僅雲端 — Vision AI（無本機模型）" to "ai",
         )
     } else {
         listOf(
-            "hybrid (YOLO + Cloud AI)" to "hybrid",
-            "yolo (On-device YOLOv8n offline)" to "yolo",
-            "mlkit (On-device ML Kit offline)" to "mlkit",
-            "ai (Vision AI online)" to "ai",
+            "Fast — EfficientDet-Lite0 INT8 (320px COCO)" to "lite0",
+            "Balanced — EfficientDet-Lite2 INT8 (448px COCO)" to "lite2",
+            "High Accuracy (Indoor) — YOLOE-26n 70-class (320px)" to "ov70",
+            "Fast COCO — YOLO11n INT8 (640px)" to "yolo11n",
+            "Ultra-light — SSD-MobileNetV2 FP16 (256px COCO)" to "ssd_mobilenet_v2",
+            "Legacy — YOLOv8n FP16 (640px COCO)" to "yolo",
+            "Lightweight generic — Google ML Kit" to "mlkit",
+            "Cloud only — Vision AI (no local model)" to "ai",
         )
     }
 
-    fun perfModeOptions(zh: Boolean): List<Pair<String, String>> = if (zh) {
-        listOf(
-            "快速（Lite0 INT8 + 深度）" to "fast_depth",
-            "平衡（Lite2 INT8 + 深度）" to "balanced",
-            "高準確度（70 類開放詞彙 320px + 深度）" to "high_accuracy",
-        )
-    } else {
-        listOf(
-            "Fast (Lite0 INT8 + Depth)" to "fast_depth",
-            "Balanced (Lite2 INT8 + Depth)" to "balanced",
-            "High Accuracy (70-Class Open-Vocab 320px + Depth)" to "high_accuracy",
-        )
+    fun quickModelSectionTitle(zh: Boolean): String = if (zh) "快速切換偵測模型（除錯）" else "QUICK DETECTION MODEL (DEBUG)"
+
+    fun quickModelOptions(zh: Boolean): List<Pair<String, String>> = listOf(
+        "Lite0" to "lite0",
+        "Lite2" to "lite2",
+        "OV70" to "ov70",
+        "YOLO11n" to "yolo11n",
+        "SSD" to "ssd_mobilenet_v2",
+        "YOLOv8n" to "yolo",
+        "ML Kit" to "mlkit",
+        (if (zh) "雲端" else "Cloud") to "ai",
+    )
+
+    fun quickHybridToggleLabel(enabled: Boolean, zh: Boolean): String = when {
+        zh && enabled -> "混合雲端 AI：開"
+        zh -> "混合雲端 AI：關"
+        enabled -> "Hybrid Cloud AI: ON"
+        else -> "Hybrid Cloud AI: OFF"
+    }
+
+    fun quickModelStatus(modelRaw: String, hybridCloud: Boolean, zh: Boolean): String {
+        val display = quickModelOptions(zh).firstOrNull { it.second == modelRaw.trim().lowercase() }?.first
+            ?: modelRaw
+        val hybrid = quickHybridToggleLabel(hybridCloud, zh)
+        return if (zh) "目前：$display｜$hybrid" else "Current: $display | $hybrid"
     }
 
     fun enlargeFilterOptions(zh: Boolean): List<Pair<String, String>> = if (zh) {

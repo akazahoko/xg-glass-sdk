@@ -61,7 +61,6 @@ class BenchmarkMode:
     key: str
     display_name: str
     detection_model: str
-    perf_mode: str
     expected_engine_tag: str
 
 
@@ -69,29 +68,37 @@ MODES: List[BenchmarkMode] = [
     BenchmarkMode(
         key="fast_depth",
         display_name="Fast (Lite0 INT8 + Depth)",
-        detection_model="yolo",
-        perf_mode="fast_depth",
+        detection_model="lite0",
         expected_engine_tag="LITE0",
     ),
     BenchmarkMode(
         key="balanced",
         display_name="Balanced (Lite2 INT8 + Depth)",
-        detection_model="yolo",
-        perf_mode="balanced",
+        detection_model="lite2",
         expected_engine_tag="LITE2",
     ),
     BenchmarkMode(
         key="high_accuracy",
         display_name="High Accuracy (70-Class OV 320px + Depth)",
-        detection_model="yolo",
-        perf_mode="high_accuracy",
+        detection_model="ov70",
         expected_engine_tag="OV70",
+    ),
+    BenchmarkMode(
+        key="yolo11n",
+        display_name="YOLO11n INT8 (On-device + Depth)",
+        detection_model="yolo11n",
+        expected_engine_tag="YOLO11",
+    ),
+    BenchmarkMode(
+        key="ssd_mobilenet_v2",
+        display_name="SSD-MobileNetV2 FP16 (On-device + Depth)",
+        detection_model="ssd_mobilenet_v2",
+        expected_engine_tag="SSD",
     ),
     BenchmarkMode(
         key="mlkit",
         display_name="ML Kit (Offline + Depth)",
         detection_model="mlkit",
-        perf_mode="balanced",
         expected_engine_tag="MLKit",
     ),
 ]
@@ -99,19 +106,20 @@ MODES: List[BenchmarkMode] = [
 
 SUMMARY_RE = re.compile(
     r"Hybrid obstacle summary \((?P<elapsed_s>[\d.]+)s,\s*(?P<source_mode>[^,]+),\s*"
-    r"perf=(?P<perf_mode>[^,]+),\s*sens=(?P<sens>[\d.]+)x\):\s*"
+    r"model=(?P<model>[^,]+),\s*profile=(?P<profile>[^,]+),\s*"
+    r"hybridCloud=(?P<hybrid_cloud>true|false),\s*sens=(?P<sens>[\d.]+)x\):\s*"
     r"Local=(?P<local_checks>\d+)\s*checks\s*\(~?(?P<local_fps>[\d.]+)\s*FPS,\s*"
     r"avg\s*(?P<avg_local_ms>\d+)\s*ms,\s*(?P<urgent_count>\d+)\s*urgent\),\s*"
     r"Depth=(?P<depth_checks>\d+)\s*checks\s*\(avg\s*(?P<avg_depth_ms>\d+)\s*ms\),\s*"
     r"Cloud=(?P<cloud_checks>\d+)\s*checks\s*\(avg\s*(?P<avg_cloud_ms>\d+)\s*ms\)"
 )
 LOCAL_OBSTACLE_RE = re.compile(
-    r"(?P<engine>OV70|LITE2|YOLO|LITE0|MLKit)\s+obstacle\s+\((?P<ms>\d+)\s*ms,\s*"
+    r"(?P<engine>OV70|LITE2|YOLO11|YOLO|LITE0|SSD|MLKit)\s+obstacle\s+\((?P<ms>\d+)\s*ms,\s*"
     r"dir=(?P<dir>[^,]+),\s*x=(?P<x>-?\d+)%,\s*dist=(?P<dist>[^,]+),\s*"
     r"level=(?P<level>[^,]+),\s*pan=(?P<pan>[-\d.]+),\s*(?P<label>[^)]+)\):\s*(?P<msg>.*)"
 )
 APPROACH_RE = re.compile(
-    r"(?P<engine>OV70|LITE2|YOLO|LITE0|MLKit)\s+approach alert\s+\("
+    r"(?P<engine>OV70|LITE2|YOLO11|YOLO|LITE0|SSD|MLKit)\s+approach alert\s+\("
     r"TTC=(?P<ttc>[\d.]+)s,\s*v=(?P<v>[-\d.]+)m/s,\s*dir=(?P<dir>[^,]+),\s*"
     r"pan=(?P<pan>[-\d.]+),\s*(?P<label>[^)]+)\):\s*(?P<msg>.*)"
 )
@@ -493,7 +501,9 @@ def parse_logcat(log_text: str) -> Dict[str, object]:
         "summary_found": summary_match is not None,
         "elapsed_s": float(summary_match["elapsed_s"]) if summary_match else 0.0,
         "source_mode": summary_match["source_mode"].strip() if summary_match else "",
-        "parsed_perf_mode": summary_match["perf_mode"].strip() if summary_match else "",
+        "parsed_model": summary_match["model"].strip() if summary_match else "",
+        "parsed_profile": summary_match["profile"].strip() if summary_match else "",
+        "parsed_hybrid_cloud": summary_match["hybrid_cloud"].strip() if summary_match else "",
         "sensitivity": summary_match["sens"].strip() if summary_match else "",
         "local_checks": int(summary_match["local_checks"]) if summary_match else 0,
         "local_fps": float(summary_match["local_fps"]) if summary_match else 0.0,
@@ -606,7 +616,7 @@ def run_single_benchmark(
         serial,
         {
             "blind_helper_detection_model": mode.detection_model,
-            "blind_helper_perf_mode": mode.perf_mode,
+            "blind_helper_hybrid_cloud": "false",
             "blind_helper_power_saver": "false",
         },
     )
@@ -665,7 +675,6 @@ def run_single_benchmark(
         "mode_key": mode.key,
         "mode_name": mode.display_name,
         "detection_model": mode.detection_model,
-        "perf_mode": mode.perf_mode,
         "expected_engine": mode.expected_engine_tag,
         **{k: v for k, v in parsed.items() if k not in ("label_counts", "alert_samples")},
     }
@@ -693,13 +702,14 @@ def write_csv(rows: List[Dict[str, object]], csv_path: Path) -> None:
         "mode_key",
         "mode_name",
         "detection_model",
-        "perf_mode",
         "expected_engine",
         "observed_engine",
         "summary_found",
         "source_mode",
         "elapsed_s",
-        "parsed_perf_mode",
+        "parsed_model",
+        "parsed_profile",
+        "parsed_hybrid_cloud",
         "sensitivity",
         "local_checks",
         "local_fps",
@@ -905,7 +915,12 @@ def main() -> int:
     orig_prefs_raw = read_prefs_xml_bytes(adb, serial)
     orig_keys = read_pref_string_values(
         orig_prefs_raw,
-        ["blind_helper_detection_model", "blind_helper_perf_mode", "blind_helper_power_saver"],
+        [
+            "blind_helper_detection_model",
+            "blind_helper_hybrid_cloud",
+            "blind_helper_perf_mode",
+            "blind_helper_power_saver",
+        ],
     )
     print(f"[init] Captured original presence for benchmarked preference keys (secrets untouched & unlogged)")
 

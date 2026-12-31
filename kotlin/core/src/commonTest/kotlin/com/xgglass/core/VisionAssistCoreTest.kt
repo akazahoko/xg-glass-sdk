@@ -313,6 +313,46 @@ class VisionAssistCoreTest {
     }
 
     @Test
+    fun `raw ssd decoder applies anchors, skips background, and suppresses overlap`() {
+        val locations = floatArrayOf(
+            // box 0: centered prediction with zero deltas
+            0f, 0f, 0f, 0f,
+            // box 1: overlapping duplicate predicted at same box
+            0f, 0f, 0f, 0f,
+        )
+        val anchors = floatArrayOf(
+            // yCenter, xCenter, height, width
+            0.5f, 0.5f, 0.4f, 0.4f,
+            0.5f, 0.5f, 0.4f, 0.4f,
+        )
+        val scores = floatArrayOf(
+            // background, person, chair
+            0.05f, 0.10f, 0.90f,
+            0.05f, 0.80f, 0.10f,
+        )
+        val items = SsdPostProcessor.decodeRawSsd(
+            locations = locations,
+            scores = scores,
+            anchors = anchors,
+            numBoxes = 2,
+            numClasses = 3,
+            confidenceThreshold = 0.35f,
+            iouThreshold = 0.5f,
+            minAreaRatio = 0.04f,
+            minHeightRatio = 0.16f,
+            maxResults = 5,
+            labels = listOf("person", "chair"),
+        )
+        assertEquals(1, items.size)
+        assertEquals("chair", items[0].label)
+        assertEquals(0.90f, items[0].confidence, 0.001f)
+        assertEquals(0.3f, items[0].box.left, 0.001f)
+        assertEquals(0.3f, items[0].box.top, 0.001f)
+        assertEquals(0.7f, items[0].box.right, 0.001f)
+        assertEquals(0.7f, items[0].box.bottom, 0.001f)
+    }
+
+    @Test
     fun `spatial math marks medium distance center object as urgent near`() {
         // area = 0.37 * 0.46 = 0.1702 (>= 0.16), height = 0.46 (>= 0.45)
         val medium = DetectedItem(
@@ -1602,6 +1642,32 @@ class VisionAssistCoreTest {
         val plainLeft = ObstaclePolicy.parseCloudObstacleResponse("左前有椅子")
         assertEquals(DirectionSector.FRONT_LEFT, plainLeft.direction)
         assertEquals(ObstaclePolicy.sectorAlertBox(DirectionSector.FRONT_LEFT), plainLeft.box)
+    }
+
+    @Test
+    fun `obstacle policy parses cloud fork fields in string and array forms`() {
+        val stringBranches = ObstaclePolicy.parseCloudObstacleResponse(
+            """{"safe":true,"fork":true,"branches":"left,right","fork_conf":0.82}""",
+        )
+        assertTrue(stringBranches.isSafe)
+        assertTrue(stringBranches.isFork)
+        assertEquals(listOf(DirectionSector.LEFT, DirectionSector.RIGHT), stringBranches.forkBranches)
+        assertEquals(0.82f, stringBranches.forkConfidence, 0.001f)
+
+        val arrayBranches = ObstaclePolicy.parseCloudObstacleResponse(
+            """{"safe":true,"fork":true,"branches":["front_left","front_right"],"fork_conf":1.4}""",
+        )
+        assertTrue(arrayBranches.isSafe)
+        assertTrue(arrayBranches.isFork)
+        assertEquals(
+            listOf(DirectionSector.FRONT_LEFT, DirectionSector.FRONT_RIGHT),
+            arrayBranches.forkBranches,
+        )
+        assertEquals(1f, arrayBranches.forkConfidence, 0.001f)
+
+        val nonFork = ObstaclePolicy.parseCloudObstacleResponse("""{"safe":true,"fork":false}""")
+        assertFalse(nonFork.isFork)
+        assertTrue(nonFork.forkBranches.isEmpty())
     }
 
     @Test

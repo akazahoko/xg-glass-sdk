@@ -1,7 +1,6 @@
 package com.xgglass.core.android
 
 import android.content.Context
-import android.graphics.BitmapFactory
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.objects.DetectedObject
 import com.google.mlkit.vision.objects.ObjectDetection
@@ -12,11 +11,11 @@ import com.xgglass.core.DetectionModel
 import com.xgglass.core.DetectionOptions
 import com.xgglass.core.DetectionResult
 import com.xgglass.core.DetectedItem
+import com.xgglass.core.StageTimings
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -72,39 +71,48 @@ object AndroidObjectDetector {
             return Result.failure(IllegalArgumentException("Empty frame bytes"))
         }
         val startMs = System.currentTimeMillis()
-        val bitmap = withContext(Dispatchers.Default) {
-            BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size)
-        } ?: return Result.failure(IllegalStateException("Failed to decode frame JPEG"))
-        val rotationDegrees = AndroidImageProcessor.readExifRotationDegrees(jpegBytes)
+        val decodeStart = System.nanoTime()
+        val lease = AndroidFrameDecodeCache.acquire(jpegBytes, AndroidFrameDecodeCache.DEFAULT_MAX_DIM)
+            ?: return Result.failure(IllegalStateException("Failed to decode frame JPEG"))
+        val decodeMs = elapsedMs(decodeStart)
+        val bitmap = lease.bitmap
+        val inferenceNanos = AtomicLong(0L)
         val released = AtomicBoolean(false)
         fun releaseResources() {
             if (released.compareAndSet(false, true)) {
-                bitmap.recycle()
+                lease.close()
                 releaseDetector()
             }
         }
         return try {
-            val swapDims = rotationDegrees == 90 || rotationDegrees == 270
-            val width = (if (swapDims) bitmap.height else bitmap.width).coerceAtLeast(1)
-            val height = (if (swapDims) bitmap.width else bitmap.height).coerceAtLeast(1)
+            val width = bitmap.width.coerceAtLeast(1)
+            val height = bitmap.height.coerceAtLeast(1)
             val objects = suspendCancellableCoroutine<List<DetectedObject>> { cont ->
                 var acquired = false
                 try {
                     val activeDetector = acquireDetector()
                     acquired = true
-                    activeDetector.process(InputImage.fromBitmap(bitmap, rotationDegrees))
-                        .addOnSuccessListener { if (cont.isActive) cont.resume(it) }
-                        .addOnFailureListener { if (cont.isActive) cont.resumeWithException(it) }
+                    val processStart = System.nanoTime()
+                    activeDetector.process(InputImage.fromBitmap(bitmap, 0))
+                        .addOnSuccessListener {
+                            inferenceNanos.set(System.nanoTime() - processStart)
+                            if (cont.isActive) cont.resume(it)
+                        }
+                        .addOnFailureListener {
+                            inferenceNanos.set(System.nanoTime() - processStart)
+                            if (cont.isActive) cont.resumeWithException(it)
+                        }
                         .addOnCompleteListener { releaseResources() }
                 } catch (e: Throwable) {
                     if (acquired) {
                         releaseResources()
                     } else if (released.compareAndSet(false, true)) {
-                        bitmap.recycle()
+                        lease.close()
                     }
                     if (cont.isActive) cont.resumeWithException(e)
                 }
             }
+            val postStart = System.nanoTime()
             val items = objects.mapNotNull { obj ->
                 val box = obj.boundingBox
                 val left = box.left.coerceIn(0, width)
@@ -130,12 +138,21 @@ object AndroidObjectDetector {
                     trackingId = obj.trackingId,
                 )
             }.take(options.maxResults)
+            val postprocessMs = elapsedMs(postStart)
             val latencyMs = System.currentTimeMillis() - startMs
             Result.success(
                 DetectionResult(
                     items = items,
                     usedModel = DetectionModel.MLKIT,
                     latencyMs = latencyMs,
+                    timings = StageTimings(
+                        decodeMs = decodeMs,
+                        preprocessMs = 0L,
+                        inferenceMs = inferenceMs(inferenceNanos.get()),
+                        postprocessMs = postprocessMs,
+                    ),
+                    frameWidth = width,
+                    frameHeight = height,
                 ),
             )
         } catch (ce: CancellationException) {
@@ -144,6 +161,11 @@ object AndroidObjectDetector {
             Result.failure(e)
         }
     }
+
+    private fun elapsedMs(startNanos: Long): Long =
+        ((System.nanoTime() - startNanos) / 1_000_000L).coerceAtLeast(0L)
+
+    private fun inferenceMs(nanos: Long): Long = (nanos / 1_000_000L).coerceAtLeast(0L)
 
     fun close() {
         val toClose = synchronized(stateLock) {
@@ -162,5 +184,6 @@ object AndroidObjectDetector {
         AndroidLiteObjectDetector.close()
         AndroidDepthEstimator.close()
         AndroidHandPointerDetector.close()
+        AndroidFrameDecodeCache.clear()
     }
 }

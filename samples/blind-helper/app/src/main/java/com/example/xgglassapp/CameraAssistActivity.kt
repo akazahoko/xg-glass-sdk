@@ -15,7 +15,6 @@ import android.util.Log
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
-import android.view.animation.DecelerateInterpolator
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.TextView
@@ -123,7 +122,6 @@ class CameraAssistActivity : AppCompatActivity() {
     private var voiceActionPending = false
     private var voiceButtonShowingStop = false
     private var hasAiResponse = false
-    private var activePreviewView: ImageView? = null
     private val previewFrames = Channel<ByteArray>(Channel.CONFLATED)
     private val lastPreviewUpdateAt = AtomicLong(0L)
 
@@ -424,9 +422,11 @@ class CameraAssistActivity : AppCompatActivity() {
             frameRateTier = VideoFrameRateTier.MEDIUM,
         )
     } else {
+        // Keep the preview at the same 640x480 geometry as obstacle/find streams so camera
+        // pipelines (CameraX/simulator) never unbind/rebind when switching modes.
         PreviewProfile(
-            width = 1024,
-            height = 768,
+            width = 640,
+            height = 480,
             frameRateTier = VideoFrameRateTier.HIGH,
         )
     }
@@ -543,9 +543,12 @@ class CameraAssistActivity : AppCompatActivity() {
         if (previewMonitorJob?.isActive == true) return
         previewMonitorJob = scope.launch {
             while (isActive) {
-                delay(700L)
+                delay(250L)
                 if (client == null || actionInProgress) continue
-                if (entry.isObstacleModeActive() || entry.isFindObjectRunning()) continue
+                if (entry.isObstacleModeActive() || entry.isFindObjectRunning()) {
+                    if (previewSession != null) stopActivePreviewStream()
+                    continue
+                }
                 if (previewSession == null && previewJob?.isActive != true) {
                     startPreviewStream()
                 } else if (previewSession != null && activePreviewProfile != desiredPreviewProfile()) {
@@ -621,7 +624,7 @@ class CameraAssistActivity : AppCompatActivity() {
                         (System.currentTimeMillis() - detTs) <= 2_600L
                     val bitmap = AndroidImageProcessor.decodeSampledBitmap(
                         bytes,
-                        maxDim = 1024,
+                        maxDim = 640,
                         mutable = shouldDrawBoxes,
                     ) ?: continue
                     if (isFinishing || isDestroyed) {
@@ -658,35 +661,15 @@ class CameraAssistActivity : AppCompatActivity() {
             bitmap.recycle()
             return
         }
-        val incoming: ImageView
-        val outgoing: ImageView
-        if (activePreviewView === ivFullPreview) {
-            incoming = ivFullPreviewOverlay
-            outgoing = ivFullPreview
-        } else {
-            incoming = ivFullPreview
-            outgoing = ivFullPreviewOverlay
-        }
-        outgoing.animate().cancel()
-        incoming.animate().cancel()
-        incoming.setImageBitmap(bitmap)
-        incoming.alpha = 0f
-        incoming.visibility = View.VISIBLE
-        incoming.elevation = 2f
-        outgoing.alpha = 1f
-        outgoing.elevation = 0f
-        activePreviewView = incoming
-        if (lowPowerPreview) {
-            // Skip per-frame animation work in battery-saver mode.
-            incoming.alpha = 1f
-        } else {
-            // Very short cross-fade: smooths frame edges without visible ghosting/double exposure.
-            incoming.animate()
-                .alpha(1f)
-                .setDuration(55L)
-                .setInterpolator(DecelerateInterpolator())
-                .start()
-        }
+        // Single preview layer: no cross-fade animation and no stale second bitmap retained,
+        // keeping main-thread work and GC pressure low on the camera page.
+        ivFullPreviewOverlay.animate().cancel()
+        ivFullPreview.animate().cancel()
+        ivFullPreviewOverlay.setImageDrawable(null)
+        ivFullPreviewOverlay.visibility = View.GONE
+        ivFullPreview.setImageBitmap(bitmap)
+        ivFullPreview.visibility = View.VISIBLE
+        ivFullPreview.alpha = 1f
         updateCameraStatus(null)
     }
 
@@ -720,11 +703,17 @@ class CameraAssistActivity : AppCompatActivity() {
             connectSimulator()
             return
         }
+        val targetId = if (commandId == "obstacle_toggle") {
+            if (entry.isObstacleModeActive()) "obstacle_stop" else "obstacle_start"
+        } else {
+            commandId
+        }
         launchAction(activeClient, voiceBusy = false) { ctx ->
-            val targetId = if (commandId == "obstacle_toggle") {
-                if (entry.isObstacleModeActive()) "obstacle_stop" else "obstacle_start"
-            } else {
-                commandId
+            // Release the preview stream before a command opens its own stream on adapters
+            // that allow only one active stream; obstacle/find frames still feed the preview.
+            if (targetId == "obstacle_start" || targetId == "find_object") {
+                stopActivePreviewStream()
+                drainPreviewFrames()
             }
             val command = entry.commands().firstOrNull { it.id == targetId }
             if (command == null) {
@@ -867,8 +856,14 @@ class CameraAssistActivity : AppCompatActivity() {
             }
         },
         onCapturedImage = { image ->
-            // The live preview stream is already feeding the screen; avoid flashing a still frame.
-            if (previewSession == null) offerPreviewFrame(image.jpegBytes)
+            // Normal preview is fed by the preview stream; during obstacle/find mode that stream
+            // is stopped so the command stream's frames keep the camera preview live.
+            if (previewSession == null ||
+                entry.isObstacleModeActive() ||
+                entry.isFindObjectRunning()
+            ) {
+                offerPreviewFrame(image.jpegBytes)
+            }
         },
         settings = settingsManager.getAllSettings(),
     )

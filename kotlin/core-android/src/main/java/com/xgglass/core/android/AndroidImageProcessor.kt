@@ -217,6 +217,8 @@ object AndroidImageProcessor {
         mutable: Boolean = false,
     ): Bitmap? = withContext(Dispatchers.Default) {
         if (bytes.isEmpty() || maxDim <= 0) return@withContext null
+        // Reuse the shared obstacle-frame decode if this exact frame is already cached.
+        AndroidFrameDecodeCache.copyIfPresent(bytes, maxDim, mutable)?.let { return@withContext it }
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null

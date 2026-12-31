@@ -2,13 +2,12 @@ package com.xgglass.core.android
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Canvas
-import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
 import com.xgglass.core.DepthAnalyzer
 import com.xgglass.core.DepthEstimate
+import com.xgglass.core.StageTimings
 import java.io.FileInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -105,19 +104,17 @@ object AndroidDepthEstimator {
             return@withContext Result.failure(IllegalStateException("Depth model asset not found: $assetPath"))
         }
         val startMs = System.currentTimeMillis()
-        var decoded: Bitmap? = null
-        var upright: Bitmap? = null
+        var lease: AndroidFrameDecodeCache.Lease? = null
+        var decodeMs = 0L
+        var preprocessMs = 0L
+        var inferenceMs = 0L
+        var postprocessMs = 0L
         try {
-            decoded = decodeSampledBitmap(jpegBytes, maxDim = 256)
+            val acquireStart = System.nanoTime()
+            lease = AndroidFrameDecodeCache.acquire(jpegBytes, AndroidFrameDecodeCache.DEFAULT_MAX_DIM)
                 ?: return@withContext Result.failure(IllegalStateException("Failed to decode frame JPEG"))
-
-            val rotationDeg = AndroidImageProcessor.readExifRotationDegrees(jpegBytes)
-            upright = if (rotationDeg != 0) {
-                val matrix = Matrix().apply { postRotate(rotationDeg.toFloat()) }
-                Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
-            } else {
-                decoded
-            }
+            decodeMs = elapsedMs(acquireStart)
+            val upright = lease.bitmap
 
             val (depthMap, outW, outH) = lock.withLock {
                 val interp = getOrCreateInterpreter(assetPath)
@@ -127,6 +124,7 @@ object AndroidDepthEstimator {
                 val inputH = if (isNchw) inShape[2] else inShape.getOrElse(1) { 256 }
                 val inputW = if (isNchw) inShape[3] else inShape.getOrElse(2) { 256 }
 
+                val preStart = System.nanoTime()
                 val resized = scaledBitmap?.takeIf { it.width == inputW && it.height == inputH && !it.isRecycled }
                     ?: run {
                         runCatching { scaledBitmap?.recycle() }
@@ -169,6 +167,7 @@ object AndroidDepthEstimator {
                     }
                 }
                 inBuf.rewind()
+                preprocessMs = elapsedMs(preStart)
 
                 val outTensor = interp.getOutputTensor(0)
                 val outShape = outTensor.shape()
@@ -186,26 +185,40 @@ object AndroidDepthEstimator {
                     ?: ByteBuffer.allocateDirect(neededOutBytes).order(ByteOrder.nativeOrder()).also { outputBuffer = it }
                 outBuf.rewind()
 
+                val infStart = System.nanoTime()
                 interp.run(inBuf, outBuf)
-                outBuf.rewind()
+                inferenceMs = elapsedMs(infStart)
 
+                val postStart = System.nanoTime()
+                outBuf.rewind()
                 val floats = depthArray?.takeIf { it.size == numElements }
                     ?: FloatArray(numElements).also { depthArray = it }
                 outBuf.asFloatBuffer().get(floats)
+                postprocessMs = elapsedMs(postStart)
                 Triple(floats, width, height)
             }
 
             val latencyMs = System.currentTimeMillis() - startMs
             val geometry = AndroidCameraGeometry.current(upright.width, upright.height)
+            val analyzeStart = System.nanoTime()
+            val estimate = DepthAnalyzer.analyzeInverseDepth(
+                depthMap = depthMap,
+                width = outW,
+                height = outH,
+                latencyMs = latencyMs,
+                sensitivity = sensitivity,
+                geometry = geometry,
+                calibrator = AndroidCameraGeometry.calibrator,
+            )
+            val analyzeMs = elapsedMs(analyzeStart)
             Result.success(
-                DepthAnalyzer.analyzeInverseDepth(
-                    depthMap = depthMap,
-                    width = outW,
-                    height = outH,
-                    latencyMs = latencyMs,
-                    sensitivity = sensitivity,
-                    geometry = geometry,
-                    calibrator = AndroidCameraGeometry.calibrator,
+                estimate.copy(
+                    stageTimings = StageTimings(
+                        decodeMs = decodeMs,
+                        preprocessMs = preprocessMs,
+                        inferenceMs = inferenceMs,
+                        postprocessMs = postprocessMs + analyzeMs,
+                    ),
                 ),
             )
         } catch (ce: CancellationException) {
@@ -213,25 +226,11 @@ object AndroidDepthEstimator {
         } catch (e: Exception) {
             Result.failure(e)
         } finally {
-            if (upright != null && upright !== decoded) upright.recycle()
-            decoded?.recycle()
+            lease?.close()
         }
     }
 
-    private fun decodeSampledBitmap(jpegBytes: ByteArray, maxDim: Int): Bitmap? {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size, bounds)
-        var sample = 1
-        while (bounds.outWidth / (sample * 2) >= maxDim && bounds.outHeight / (sample * 2) >= maxDim) {
-            sample *= 2
-        }
-        return BitmapFactory.decodeByteArray(
-            jpegBytes,
-            0,
-            jpegBytes.size,
-            BitmapFactory.Options().apply { inSampleSize = sample },
-        )
-    }
+    private fun elapsedMs(startNanos: Long): Long = ((System.nanoTime() - startNanos) / 1_000_000L).coerceAtLeast(0L)
 
     fun close() {
         lock.withLock {

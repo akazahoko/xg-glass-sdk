@@ -26,8 +26,10 @@
 Blind Helper is a bilingual (English / Hong Kong Cantonese) vision-assist Android app built on
 the shared xg.glass SDK. It combines on-device vision models with optional vision AI:
 
-- **On-device:** EfficientDet-Lite0/Lite2 INT8, 70-class open-vocab YOLOE-26n, YOLOv8n, ML Kit
-  object detection, MiDaS-small monocular depth, MediaPipe hand landmarks, ML Kit OCR.
+- **On-device:** EfficientDet-Lite0/Lite2 INT8, 70-class open-vocab YOLOE-26n, YOLOv8n,
+  **YOLO11n INT8**, **MediaPipe SSD-MobileNet-V2 FP16**, ML Kit object detection, MiDaS-small
+  monocular depth, MediaPipe hand landmarks, ML Kit OCR. Detector/depth share a short-lived
+  decoded-frame cache; obstacle modes are selectable in Settings (see §4 model table).
 - **Cloud (optional):** HKUST GenAI OpenAI-compatible endpoint (default
   `gemini-2.5-flash-lite`), with automatic offline fallback. **Never commit API keys.**
 - **UI:** full-screen camera launcher (`CameraAssistActivity`), Settings (`SettingsActivity`),
@@ -55,8 +57,9 @@ Key behaviors:
 - **Enlarge View:** voice-targeted or finger-pointing crop/upscale with 5 low-vision filters.
 - **Hands-free:** wake word (`IDLE_PASSIVE` energy gate), glasses gestures, hardware
   volume/headset shortcuts, earcons, configurable speech rate/verbosity/voice gender.
-- **Settings:** single `SettingsManager` source of truth for AI/OCR/detection/perf/sensitivity,
-  language, theme, camera geometry, wake word, accessibility, safety, and power options.
+- **Settings:** single `SettingsManager` source of truth for AI/OCR/detection model (speed/accuracy
+  combined)/hybrid cloud toggle/sensitivity, language, theme, camera geometry, wake word,
+  accessibility, safety, and power options.
 
 ## 3. Code Map
 
@@ -79,11 +82,13 @@ UI now consume those shared APIs. See [`vision-assist-sdk-api.md`](vision-assist
 
 ### Automated checks (latest run, JDK 21)
 
-- `:core:testAndroidHostTest` — **102 passed**
+- `:core:testAndroidHostTest` — **104 passed**
 - `:core-android:testDebugUnitTest` — **22 passed**
-- `:xgglass_app_logic:testDebugUnitTest` — **9 passed**
+- `:xgglass_app_logic:testDebugUnitTest` — **11 passed**
 - `:app:compileDebugKotlin` — **successful** (sample build also compiled the composite
   `device-simulator` and `device-rokid` modules)
+- `:app:assembleDebug` — **successful** (arm64-v8a / armeabi-v7a / x86_64 debug APKs)
+- `:device-simulator:compileDebugKotlin` / `:device-simulator:testDebugUnitTest` — **successful**
 - The earlier full device-adapter compile/test matrix and CLI tests (`132 passed, 2 skipped`)
   were green before the 2027-01-01 SDK helper extraction; **rerun the full matrix before
   release** since RayNeo/INMO/Even/Omi adapters were not all rebuilt in the latest cleanup.
@@ -135,6 +140,74 @@ Reports: `samples/blind-helper/benchmarks/results/obstacle_accuracy_baseline_vs_
 door recall stays low; narrow-corridor pitch search can hit the range limit; real arm64 phone
 benchmarks are still needed.
 
+### On-device model options (2027-01-01, selectable in Settings)
+
+All on-device models can now be selected directly in **Settings → Detection Model**; the old
+separate Performance Mode was merged into this model selection (each model defines its own
+depth cadence/speed profile, and legacy `perf_mode` + `hybrid` migrate to a concrete model).
+**Hybrid cloud AI assist is an independent toggle** (`blind_helper_hybrid_cloud`) that runs cloud
+Vision AI in parallel with whichever local model is selected, rather than being a model choice
+tied to YOLOv8n. For **HKUST indoor** testing (doors, glass doors, pillars, walls, people,
+chairs/tables), use a detector + depth combination: COCO models cover people/furniture but have
+no `wall`/`pillar`/`door` classes; `ov70` and MiDaS depth/wall rule cover those hazards.
+
+| Setting token | Model / asset | Size | Classes | Runtime input | Why / where to use |
+|---|---|---:|---|---|---|
+| `ov70` | YOLOE-26n 70-class blind-nav (`blind_nav_ov.tflite` + labels) | 10.5 MB | 70 HK-navigation classes (door, glass door, closed door, pillar, stairs, escalator, lift, railing, turnstile, person, chair, desk, shelf…) | 320×320 FP16/FP32 | **Best first choice for HKUST indoor obstacles** (door/pillar/stairs semantics); slower than Lite0 on CPU. |
+| `yolo11n` | YOLO11n INT8 (Arm-optimized LiteRT export, `yolo11n_int8.tflite`) | 4.4 MB | 80 COCO (person, chair, dining table, backpack, suitcase, tv, laptop…) | 640×640 NCHW INT8 | **New fast COCO detector** — newer head, higher COCO mAP than YOLOv8n (~38.8 vs ~37.3), quantized; good for glasses/general phones. No wall/pillar labels → pair with depth/ov70. |
+| `ssd_mobilenet_v2` | MediaPipe SSD-MobileNetV2 FP16 (`ssd_mobilenet_v2_float16.tflite` + 196 KB anchors) | 5.9 MB | 80 COCO (90 slots, background at 0) | 256×256 FP32, raw 2-output SSD (anchor decode + NMS in `SsdPostProcessor.decodeRawSsd`) | **Ultra-light official Google baseline** for low-power glasses; faster/lighter architecture than Lite0 on paper but lower accuracy, useful for benchmarking/decode validation. |
+| `lite0` | EfficientDet-Lite0 INT8 | 4.4 MB | 80 COCO | 320×320 UINT8 | Fastest established baseline (~29 ms CPU on Pixel 6); default Fast tier / offline fallback. |
+| `lite2` | EfficientDet-Lite2 INT8 | 7.2 MB | 80 COCO | 448×448 UINT8 | Balanced COCO accuracy vs speed on stronger devices. |
+| `yolo` | YOLOv8n FP16 | 6.1 MB | 80 COCO | 640×640 FP32 | Legacy COCO YOLO baseline / Hybrid default. |
+| `mlkit` | Google ML Kit object detection | — | Generic 5 coarse categories | 640px bitmap | Lowest setup/latency fallback, but labels are generic (`object`, `fashion good`). |
+| `ai` | Cloud Vision AI (optional) | — | open text | JPEG | Online context/VLM; keep offline fallback enabled. |
+
+Model provenance/licences: `yolo11n_int8.tflite` is the Arm-optimized LiteRT export of
+Ultralytics YOLO11n (`Arm/yolo11n-int8-litert-vivo-x300`, AGPL-3.0, 38.84% COCO mAP@0.5:0.95,
+22.3 ms p50 on vivo X300); `ssd_mobilenet_v2_float16.tflite` and its anchors extracted from
+its `DETECTOR_METADATA` are Google MediaPipe official artifacts (Apache-2.0). Verify
+redistribution/licence terms before public release.
+
+**Benchmarking method & commands:** see
+[`samples/blind-helper/benchmarks/MODEL_BENCHMARK_METHOD.md`](../samples/blind-helper/benchmarks/MODEL_BENCHMARK_METHOD.md).
+Quick cross-model run: `benchmark_models.py --tag hkust_models --modes ov70,yolo11n,ssd_mobilenet_v2,lite0,lite2,yolo,mlkit --score`
+(wraps `run_obstacle_eval.py` and writes `model_benchmark_<tag>.md` + `.csv`); live FPS/alerts:
+`run_obstacle_benchmark.py --modes high_accuracy,yolo11n,ssd_mobilenet_v2,fast_depth,balanced,mlkit`.
+Both record per-stage timings (`detTimings`/`depthTimings`, `trackerMs`, `totalMs`) and the live
+summary logs stage averages; `ObstacleEvalRunner` clears the frame decode cache before each model
+so decode cost is comparable.
+
+### On-device model benchmark — 3 HKUST walking clips (2027-01-01, emulator)
+
+- **Inputs:** `x_UO_YQAD_k` (71.2 s), `L_w5Dc2m5XI` (63.2 s), `oL5bVJVoNMQ` (63.8 s),
+  1280×720 smartphone videos; 398 sampled frames/mode (500 ms steps), 0 detector errors.
+- **Device/build:** `emulator-5554`, x86_64 debug APK (CPU XNNPACK, no mobile NPU/GPU), offline
+  (`hybridCloud=false`), same clean frame set for every model.
+- **Artifacts:** [`model_benchmark_hkust_emulator.csv`](../samples/blind-helper/benchmarks/results/model_benchmark_hkust_emulator.csv)
+  (merged latency + accuracy), `model_benchmark_hkust_emulator.md`, `obstacle_accuracy_hkust_emulator.md`,
+  and raw per-frame JSONL under `benchmarks/results/eval_hkust_emulator/`.
+
+| Mode | Det avg / p95 (ms) | Infer (ms) | Depth avg (ms) | Total avg (ms) | Path Prec | Path Rec | Path F1 (raw/stable) | Person Rec | Door Rec | Chair Rec | FA Rate (clear) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `ov70` | 96.5 / 119 | 83.2 | 92.9 | 205.5 | 33.3% | 46.0% | 38.7% / **40.0%** | **87.2%** | **3.8%** | 33.3% / **44.4%** | 30.7% / 28.0% |
+| `mlkit` | **21.3 / 29** | 19.6 | 92.2 | **129.6** | 29.7% | 38.0% | 33.3% / 33.3% | 0.0% | 0.0% | 0.0% | 30.0% |
+| `yolo` | 155.6 / 161 | 104.8 | 91.8 | 263.5 | 27.9% | 34.0% | 30.6% / 30.9% | **92.3%** | 0.0% | 22.2% | 29.3% |
+| `lite0` | 55.6 / 57 | 44.3 | 91.7 | 163.6 | 23.7% | 28.0% | 25.7% | 76.9% | 0.0% | 22.2% | 30.0% |
+| `ssd_mobilenet_v2` | 78.1 / 82 | 24.7 | 92.0 | 186.0 | 22.4% | 26.0% | 24.1% | 89.7% | 0.0% | 22.2% | 30.0% |
+| `lite2` | 147.3 / 150 | 131.7 | 91.8 | 256.2 | 21.1% | 24.0% | 22.4% | 76.9% | 0.0% | 22.2% | 30.0% |
+| `yolo11n` | 211.3 / 219 | 133.6 | 92.0 | 321.6 | 20.8% | 22.0% | 21.4% | 89.7% | 0.0% | 22.2% | 28.0% |
+
+**Findings:** `ov70` is the best accuracy profile on HKUST indoor clips (F1 38.7–40.0%, best
+person/door/chair recall) at moderate CPU cost; `lite0` is the fastest semantic COCO detector
+(55.6 ms detect, 163.6 ms full pipeline) and best value among Lite models; `ssd_mobilenet_v2`
+has strong person recall (89.7%) but 29.4 ms postprocess/anchor-decode overhead and lower F1;
+`mlkit` is fastest overall (21.3 ms detect) but produces generic labels with zero semantic
+person/door/chair recall (its F1 comes only from depth/policy alerts); `yolo11n` was slower than
+expected on x86_64 emulator (67 ms preprocess + 134 ms inference) and lower accuracy on this
+subset. All modes kept ~96% floor-calibration validity; false-alert rate stayed ~28–31% on the
+`agent-draft` labels (needs spell-checking/relabeling). Emulator numbers are relative only —
+really needed: rerun `benchmark_models.py` on the arm64 phone with the same 3 clips.
+
 ## 5. MZ02 FYP Proposal Tracker
 
 | Task | Owner | Status | Notes |
@@ -169,11 +242,11 @@ while raising recall on real hazards, and keep the fork heads-up honest and opti
 
 | Phase | Status | Done in code | Still to do |
 |---|---|---|---|
-| **P0 — Measure first** | ❌ Not started | Only aggregate `Hybrid obstacle summary` (local/depth/cloud counts, avg ms, urgent). | Add per-stage timing (decode / preprocess / inference / postprocess / tracker / depth / cloud / preview) to summary logs and `ObstacleEvalRunner`. |
-| **P1 — Cut per-frame work** | 🟡 Partial | Removed per-frame depth `FloatArray` copy; depth keyframe cadence `1.8 s` fast / `1.5 s` balanced / `1.2 s` high; preview decode throttled (`540 px`, ~11 FPS in Debug; camera page uses `1024 px` max at ~15 FPS / low-power `640×480`). | Obstacle stream is still `640×480`; `stabilizeObstacleItems()` still decodes JPEG bounds every frame; detector/depth/preview still decode the same JPEG separately; remaining hot-loop allocation cleanup; keep preview overlay fully off the inference path. |
+| **P0 — Measure first** | ✅ Done | Added `StageTimings` to `DetectionResult`/`DepthEstimate` (decode/preprocess/inference/postprocess) in YOLO, Lite/SSD, ML Kit, and depth; obstacle summary logs averages for detect stages, tracker, depth stages, preview, and cloud; `ObstacleEvalRunner` JSONL records `detTimings`, `depthTimings`, `trackerMs`, `totalMs`; unit tests cover selector/raw-SSD decode; 3-clip 7-model emulator benchmark recorded (CSV/MD in §4). | Pull one real-phone (`arm64-v8a`) run to record absolute stage numbers in the report. |
+| **P1 — Cut per-frame work** | 🟡 Mostly done | Shared `AndroidFrameDecodeCache` (4 s, 2-entry, ref-counted lease, 640 px upright) lets detector/depth/ML Kit reuse one JPEG decode/EXIF rotation; `DetectionResult.frameWidth/frameHeight` removes per-frame bounds decode in `stabilizeObstacleItems()`; reusable output buffers/arrays/tensors in YOLO/Lite/SSD; `AndroidImageProcessor.decodeSampledBitmap` reuses cached frames when present; depth keyframe cadence and preview throttling unchanged. | Obstacle stream remains `640×480`; live preview stream still decodes its own frames (only shared when the same frame array is cached); further hot-loop allocation reductions in tracker/policy; keep preview overlay fully off the inference path (already separate job) and profile on arm64. |
 | **P2 — Adaptive scheduling & budget** | 🟡 Partial | Depth is async on keyframes and halves cadence while stationary; cloud runs `1.0 s` walking / `3.5 s` stationary with `1.8 s` same-direction local dedupe; auto-offline fallback after 2 cloud errors. | Cloud is still time-driven (not gated on empty/low-confidence frames); no explicit thread/delegate budget (YOLO uses 3 XNNPACK threads, Lite 2–4, depth 2; no NNAPI/GPU delegate fallback); `AndroidObjectDetector.init()` eagerly initializes all on-device models instead of only the selected mode. |
 | **P3 — Accuracy** | 🟡 Partial | Floor-plane `DepthCalibrator` + 32×32 metric grid, geometry-aware ground/depth/pinhole fusion, `ObstacleTracker` voting/smoothing, calibrated wall rule, drop-off heuristic, door-priority/fridge suppression, motion-source gating. | Replace centre-box heuristics with a walking-corridor polygon + lateral offset; harden `DepthCalibrator` (reject stairs/curb rows, pitch/horizon sanity); improve stairs/curbs/glass doors; detector fine-tune/cascade; tune hysteresis/per-class thresholds; expand/correct ground-truth dataset. |
-| **P4 — Fork / split-road** | ✅ Implemented (needs validation) | `ForkDetector` over metric grid (≥2 consecutive depth frames); cloud VLM `fork`/`branches`/`fork_conf` parsing (≥0.6 confidence); cautious EN/Cantonese speech + left/right stereo beacons; 20 s cooldown; suppressed under urgent hazards; tests in `ForkDetectorTest`. | Validate thresholds on real fork/junction clips; add optional Settings toggle; add manual `check_fork` intent/command if desired (no `KEY_FORK`, `check_fork`, or fork settings UI exists yet). |
+| **P4 — Fork / split-road** | ✅ Implemented (audited 2027-01-01; needs validation) | `ForkDetector` over metric grid (≥2 consecutive depth frames, reset on depth failure/urgent hazard); cloud VLM `fork`/`branches`/`fork_conf` parsing (≥0.6 confidence, string or array branches); cautious EN/Cantonese LOW-priority speech (never interrupts urgent alerts; retries next frame if speech busy) + left/right/centre stereo beacons; quiet/haptic-only mode support; 20 s cooldown; suppresses immediate "Path clear"/safe display for 3.5 s after fork and near cloud warnings; suppressed under urgent hazards; tests in `ForkDetectorTest` + `VisionAssistCoreTest`. | Validate thresholds on real fork/junction clips; add optional Settings toggle; add manual `check_fork` intent/command if desired (no `KEY_FORK`, `check_fork`, or fork settings UI exists yet). |
 | **Real-device validation** | ❌ Pending | Emulator (`x86_64` debug) benchmarks and on-device accuracy runs complete. | Physical `arm64-v8a` phone and glasses runs (CPU/GPU/NPU delegate profiling, camera latency, real forks/stairs/glass doors). |
 
 ### Hardware & evaluation (Feb 2027+)
@@ -201,6 +274,26 @@ while raising recall on real hazards, and keep the fork heads-up honest and opti
   detection, passive wake-word gate, full-screen camera launcher, SDK helper extraction/cleanup
   (`AssistLanguage`, `ObstacleNarration`, `ModelSelector`, shared image decode/overlay), and docs
   consolidation into `docs/`.
+- **2027-01-01 (P0/P1 + models):** per-stage obstacle profiling (`StageTimings`, summary/eval
+  logs), shared ref-counted frame decode cache, reusable detector output buffers, removed
+  per-frame JPEG bounds decode, and added selectable YOLO11n INT8 + MediaPipe SSD-MobileNet-V2
+  FP16 detectors with raw-SSD anchor/NMS decoding and expanded Settings/benchmark modes.
+- **2027-01-01 (hybrid + performance UX):** cloud hybrid assist is now an independent
+  parallel toggle (`blind_helper_hybrid_cloud`) for every local model; Performance Mode was
+  merged into model selection (profiles/depth cadence derived per model, legacy migration
+  preserved); added `benchmark_models.py` + `MODEL_BENCHMARK_METHOD.md` multi-model benchmark
+  workflow and per-model fresh-decode eval fairness.
+- **2027-01-01 (camera smoothness + debug UI):** removed 1–2 s camera freezes by reusing the
+  CameraX binding instead of unbind/rebind on stream size changes, aligning preview/obstacle
+  streams to 640×480 at 15 FPS, capping analyzer downscale, pre-releasing preview stream before
+  obstacle/find, keeping obstacle frames feeding preview, simplifying preview to a single
+  `fitCenter` layer (no crop/cross-fade), and added a debug quick model + hybrid-cloud menu on
+  the debug page.
+- **2027-01-01 (P4 + benchmark audit):** P4 fork audit fixed LOW-priority/non-interrupting fork
+  speech, quiet/haptic mode, safe-announcement suppression after fork, cloud branch array
+  parsing, center-branch beacon pan, parent-job decoupling, and depth-failure reset; 3-clip
+  7-model benchmark recorded as CSV/Markdown/JSONL in `benchmarks/results/`; final audit verified
+  all unit/compile/build checks and documented artifacts.
 
 > **Remark:** Historical measurement details and per-file implementation logs from earlier
 > iterations are available in git history and `samples/blind-helper/docs/`.
@@ -219,4 +312,8 @@ while raising recall on real hazards, and keep the fork heads-up honest and opti
 - Stop/cleanup must await in-flight depth jobs before closing TFLite interpreters.
 - `AndroidMultilingualTts.stop()` must complete its engine callback; otherwise speech
   interruption can block the TTS mutex.
+- CameraX `unbindAll()` + rebind on stream-size changes causes ~1–2 s camera freezes; keep
+  preview/obstacle/find streams aligned (640×480) and reuse the existing binding.
+- Fork hints must stay low-priority and respect quiet mode; never let them interrupt urgent
+  obstacle speech or be immediately contradicted by "Path clear".
 - Never commit API keys, local properties, keystores, or personal test media.

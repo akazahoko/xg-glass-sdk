@@ -91,7 +91,47 @@ object AndroidOcrEngine {
 
 ## 3. Object Detection & Monocular Depth (`kotlin/core-android`)
 
-Models: [`DetectionResult.kt`](../kotlin/core/src/commonMain/kotlin/com/xgglass/core/DetectionResult.kt) (`DetectionModel`: `YOLO`, `YOLO_OPEN_VOCAB`, `FAST_LITE`, `BALANCED_LITE2`, `MLKIT`, `VISION_AI`, `HYBRID`; `DetectionOptions`; `DetectionResult`) and [`VisionModels.kt`](../kotlin/core/src/commonMain/kotlin/com/xgglass/core/VisionModels.kt) (`BoundingBoxNorm`, `DetectedItem`, `DirectionSector`, `DepthEstimate`, `HapticPattern`, `PointedObjectResult`).
+Models: [`DetectionResult.kt`](../kotlin/core/src/commonMain/kotlin/com/xgglass/core/DetectionResult.kt) (`DetectionModel`: `YOLO`, `YOLO_OPEN_VOCAB`, `FAST_LITE`, `BALANCED_LITE2`, `YOLO11_NANO`, `SSD_MOBILENET_V2`, `MLKIT`, `VISION_AI`, `HYBRID`; `StageTimings`; `DetectionModelSelector`; `DetectionOptions`; `DetectionResult`) and [`VisionModels.kt`](../kotlin/core/src/commonMain/kotlin/com/xgglass/core/VisionModels.kt) (`BoundingBoxNorm`, `DetectedItem`, `DirectionSector`, `DepthEstimate`, `HapticPattern`, `PointedObjectResult`).
+
+```kotlin
+data class StageTimings(
+    val decodeMs: Long = 0L,
+    val preprocessMs: Long = 0L,
+    val inferenceMs: Long = 0L,
+    val postprocessMs: Long = 0L,
+) { val totalMs: Long }
+
+data class DetectionResult(
+    val items: List<DetectedItem>,
+    val usedModel: DetectionModel? = null,
+    val latencyMs: Long? = null,
+    val timings: StageTimings? = null,
+    val frameWidth: Int = 0,
+    val frameHeight: Int = 0,
+)
+
+object DetectionModelSelector {
+    fun isLocalOnly(model: DetectionModel): Boolean
+    fun selectLocal(
+        fallbackOfflineActive: Boolean,
+        selectedDetectionModel: DetectionModel,
+    ): DetectionModel
+    fun selectLocal(
+        fallbackOfflineActive: Boolean,
+        selectedDetectionModel: DetectionModel,
+        perfMode: String,
+    ): DetectionModel // legacy HYBRID + perf-tier compatibility
+    fun profileName(selectedDetectionModel: DetectionModel): String
+    fun depthIntervalMs(selectedDetectionModel: DetectionModel): Long
+}
+```
+
+Model selection and performance mode are merged: selecting a concrete local model also determines
+its scheduling profile (`fast` for Lite0/SSD-MobileNetV2 → 1800 ms depth interval,
+`high_accuracy` for OV70 → 1200 ms, `balanced` for the rest → 1500 ms). The 3-arg overload only
+maps legacy `DetectionModel.HYBRID` + old `perfMode` values. Cloud hybrid is an independent app
+toggle that runs Vision AI in parallel with whichever local model is selected. `DepthEstimate`
+also carries `stageTimings: StageTimings? = null`.
 
 ### `AndroidDetectionEngine`
 Source: [`AndroidDetectionEngine.kt`](../kotlin/core-android/src/main/java/com/xgglass/core/android/AndroidDetectionEngine.kt)
@@ -107,26 +147,34 @@ object AndroidDetectionEngine {
 }
 ```
 
+Fallback chains include `YOLO11_NANO → YOLO → MLKIT` and `SSD_MOBILENET_V2 → FAST_LITE → YOLO → MLKIT`.
+
 ### `AndroidYoloDetector`
 Source: [`AndroidYoloDetector.kt`](../kotlin/core-android/src/main/java/com/xgglass/core/android/AndroidYoloDetector.kt)
 
-Memory-mapped XNNPACK TFLite detector supporting 80-class COCO (`yolov8n_float16.tflite`) and 70-class open-vocabulary blind-navigation (`blind_nav_ov.tflite` + `blind_nav_labels.txt`, incl. `-seg` and end-to-end NMS-free outputs). Uses reusable letterbox buffers, fast EXIF APP1 skip, and `inSampleSize` decoding.
+Memory-mapped XNNPACK TFLite detector supporting 80-class COCO (`yolov8n_float16.tflite`), 70-class open-vocabulary blind-navigation (`blind_nav_ov.tflite` + `blind_nav_labels.txt`, incl. `-seg` and end-to-end NMS-free outputs), and quantized YOLO11n INT8 (`yolo11n_int8.tflite`, 640px NCHW INT8 input / FP32 output). Uses reusable letterbox/output buffers, shared frame decoding, and both NHWC/NCHW input layouts.
 
 ```kotlin
 object AndroidYoloDetector {
     const val DEFAULT_MODEL_ASSET = "models/yolov8n_float16.tflite"
     const val OPEN_VOCAB_MODEL_ASSET = "models/blind_nav_ov.tflite"
     const val OPEN_VOCAB_LABELS_ASSET = "models/blind_nav_labels.txt"
+    const val YOLO11_MODEL_ASSET = "models/yolo11n_int8.tflite"
 
     fun init(context: Context)
     fun isModelAvailable(assetPath: String = DEFAULT_MODEL_ASSET): Boolean
     fun isOpenVocabAvailable(): Boolean
+    fun isYolo11Available(): Boolean
     suspend fun detect(
         jpegBytes: ByteArray,
         options: DetectionOptions = DetectionOptions(),
         assetPath: String = DEFAULT_MODEL_ASSET,
     ): Result<DetectionResult>
     suspend fun detectOpenVocab(
+        jpegBytes: ByteArray,
+        options: DetectionOptions = DetectionOptions(),
+    ): Result<DetectionResult>
+    suspend fun detectYolo11(
         jpegBytes: ByteArray,
         options: DetectionOptions = DetectionOptions(),
     ): Result<DetectionResult>
@@ -137,17 +185,24 @@ object AndroidYoloDetector {
 ### `AndroidLiteObjectDetector`
 Source: [`AndroidLiteObjectDetector.kt`](../kotlin/core-android/src/main/java/com/xgglass/core/android/AndroidLiteObjectDetector.kt)
 
-Memory-mapped XNNPACK EfficientDet INT8 detector (`Lite0` at `320×320` and `Lite2` at `448×448`) for 4-output `TFLite_Detection_PostProcess` models.
+Memory-mapped XNNPACK detector for EfficientDet INT8 (`Lite0` 320×320 / `Lite2` 448×448, 4-output `TFLite_Detection_PostProcess`) and MediaPipe SSD-MobileNet-V2 FP16 (`256×256`, raw 2-output anchors/scores decoded by `SsdPostProcessor.decodeRawSsd`). Reusable output buffers and arrays avoid per-frame allocations.
 
 ```kotlin
 object AndroidLiteObjectDetector {
     const val DEFAULT_MODEL_ASSET = "models/efficientdet_lite0_int8.tflite"
     const val LITE2_MODEL_ASSET = "models/efficientdet_lite2_int8.tflite"
+    const val SSD_MOBILENET_V2_MODEL_ASSET = "models/ssd_mobilenet_v2_float16.tflite"
+    const val SSD_MOBILENET_V2_ANCHORS_ASSET = "models/ssd_mobilenet_v2_anchors.bin"
 
     fun init(context: Context)
     fun isModelAvailable(assetPath: String = DEFAULT_MODEL_ASSET): Boolean
     fun isLite2Available(): Boolean
+    fun isSsdMobilenetV2Available(): Boolean
     suspend fun detectLite2(
+        jpegBytes: ByteArray,
+        options: DetectionOptions = DetectionOptions(),
+    ): Result<DetectionResult>
+    suspend fun detectSsdMobilenetV2(
         jpegBytes: ByteArray,
         options: DetectionOptions = DetectionOptions(),
     ): Result<DetectionResult>
@@ -157,6 +212,42 @@ object AndroidLiteObjectDetector {
         assetPath: String = DEFAULT_MODEL_ASSET,
     ): Result<DetectionResult>
     fun close()
+}
+```
+
+### `SsdPostProcessor.decodeRawSsd` (`kotlin/core`)
+Source: [`SsdPostProcessor.kt`](../kotlin/core/src/commonMain/kotlin/com/xgglass/core/SsdPostProcessor.kt)
+
+Pure-Kotlin decoder for out-of-model-NMS SSD models (MediaPipe `TensorsToDetectionsCalculator` YXHW + exponential box size semantics, ignoring class 0 background) with greedy class-agnostic NMS.
+
+```kotlin
+fun decodeRawSsd(
+    locations: FloatArray,
+    scores: FloatArray,
+    anchors: FloatArray, // [numBoxes * 4] = yCenter, xCenter, height, width
+    numBoxes: Int,
+    numClasses: Int,
+    confidenceThreshold: Float = 0.35f,
+    iouThreshold: Float = 0.5f,
+    minAreaRatio: Float = 0.04f,
+    minHeightRatio: Float = 0.16f,
+    maxResults: Int = 10,
+    labels: List<String> = EFFICIENTDET_LABELS,
+): List<DetectedItem>
+```
+
+### `AndroidFrameDecodeCache` (`kotlin/core-android`)
+Source: [`AndroidFrameDecodeCache.kt`](../kotlin/core-android/src/main/java/com/xgglass/core/android/AndroidFrameDecodeCache.kt)
+
+Short-TTL (4 s, 2 entries) shared JPEG decode cache/lease for one obstacle frame. Detector, depth estimator, and ML Kit fallback decode/EXIF-rotate once and share the upright bitmap via ref-counted leases; `AndroidImageProcessor.decodeSampledBitmap()` reuses cached frames when present. Leases prevent a consumer from recycling a bitmap still in use and clear on `AndroidObjectDetector.close()`.
+
+```kotlin
+object AndroidFrameDecodeCache {
+    const val DEFAULT_MAX_DIM = 640
+    fun acquire(jpegBytes: ByteArray, maxDim: Int = DEFAULT_MAX_DIM): Lease?
+    fun acquireIfPresent(jpegBytes: ByteArray): Lease?
+    fun copyIfPresent(jpegBytes: ByteArray, maxDim: Int, mutable: Boolean = false): Bitmap?
+    fun clear()
 }
 ```
 
@@ -226,6 +317,7 @@ object SpatialAudioPcm {
 Source: [`AndroidSpatialAudioPlayer.kt`](../kotlin/core-android/src/main/java/com/xgglass/core/android/AndroidSpatialAudioPlayer.kt)
 
 Non-blocking `AudioTrack` player using `USAGE_ASSISTANCE_SONIFICATION` so beacons and earcons mix alongside TTS. Uses separate guards so directional beacons and earcons never block each other.
+
 
 ```kotlin
 object AndroidSpatialAudioPlayer {
@@ -837,16 +929,24 @@ Source: [`DetectionResult.kt`](../kotlin/core/src/commonMain/kotlin/com/xgglass/
 
 ```kotlin
 object DetectionModelSelector {
+    fun isLocalOnly(model: DetectionModel): Boolean
+    fun selectLocal(
+        fallbackOfflineActive: Boolean,
+        selectedDetectionModel: DetectionModel,
+    ): DetectionModel
     fun selectLocal(
         fallbackOfflineActive: Boolean,
         selectedDetectionModel: DetectionModel,
         perfMode: String,
-    ): DetectionModel
+    ): DetectionModel // legacy HYBRID + perf-tier compatibility
+    fun profileName(selectedDetectionModel: DetectionModel): String
+    fun depthIntervalMs(selectedDetectionModel: DetectionModel): Long
 }
 ```
 
-`fallbackOfflineActive -> BALANCED_LITE2`; explicit `MLKIT`/`YOLO` win; otherwise
-`fast_depth -> FAST_LITE`, `high_accuracy -> YOLO_OPEN_VOCAB`, default `BALANCED_LITE2`.
+`fallbackOfflineActive -> BALANCED_LITE2`; any explicit local model wins; the legacy 3-arg
+overload maps `HYBRID` + `fast_depth/high_accuracy/balanced` only for old installs.
+Cloud hybrid assist is an independent app toggle, not a `DetectionModel` choice.
 
 ### `IntentParser.extractFollowUpPrompt` (`kotlin/core`)
 Source: [`IntentModels.kt`](../kotlin/core/src/commonMain/kotlin/com/xgglass/core/IntentModels.kt)

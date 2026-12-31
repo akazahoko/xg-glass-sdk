@@ -11,14 +11,14 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:contentDescription="Full-screen live camera view"
-        android:scaleType="centerCrop" />
+        android:scaleType="fitCenter" />
 
     <ImageView
         android:id="@+id/ivFullPreviewOverlay"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:contentDescription="Full-screen live camera view"
-        android:scaleType="centerCrop" />
+        android:scaleType="fitCenter" />
 
     <!-- Enlarged / pointed crop shown on top of the live preview; tap to dismiss -->
     <ImageView

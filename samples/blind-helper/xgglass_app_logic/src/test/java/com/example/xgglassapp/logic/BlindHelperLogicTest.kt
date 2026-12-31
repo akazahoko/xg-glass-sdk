@@ -19,11 +19,18 @@ import org.junit.Test
 
 class BlindHelperLogicTest {
     @Test
-    fun `userSettings includes detection model with hybrid default`() {
-        val field = BlindHelperEntry().userSettings()
-            .find { it.key == BlindHelperEntry.KEY_DETECTION_MODEL }
-        assertNotNull("Expected KEY_DETECTION_MODEL in userSettings()", field)
-        assertEquals("hybrid", field?.defaultValue)
+    fun `userSettings exposes concrete local model plus independent hybrid cloud toggle`() {
+        val fields = BlindHelperEntry().userSettings()
+        val modelField = fields.find { it.key == BlindHelperEntry.KEY_DETECTION_MODEL }
+        assertNotNull("Expected KEY_DETECTION_MODEL in userSettings()", modelField)
+        assertEquals("lite2", modelField?.defaultValue)
+        val hybridField = fields.find { it.key == BlindHelperEntry.KEY_HYBRID_CLOUD }
+        assertNotNull("Expected KEY_HYBRID_CLOUD in userSettings()", hybridField)
+        assertEquals("true", hybridField?.defaultValue)
+        assertTrue(
+            "Performance mode should be merged into model selection",
+            fields.none { it.key == BlindHelperEntry.KEY_PERF_MODE },
+        )
     }
 
     @Test
@@ -97,6 +104,51 @@ class BlindHelperLogicTest {
                 perfMode = "balanced",
             ),
         )
+    }
+
+    @Test
+    fun `explicit local model choices win over perf mode and new models are local`() {
+        val explicitModels = listOf(
+            DetectionModel.YOLO_OPEN_VOCAB,
+            DetectionModel.FAST_LITE,
+            DetectionModel.BALANCED_LITE2,
+            DetectionModel.YOLO11_NANO,
+            DetectionModel.SSD_MOBILENET_V2,
+        )
+        for (model in explicitModels) {
+            assertEquals(
+                "Expected explicit $model to win over perf mode",
+                model,
+                DetectionModelSelector.selectLocal(
+                    fallbackOfflineActive = false,
+                    selectedDetectionModel = model,
+                    perfMode = "fast_depth",
+                ),
+            )
+            assertTrue("Expected $model to be local-only", DetectionModelSelector.isLocalOnly(model))
+        }
+        assertFalse(DetectionModelSelector.isLocalOnly(DetectionModel.HYBRID))
+        assertFalse(DetectionModelSelector.isLocalOnly(DetectionModel.VISION_AI))
+        for (model in explicitModels) {
+            assertEquals(
+                model,
+                DetectionModelSelector.selectLocal(
+                    fallbackOfflineActive = false,
+                    selectedDetectionModel = model,
+                ),
+            )
+        }
+    }
+
+    @Test
+    fun `model profile derives depth cadence without a separate performance setting`() {
+        assertEquals("fast", DetectionModelSelector.profileName(DetectionModel.FAST_LITE))
+        assertEquals("fast", DetectionModelSelector.profileName(DetectionModel.SSD_MOBILENET_V2))
+        assertEquals("high_accuracy", DetectionModelSelector.profileName(DetectionModel.YOLO_OPEN_VOCAB))
+        assertEquals("balanced", DetectionModelSelector.profileName(DetectionModel.YOLO11_NANO))
+        assertEquals(1800L, DetectionModelSelector.depthIntervalMs(DetectionModel.FAST_LITE))
+        assertEquals(1200L, DetectionModelSelector.depthIntervalMs(DetectionModel.YOLO_OPEN_VOCAB))
+        assertEquals(1500L, DetectionModelSelector.depthIntervalMs(DetectionModel.YOLO11_NANO))
     }
 
     @Test

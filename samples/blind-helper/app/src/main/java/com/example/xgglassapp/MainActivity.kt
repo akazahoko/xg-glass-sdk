@@ -880,6 +880,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderUtilityCommands(zh: Boolean, connected: Boolean) {
+        addQuickModelMenu(llUtilityCommands, zh)
         val simulator = client?.takeIf { connected }
         val actions = listOf(
             QuickAction(
@@ -913,6 +914,86 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, dp(8), 0, dp(2))
         })
         addActionGrid(llUtilityCommands, actions)
+    }
+
+    private fun addQuickModelMenu(container: LinearLayout, zh: Boolean) {
+        val manager = settingsManager ?: return
+        val currentModel = manager.getDetectionModel().trim().lowercase()
+        val hybridOn = manager.getHybridCloudEnabled()
+        container.addView(TextView(this).apply {
+            text = UiStrings.quickModelSectionTitle(zh)
+            textSize = 13f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
+            setPadding(0, dp(8), 0, dp(2))
+        })
+        container.addView(TextView(this).apply {
+            text = UiStrings.quickModelStatus(currentModel, hybridOn, zh)
+            textSize = 12f
+            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_secondary))
+            setPadding(0, 0, 0, dp(2))
+        })
+        val scroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+        }
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        fun chip(label: String, selected: Boolean, onClick: () -> Unit) {
+            val button = MaterialButton(this).apply {
+                text = label
+                isAllCaps = false
+                textSize = 12f
+                minWidth = 0
+                minHeight = dp(40)
+                setPadding(dp(12), 0, dp(12), 0)
+                backgroundTintList = ColorStateList.valueOf(
+                    ContextCompat.getColor(
+                        this@MainActivity,
+                        if (selected) R.color.button_background else R.color.card_background,
+                    )
+                )
+                setTextColor(
+                    ContextCompat.getColor(
+                        this@MainActivity,
+                        if (selected) R.color.button_text else R.color.text_secondary,
+                    )
+                )
+                strokeWidth = dp(1)
+                strokeColor = ColorStateList.valueOf(
+                    ContextCompat.getColor(
+                        this@MainActivity,
+                        if (selected) R.color.button_stroke else R.color.card_stroke,
+                    )
+                )
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { marginEnd = dp(6) }
+                setOnClickListener { onClick() }
+            }
+            row.addView(button)
+        }
+        UiStrings.quickModelOptions(zh).forEach { (label, token) ->
+            chip(label, token == currentModel) {
+                settingsManager?.setDetectionModel(token)
+                appendLog("Quick model -> $token")
+                renderCommands(connected = client != null)
+            }
+        }
+        chip(UiStrings.quickHybridToggleLabel(hybridOn, zh), hybridOn) {
+            val next = !(settingsManager?.getHybridCloudEnabled() ?: false)
+            settingsManager?.setHybridCloudEnabled(next)
+            appendLog("Hybrid cloud AI assist -> ${if (next) "on" else "off"}")
+            renderCommands(connected = client != null)
+        }
+        scroll.addView(row)
+        container.addView(scroll)
     }
 
     private fun addCommandGrid(

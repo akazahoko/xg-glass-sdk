@@ -396,11 +396,30 @@ class SimulatorGlassesClient(
                         } else {
                             bmp
                         }
+                        val targetW = options.preferredWidth?.coerceAtLeast(1)
+                        val targetH = options.preferredHeight?.coerceAtLeast(1)
+                        val scaled = if (targetW != null && targetH != null &&
+                            (upright.width > targetW || upright.height > targetH)
+                        ) {
+                            val ratio = minOf(
+                                targetW.toFloat() / upright.width.toFloat(),
+                                targetH.toFloat() / upright.height.toFloat(),
+                            )
+                            Bitmap.createScaledBitmap(
+                                upright,
+                                (upright.width * ratio).toInt().coerceAtLeast(1),
+                                (upright.height * ratio).toInt().coerceAtLeast(1),
+                                true,
+                            )
+                        } else {
+                            upright
+                        }
                         reusableBaos.reset()
-                        upright.compress(Bitmap.CompressFormat.JPEG, 84, reusableBaos)
+                        scaled.compress(Bitmap.CompressFormat.JPEG, 84, reusableBaos)
                         val bytes = reusableBaos.toByteArray()
-                        val w = upright.width
-                        val h = upright.height
+                        val w = scaled.width
+                        val h = scaled.height
+                        if (scaled !== upright) scaled.recycle()
                         if (upright !== bmp) upright.recycle()
                         bmp.recycle()
 
@@ -996,9 +1015,10 @@ class SimulatorGlassesClient(
         val targetHeight = requestedHeight?.coerceAtLeast(1)
             ?: boundAnalysisHeight
             ?: 480
-        val dimsMismatch = requestedWidth != null &&
-            (boundAnalysisWidth != targetWidth || boundAnalysisHeight != targetHeight)
-        if (imageCapture != null && cameraProvider != null && !dimsMismatch) return
+        // Keep the existing CameraX binding instead of unbinding/rebinding when a new stream
+        // asks for a different size; unbind->rebind on CameraX takes ~1-2 s and appears as a
+        // camera frame freeze. Stream consumers already request aligned 640x480 geometry.
+        if (imageCapture != null && cameraProvider != null) return
 
         withContext(Dispatchers.Main) {
             val provider = cameraProvider ?: run {

@@ -73,18 +73,37 @@ python samples\blind-helper\benchmarks\run_model_benchmark.py --dry-run --image 
    $adb = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe"
    & $adb logcat -d -s BlindHelper | Select-String "Hybrid obstacle summary|Local obstacle|Cloud VLM"
    ```
-4. Record `Local checks`, `FPS`, `avg ms`, `urgent count`, `Cloud checks`, and `avg Cloud ms` in `docs/blind-helper-progress.md`.
+4. Record `Local checks`, `FPS`, `avg ms`, `urgent count`, `Cloud checks`, `avg Cloud ms`, and the
+   appended per-stage averages (`detect decode/preprocess/inference/postprocess`, `tracker`,
+   `depth decode/preprocess/inference/postprocess`, `preview`) in `docs/blind-helper-progress.md`.
+
+### On-device model benchmark modes
+
+`run_obstacle_benchmark.py --modes all` now includes six selectable offline detectors:
+`fast_depth` (Lite0 INT8), `balanced` (Lite2 INT8), `high_accuracy` (70-class OV70),
+`yolo11n` (YOLO11n INT8), `ssd_mobilenet_v2` (MediaPipe SSD-MobileNet-V2 FP16), and `mlkit`.
+Pass e.g. `--modes high_accuracy,yolo11n,ssd_mobilenet_v2,fast_depth` for a narrower run.
 
 ---
 
 ## 4. On-Device Accuracy Evaluation (Phase 0 + Phase 1)
 
-`ObstacleEvalRunner` runs the exact on-device detector (`high_accuracy` = OV70, `fast_depth` = Lite0), MiDaS depth + floor calibration, `ObstacleTracker` voting/smoothing, and `ObstaclePolicy` pipeline on cached `.mp4` walking videos or `.jpg`/`.jpeg` photos, writing per-frame JSONL logs under `results/eval_<tag>/`.
+For a complete cross-model comparison protocol (same frames, warm-up/repeats, stage metrics,
+accuracy scoring and reporting template), see [`MODEL_BENCHMARK_METHOD.md`](MODEL_BENCHMARK_METHOD.md).
+
+Quick entrypoint:
+```bash
+python3 samples/blind-helper/benchmarks/benchmark_models.py \
+  --tag hkust_models --device emulator-5554 \
+  --modes ov70,yolo11n,ssd_mobilenet_v2,lite0,lite2,yolo,mlkit --score
+```
+
+`ObstacleEvalRunner` runs the exact on-device detector (`high_accuracy`/`ov70` = OV70, `fast_depth`/`lite0` = Lite0, `balanced`/`lite2` = Lite2, `yolo` = YOLOv8n, `yolo11` = YOLO11n INT8, `ssd` = SSD-MobileNetV2 FP16, `mlkit`), MiDaS depth + floor calibration, `ObstacleTracker` voting/smoothing, and `ObstaclePolicy` pipeline on cached `.mp4` walking videos or `.jpg`/`.jpeg` photos, writing per-frame JSONL logs under `results/eval_<tag>/` including per-stage `detTimings`, `depthTimings`, `trackerMs`, and `totalMs`.
 
 ### Run the Evaluator
 ```powershell
 python samples\blind-helper\benchmarks\run_obstacle_eval.py --tag baseline --device emulator-5554 --modes high_accuracy,fast_depth
-python samples\blind-helper\benchmarks\run_obstacle_eval.py --tag after --device emulator-5554 --modes high_accuracy,fast_depth --skip-frames
+python samples\blind-helper\benchmarks\run_obstacle_eval.py --tag hkust --device emulator-5554 --modes ov70,yolo11n,ssd_mobilenet_v2,lite0,lite2,yolo,mlkit
 ```
 
 - **Input staging (SELinux note):** Android blocks `mediaserver` and untrusted apps from reading `/data/local/tmp/xg_eval/*.mp4` directly (`avc: denied`), and `/sdcard/Android/data/<pkg>/files/eval` recreated by `adb shell` gets `shell:ext_data_rw` ownership. `run_obstacle_eval.py` therefore copies pushed inputs into app-private `cache/eval_inputs/` via `adb shell run-as com.example.xgglassapp cp ...`.

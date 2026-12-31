@@ -29,6 +29,7 @@ import com.xgglass.core.SpatialMath
 import com.xgglass.core.android.AndroidCameraGeometry
 import com.xgglass.core.android.AndroidDepthEstimator
 import com.xgglass.core.android.AndroidDetectionEngine
+import com.xgglass.core.android.AndroidFrameDecodeCache
 import com.xgglass.core.android.AndroidObjectDetector
 import android.media.ExifInterface
 import java.io.ByteArrayInputStream
@@ -471,6 +472,10 @@ object ObstacleEvalRunner {
         geometry: CameraGeometry? = null,
         tracker: ObstacleTracker? = null,
     ): JSONObject {
+        val totalStartMs = System.currentTimeMillis()
+        // Each benchmarked model gets a fresh decode for the same frame; depth then shares
+        // that decode just like the live obstacle pipeline, keeping cross-model timings fair.
+        AndroidFrameDecodeCache.clear()
         val model = modelForMode(modeKey)
         val options = DetectionOptions(model = model, languageHint = "en")
         val detStart = System.currentTimeMillis()
@@ -478,12 +483,14 @@ object ObstacleEvalRunner {
         val detLatencyFallback = System.currentTimeMillis() - detStart
         val det = detRes.getOrNull()
         val detLatencyMs = det?.latencyMs ?: detLatencyFallback
+        val detTimings = det?.timings
 
         val depthStart = System.currentTimeMillis()
         val depthRes = AndroidDepthEstimator.estimate(jpegBytes, 1.0f)
         val depthLatencyFallback = System.currentTimeMillis() - depthStart
         val depth = depthRes.getOrNull()
         val depthLatencyMs = depth?.latencyMs ?: depthLatencyFallback
+        val depthTimings = depth?.stageTimings
 
         val enrichedItems = (det?.items ?: emptyList())
             .filterNot { ObstacleNarration.shouldSuppressFridgeFalsePositive(it) }
@@ -502,8 +509,11 @@ object ObstacleEvalRunner {
             detectionsJson.put(itemToJson(item, filtered?.category?.name, alert))
         }
 
+        var trackerMs = 0L
         val stableJson = if (tracker != null) {
+            val trackerStart = System.nanoTime()
             val tracked = tracker.update(enrichedItems, tMs)
+            trackerMs = ((System.nanoTime() - trackerStart) / 1_000_000L).coerceAtLeast(0L)
             JSONArray().apply {
                 for (item in tracked) {
                     val filtered = ObstaclePolicy.evaluateForObstacleAlert(item, 1.0f)
@@ -527,6 +537,19 @@ object ObstacleEvalRunner {
         }
 
         val depthJson = depthToJson(depth)
+        val detTimingsJson = JSONObject().apply {
+            put("decodeMs", detTimings?.decodeMs ?: JSONObject.NULL)
+            put("preprocessMs", detTimings?.preprocessMs ?: JSONObject.NULL)
+            put("inferenceMs", detTimings?.inferenceMs ?: JSONObject.NULL)
+            put("postprocessMs", detTimings?.postprocessMs ?: JSONObject.NULL)
+        }
+        val depthTimingsJson = JSONObject().apply {
+            put("decodeMs", depthTimings?.decodeMs ?: JSONObject.NULL)
+            put("preprocessMs", depthTimings?.preprocessMs ?: JSONObject.NULL)
+            put("inferenceMs", depthTimings?.inferenceMs ?: JSONObject.NULL)
+            put("postprocessMs", depthTimings?.postprocessMs ?: JSONObject.NULL)
+        }
+        val totalMs = System.currentTimeMillis() - totalStartMs
         return JSONObject().apply {
             put("video", videoId)
             put("t_ms", tMs)
@@ -535,6 +558,10 @@ object ObstacleEvalRunner {
             if (gtDistanceM != null) put("gt_distance_m", gtDistanceM.toDouble())
             put("detLatencyMs", detLatencyMs)
             put("depthLatencyMs", depthLatencyMs)
+            put("trackerMs", trackerMs)
+            put("totalMs", totalMs)
+            put("detTimings", detTimingsJson)
+            put("depthTimings", depthTimingsJson)
             put("detections", detectionsJson)
             if (stableJson != null) put("stable", stableJson)
             put("calib", calibJson)
@@ -662,10 +689,13 @@ object ObstacleEvalRunner {
     }
 
     private fun modelForMode(modeKey: String): DetectionModel = when (modeKey) {
-        "fast", "fast_depth" -> DetectionModel.FAST_LITE
-        "balanced" -> DetectionModel.BALANCED_LITE2
+        "fast", "fast_depth", "lite0" -> DetectionModel.FAST_LITE
+        "balanced", "lite2" -> DetectionModel.BALANCED_LITE2
         "mlkit" -> DetectionModel.MLKIT
-        "yolo" -> DetectionModel.YOLO
+        "yolo", "yolov8" -> DetectionModel.YOLO
+        "yolo11", "yolo11n" -> DetectionModel.YOLO11_NANO
+        "ssd", "ssdmv2", "ssd_mobilenet_v2" -> DetectionModel.SSD_MOBILENET_V2
+        "ov70", "open_vocab", "yolo_open_vocab", "high_accuracy" -> DetectionModel.YOLO_OPEN_VOCAB
         else -> DetectionModel.YOLO_OPEN_VOCAB
     }
 

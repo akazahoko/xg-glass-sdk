@@ -16,12 +16,15 @@ import kotlin.coroutines.Continuation
  *
  * Mirrors [AndroidOcrEngine] and dispatches on [com.xgglass.core.DetectionModel]:
  *
+ * - [DetectionModel.YOLO11_NANO] / [DetectionModel.SSD_MOBILENET_V2]: newer lightweight on-device
+ *   COCO detectors (YOLO11n INT8 and MediaPipe SSD-MobileNet-V2) with fallback chains.
  * - [DetectionModel.MLKIT]: offline Google ML Kit object detection (fast, free, on-device).
  * - [DetectionModel.VISION_AI]: online Vision LLM image analysis (OpenAI-compatible
  *   `/chat/completions` endpoint) for cloud context/hazard analysis.
- * - [DetectionModel.HYBRID]: offline ML Kit first; upgrades to Vision AI when no objects
- *   are detected (requires [DetectionOptions.aiApiKey]). Falls back to the offline ML Kit
- *   result when the online endpoint is unavailable.
+ * - [DetectionModel.HYBRID]: legacy combined strategy that tries local detection first and
+ *   upgrades to Vision AI when no objects are detected (requires [DetectionOptions.aiApiKey]).
+ *   The Blind Helper obstacle pipeline instead treats cloud hybrid as an independent parallel
+ *   toggle on top of whichever concrete local model is selected.
  *
  * The online Vision AI path returns hazard *text* from the LLM, so it reports objects it
  * cannot provide bounding boxes for; the offline ML Kit result is kept for object boxes.
@@ -38,10 +41,28 @@ object AndroidDetectionEngine {
             DetectionModel.YOLO_OPEN_VOCAB -> runYoloOpenVocabOrFallback(jpegBytes, options)
             DetectionModel.FAST_LITE -> runLiteOrFallback(jpegBytes, options)
             DetectionModel.BALANCED_LITE2 -> runLite2OrFallback(jpegBytes, options)
+            DetectionModel.YOLO11_NANO -> runYolo11OrFallback(jpegBytes, options)
+            DetectionModel.SSD_MOBILENET_V2 -> runSsdMobilenetV2OrFallback(jpegBytes, options)
             DetectionModel.MLKIT -> AndroidObjectDetector.detect(jpegBytes, options.copy(model = DetectionModel.MLKIT))
             DetectionModel.VISION_AI -> runVisionAi(jpegBytes, options, mlKitDraft = null)
             DetectionModel.HYBRID -> runHybrid(jpegBytes, options)
         }
+    }
+
+    private suspend fun runYolo11OrFallback(data: ByteArray, options: DetectionOptions): Result<DetectionResult> {
+        if (AndroidYoloDetector.isYolo11Available()) {
+            val yolo11 = AndroidYoloDetector.detectYolo11(data, options)
+            if (yolo11.isSuccess) return yolo11
+        }
+        return runYoloOrFallback(data, options)
+    }
+
+    private suspend fun runSsdMobilenetV2OrFallback(data: ByteArray, options: DetectionOptions): Result<DetectionResult> {
+        if (AndroidLiteObjectDetector.isSsdMobilenetV2Available()) {
+            val ssd = AndroidLiteObjectDetector.detectSsdMobilenetV2(data, options)
+            if (ssd.isSuccess) return ssd
+        }
+        return runLiteOrFallback(data, options)
     }
 
     private suspend fun runLite2OrFallback(data: ByteArray, options: DetectionOptions): Result<DetectionResult> {

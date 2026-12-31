@@ -333,16 +333,24 @@ object ObstaclePolicy {
     )
 
     private fun parseForkInfo(fields: Map<String, Any?>): ForkInfo {
-        val isFork = fields["fork"] as? Boolean ?: false
+        val isFork = when (val raw = fields["fork"]) {
+            is Boolean -> raw
+            is String -> raw.trim().equals("true", ignoreCase = true)
+            else -> false
+        }
         if (!isFork) return ForkInfo()
-        val branchRaw = (fields["branches"] as? String)?.trim().orEmpty()
+        val branchStrings: List<String> = when (val raw = fields["branches"]) {
+            is String -> listOf(raw)
+            is List<*> -> raw.mapNotNull { (it as? String)?.trim() }.filter { it.isNotEmpty() }
+            else -> emptyList()
+        }
         val confidence = (fields["fork_conf"] as? Float)
             ?: (fields["fork_confidence"] as? Float)
             ?: (fields["confidence"] as? Float)
             ?: 0f
         return ForkInfo(
             isFork = true,
-            branches = parseBranchList(branchRaw),
+            branches = branchStrings.flatMap { parseBranchList(it) }.distinct(),
             confidence = confidence.coerceIn(0f, 1f),
         )
     }
@@ -522,8 +530,40 @@ object ObstaclePolicy {
                 } else {
                     null
                 }
-                '[' -> readFloatArray()
+                '[' -> {
+                    pos++
+                    skipWs()
+                    if (pos < src.length && src[pos] == '"') {
+                        readStringArray()
+                    } else {
+                        pos--
+                        readFloatArray()
+                    }
+                }
                 else -> readFloat()
+            }
+        }
+
+        private fun readStringArray(): List<String>? {
+            val list = ArrayList<String>(4)
+            skipWs()
+            if (pos < src.length && src[pos] == ']') {
+                pos++
+                return list
+            }
+            while (true) {
+                val value = readString() ?: return null
+                list.add(value)
+                skipWs()
+                if (pos >= src.length) return null
+                when (src[pos]) {
+                    ',' -> pos++
+                    ']' -> {
+                        pos++
+                        return list
+                    }
+                    else -> return null
+                }
             }
         }
 

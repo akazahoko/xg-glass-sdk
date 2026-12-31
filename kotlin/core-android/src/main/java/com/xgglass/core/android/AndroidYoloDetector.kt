@@ -2,15 +2,15 @@ package com.xgglass.core.android
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
 import com.xgglass.core.DetectionModel
 import com.xgglass.core.DetectionOptions
 import com.xgglass.core.DetectionResult
+import com.xgglass.core.DetectedItem
+import com.xgglass.core.StageTimings
 import com.xgglass.core.YoloOutputLayout
 import com.xgglass.core.YoloPostProcessor
 import java.io.FileInputStream
@@ -22,24 +22,27 @@ import kotlin.concurrent.withLock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.tensorflow.lite.DataType
 import org.tensorflow.lite.Interpreter
 
 /**
- * On-device YOLOv8 / Open-Vocabulary YOLO TFLite object detector.
+ * On-device YOLO TFLite object detector.
  *
  * Supports:
  * - Default 80-class COCO model (`models/yolov8n_float16.tflite`)
  * - Curated 70-class open-vocabulary blind-navigation model (`models/blind_nav_ov.tflite` +
  *   `models/blind_nav_labels.txt`), including both standard 1-output (`[1, 4+C, N]`) and
  *   multi-output NMS-free end-to-end (`[1, N, K]` where `N <= 500 && K in 6..64`) tensors.
+ * - Quantized YOLO11n INT8 (`models/yolo11n_int8.tflite`, 640px, NCHW int8 input, FP32 output).
  *
- * Reuses the letterbox bitmap and tensor buffers across frames to keep GC pressure low, and
- * uses 3 XNNPACK threads so async depth estimation can share CPU cores cleanly.
+ * Reuses the letterbox bitmap and tensor buffers across frames, reads each frame through the
+ * shared [AndroidFrameDecodeCache], and supports both NHWC and NCHW model inputs.
  */
 object AndroidYoloDetector {
     const val DEFAULT_MODEL_ASSET = "models/yolov8n_float16.tflite"
     const val OPEN_VOCAB_MODEL_ASSET = "models/blind_nav_ov.tflite"
     const val OPEN_VOCAB_LABELS_ASSET = "models/blind_nav_labels.txt"
+    const val YOLO11_MODEL_ASSET = "models/yolo11n_int8.tflite"
 
     private val defaultNumThreads: Int get() = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
 
@@ -61,6 +64,8 @@ object AndroidYoloDetector {
     private var outputArray: Array<Array<FloatArray>>? = null
     private var flatOutput: FloatArray? = null
     private var multiOutBuffers: ArrayList<ByteBuffer>? = null
+    private var outputMap: HashMap<Int, Any>? = null
+    private var cachedOutputShapes: List<IntArray>? = null
     private var letterboxBitmap: Bitmap? = null
     private var letterboxCanvas: Canvas? = null
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
@@ -73,6 +78,8 @@ object AndroidYoloDetector {
 
     fun isOpenVocabAvailable(): Boolean =
         isAssetAvailable(OPEN_VOCAB_MODEL_ASSET) && isAssetAvailable(OPEN_VOCAB_LABELS_ASSET)
+
+    fun isYolo11Available(): Boolean = isAssetAvailable(YOLO11_MODEL_ASSET)
 
     private fun isAssetAvailable(assetPath: String): Boolean {
         val ctx = appContext ?: return false
@@ -104,6 +111,8 @@ object AndroidYoloDetector {
         outputArray = null
         flatOutput = null
         multiOutBuffers = null
+        outputMap = null
+        cachedOutputShapes = null
         runCatching { letterboxBitmap?.recycle() }
         letterboxBitmap = null
         letterboxCanvas = null
@@ -183,6 +192,23 @@ object AndroidYoloDetector {
         )
     }
 
+    suspend fun detectYolo11(
+        jpegBytes: ByteArray,
+        options: DetectionOptions = DetectionOptions(),
+    ): Result<DetectionResult> {
+        if (!isYolo11Available()) {
+            return Result.failure(IllegalStateException("YOLO11 model asset not found"))
+        }
+        return detectWithAsset(
+            jpegBytes = jpegBytes,
+            options = options,
+            assetPath = YOLO11_MODEL_ASSET,
+            labels = YoloPostProcessor.COCO_LABELS,
+            numThreads = defaultNumThreads,
+            usedModel = DetectionModel.YOLO11_NANO,
+        )
+    }
+
     private suspend fun detectWithAsset(
         jpegBytes: ByteArray,
         options: DetectionOptions,
@@ -198,29 +224,30 @@ object AndroidYoloDetector {
             return@withContext Result.failure(IllegalStateException("YOLO model asset not found: $assetPath"))
         }
         val startMs = System.currentTimeMillis()
-        var decoded: Bitmap? = null
-        var upright: Bitmap? = null
+        val startNanos = System.nanoTime()
+        var lease: AndroidFrameDecodeCache.Lease? = null
+        var decodeMs = 0L
+        var preprocessMs = 0L
+        var inferenceMs = 0L
+        var postprocessMs = 0L
         try {
-            val decodeMaxDim = if (assetPath == OPEN_VOCAB_MODEL_ASSET) 320 else 640
-            decoded = decodeSampledBitmap(jpegBytes, maxDim = decodeMaxDim)
+            val acquireStart = System.nanoTime()
+            lease = AndroidFrameDecodeCache.acquire(jpegBytes, AndroidFrameDecodeCache.DEFAULT_MAX_DIM)
                 ?: return@withContext Result.failure(IllegalStateException("Failed to decode frame JPEG"))
-
-            val rotationDeg = AndroidImageProcessor.readExifRotationDegrees(jpegBytes)
-            upright = if (rotationDeg != 0) {
-                val matrix = Matrix().apply { postRotate(rotationDeg.toFloat()) }
-                Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
-            } else {
-                decoded
-            }
+            decodeMs = elapsedMs(acquireStart)
+            val upright = lease.bitmap
+            val origW = upright.width.coerceAtLeast(1)
+            val origH = upright.height.coerceAtLeast(1)
 
             val items = lock.withLock {
                 val interp = getOrCreateInterpreter(assetPath, numThreads = numThreads)
-                val inShape = interp.getInputTensor(0).shape() // [1, inputH, inputW, 3]
-                val inputH = inShape.getOrElse(1) { 640 }
-                val inputW = inShape.getOrElse(2) { 640 }
+                val inTensor = interp.getInputTensor(0)
+                val inShape = inTensor.shape() // [1, inputH, inputW, 3] or [1, 3, inputH, inputW]
+                val isNchw = inShape.size == 4 && inShape[1] == 3
+                val inputH = if (isNchw) inShape.getOrElse(2) { 640 } else inShape.getOrElse(1) { 640 }
+                val inputW = if (isNchw) inShape.getOrElse(3) { 640 } else inShape.getOrElse(2) { 640 }
 
-                val origW = upright.width.coerceAtLeast(1)
-                val origH = upright.height.coerceAtLeast(1)
+                val preStart = System.nanoTime()
                 val scale = minOf(inputW.toFloat() / origW, inputH.toFloat() / origH)
                 val scaledW = origW * scale
                 val scaledH = origH * scale
@@ -244,19 +271,31 @@ object AndroidYoloDetector {
                     ?: IntArray(neededPixels).also { pixelBuffer = it }
                 lb.getPixels(pixels, 0, inputW, 0, 0, inputW, inputH)
 
-                val neededBytes = neededPixels * 3 * 4
+                val inputType = inTensor.dataType()
+                val bytesPerChannel = if (inputType == DataType.FLOAT32) 4 else 1
+                val quant = if (inputType == DataType.FLOAT32) {
+                    null
+                } else {
+                    inTensor.quantizationParams()
+                }
+                val neededBytes = neededPixels * 3 * bytesPerChannel
                 val inBuf = inputBuffer?.takeIf { it.capacity() == neededBytes }
                     ?: ByteBuffer.allocateDirect(neededBytes).order(ByteOrder.nativeOrder()).also { inputBuffer = it }
                 inBuf.rewind()
-                for (p in pixels) {
-                    inBuf.putFloat(((p shr 16) and 0xFF) / 255f)
-                    inBuf.putFloat(((p shr 8) and 0xFF) / 255f)
-                    inBuf.putFloat((p and 0xFF) / 255f)
-                }
+                writeInputTensor(
+                    buffer = inBuf,
+                    pixels = pixels,
+                    inputType = inputType,
+                    isNchw = isNchw,
+                    scale = quant?.scale ?: 0f,
+                    zeroPoint = quant?.zeroPoint ?: 0,
+                )
                 inBuf.rewind()
+                preprocessMs = elapsedMs(preStart)
 
                 val outCount = interp.outputTensorCount
-                val outputShapes = List(outCount) { i -> interp.getOutputTensor(i).shape() }
+                val outputShapes = cachedOutputShapes?.takeIf { it.size == outCount }
+                    ?: List(outCount) { i -> interp.getOutputTensor(i).shape() }.also { cachedOutputShapes = it }
                 val primaryLayout = outputShapes.firstOrNull()?.let {
                     YoloPostProcessor.classifyOutputShape(it, labels.size)
                 }
@@ -277,16 +316,21 @@ object AndroidYoloDetector {
                         }.also { multiOutBuffers = it }
                     }
 
-                    val outputMap = HashMap<Int, Any>(outCount)
+                    val map = outputMap?.takeIf { it.size == outCount }
+                        ?: HashMap<Int, Any>(outCount).also { outputMap = it }
+                    map.clear()
                     for (i in 0 until outCount) {
                         buffers[i].rewind()
-                        outputMap[i] = buffers[i]
+                        map[i] = buffers[i]
                     }
-                    interp.runForMultipleInputsOutputs(arrayOf<Any>(inBuf), outputMap)
+                    val infStart = System.nanoTime()
+                    interp.runForMultipleInputsOutputs(arrayOf<Any>(inBuf), map)
+                    inferenceMs = elapsedMs(infStart)
 
+                    val postStart = System.nanoTime()
                     // Locate detection tensor among outputs (including -seg tensors with +32 mask coeffs).
                     val selection = YoloPostProcessor.selectDetectionTensor(outputShapes, labels.size)
-                    if (selection == null) {
+                    val items = if (selection == null) {
                         emptyList()
                     } else {
                         val detShape = outputShapes[selection.index]
@@ -335,6 +379,8 @@ object AndroidYoloDetector {
                             )
                         }
                     }
+                    postprocessMs = elapsedMs(postStart)
+                    items
                 } else {
                     val primaryShape = outputShapes.firstOrNull() ?: IntArray(0)
                     val dim1 = primaryShape.getOrElse(1) { 4 + labels.size }
@@ -342,8 +388,11 @@ object AndroidYoloDetector {
                     val out = outputArray?.takeIf { it[0].size == dim1 && it[0][0].size == dim2 }
                         ?: Array(1) { Array(dim1) { FloatArray(dim2) } }.also { outputArray = it }
 
+                    val infStart = System.nanoTime()
                     interp.run(inBuf, out)
+                    inferenceMs = elapsedMs(infStart)
 
+                    val postStart = System.nanoTime()
                     val flatSize = dim1 * dim2
                     val flat = flatOutput?.takeIf { it.size == flatSize }
                         ?: FloatArray(flatSize).also { flatOutput = it }
@@ -354,7 +403,7 @@ object AndroidYoloDetector {
                         offset += dim2
                     }
 
-                    YoloPostProcessor.decodeYolov8(
+                    val decoded = YoloPostProcessor.decodeYolov8(
                         output = flat,
                         dim1 = dim1,
                         dim2 = dim2,
@@ -371,6 +420,8 @@ object AndroidYoloDetector {
                         maxResults = options.maxResults,
                         labels = labels,
                     )
+                    postprocessMs = elapsedMs(postStart)
+                    decoded
                 }
             }
 
@@ -380,6 +431,14 @@ object AndroidYoloDetector {
                     items = items,
                     usedModel = usedModel,
                     latencyMs = latencyMs,
+                    timings = StageTimings(
+                        decodeMs = decodeMs,
+                        preprocessMs = preprocessMs,
+                        inferenceMs = inferenceMs,
+                        postprocessMs = postprocessMs,
+                    ),
+                    frameWidth = lease.bitmap.width,
+                    frameHeight = lease.bitmap.height,
                 )
             )
         } catch (ce: CancellationException) {
@@ -387,25 +446,73 @@ object AndroidYoloDetector {
         } catch (e: Exception) {
             Result.failure(e)
         } finally {
-            if (upright != null && upright !== decoded) upright.recycle()
-            decoded?.recycle()
+            lease?.close()
         }
     }
 
-    private fun decodeSampledBitmap(jpegBytes: ByteArray, maxDim: Int): Bitmap? {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size, bounds)
-        var sample = 1
-        while (bounds.outWidth / (sample * 2) >= maxDim && bounds.outHeight / (sample * 2) >= maxDim) {
-            sample *= 2
+    private fun writeInputTensor(
+        buffer: ByteBuffer,
+        pixels: IntArray,
+        inputType: DataType,
+        isNchw: Boolean,
+        scale: Float,
+        zeroPoint: Int,
+    ) {
+        val quantized = inputType != DataType.FLOAT32
+        val invScale = if (quantized && scale > 0f) 1f / (255f * scale) else 0f
+        val zeroPlus = zeroPoint.toFloat()
+        if (!quantized) {
+            if (isNchw) {
+                for (c in 0 until 3) {
+                    val shift = when (c) {
+                        0 -> 16
+                        1 -> 8
+                        else -> 0
+                    }
+                    for (p in pixels) {
+                        buffer.putFloat(((p shr shift) and 0xFF) / 255f)
+                    }
+                }
+            } else {
+                for (p in pixels) {
+                    buffer.putFloat(((p shr 16) and 0xFF) / 255f)
+                    buffer.putFloat(((p shr 8) and 0xFF) / 255f)
+                    buffer.putFloat((p and 0xFF) / 255f)
+                }
+            }
+            return
         }
-        return BitmapFactory.decodeByteArray(
-            jpegBytes,
-            0,
-            jpegBytes.size,
-            BitmapFactory.Options().apply { inSampleSize = sample },
-        )
+        val isInt8 = inputType == DataType.INT8
+        val minQ = if (isInt8) -128 else 0
+        val maxQ = if (isInt8) 127 else 255
+        if (isNchw) {
+            for (c in 0 until 3) {
+                val shift = when (c) {
+                    0 -> 16
+                    1 -> 8
+                    else -> 0
+                }
+                for (p in pixels) {
+                    val v = (p shr shift) and 0xFF
+                    val q = (v * invScale + zeroPlus).roundToInt().coerceIn(minQ, maxQ)
+                    buffer.put(q.toByte())
+                }
+            }
+        } else {
+            for (p in pixels) {
+                val r = ((p shr 16) and 0xFF).let { (it * invScale + zeroPlus).roundToInt().coerceIn(minQ, maxQ) }
+                val g = ((p shr 8) and 0xFF).let { (it * invScale + zeroPlus).roundToInt().coerceIn(minQ, maxQ) }
+                val b = ((p and 0xFF).let { (it * invScale + zeroPlus).roundToInt().coerceIn(minQ, maxQ) })
+                buffer.put(r.toByte())
+                buffer.put(g.toByte())
+                buffer.put(b.toByte())
+            }
+        }
     }
+
+    private fun elapsedMs(startNanos: Long): Long = ((System.nanoTime() - startNanos) / 1_000_000L).coerceAtLeast(0L)
+
+    private fun Float.roundToInt(): Int = kotlin.math.round(this).toInt()
 
     fun close() {
         lock.withLock {

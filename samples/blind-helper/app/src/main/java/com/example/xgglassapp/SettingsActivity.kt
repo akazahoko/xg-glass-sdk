@@ -76,12 +76,12 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var spThemeMode: Spinner
     private lateinit var tvThemeModeHint: TextView
 
-    // Detection & performance
+    // Detection & hybrid cloud assist
     private lateinit var tvVisionGroupTitle: TextView
     private lateinit var tvDetectionModelTitle: TextView
     private lateinit var spDetectionModel: Spinner
-    private lateinit var tvPerfModeTitle: TextView
-    private lateinit var spPerfMode: Spinner
+    private lateinit var swHybridCloud: Switch
+    private lateinit var tvHybridCloudHint: TextView
     private lateinit var tvSensitivityTitle: TextView
     private lateinit var tvSensitivityValue: TextView
     private lateinit var sbSensitivity: SeekBar
@@ -140,8 +140,7 @@ class SettingsActivity : AppCompatActivity() {
     private var selectedThemeModeRaw: String = "auto"
     private var selectedModelRaw: String = "gemini-2.5-flash-lite"
     private var selectedOcrModelRaw: String = "hybrid"
-    private var selectedDetectionModelRaw: String = "hybrid"
-    private var selectedPerfModeRaw: String = "balanced"
+    private var selectedDetectionModelRaw: String = "lite2"
     private var selectedEnlargeFilterRaw: String = "sharpen"
     private var selectedVerbosityRaw: String = "normal"
     private var selectedVoiceGenderRaw: String = "female"
@@ -209,8 +208,8 @@ class SettingsActivity : AppCompatActivity() {
             tvVisionGroupTitle = findViewById(R.id.tvVisionGroupTitle)
             tvDetectionModelTitle = findViewById(R.id.tvDetectionModelTitle)
             spDetectionModel = findViewById(R.id.spDetectionModel)
-            tvPerfModeTitle = findViewById(R.id.tvPerfModeTitle)
-            spPerfMode = findViewById(R.id.spPerfMode)
+            swHybridCloud = findViewById(R.id.swHybridCloud)
+            tvHybridCloudHint = findViewById(R.id.tvHybridCloudHint)
             tvSensitivityTitle = findViewById(R.id.tvSensitivityTitle)
             tvSensitivityValue = findViewById(R.id.tvSensitivityValue)
             sbSensitivity = findViewById(R.id.sbSensitivity)
@@ -300,11 +299,6 @@ class SettingsActivity : AppCompatActivity() {
 
             selectedOcrModelRaw = settingsManager.getOcrModel().trim().lowercase()
             selectedDetectionModelRaw = settingsManager.getDetectionModel().trim().lowercase()
-            selectedPerfModeRaw = when (settingsManager.getPerfMode().trim().lowercase()) {
-                "fast", "fast_depth" -> "fast_depth"
-                "high_accuracy" -> "high_accuracy"
-                else -> "balanced"
-            }
             selectedEnlargeFilterRaw = settingsManager.getEnlargeFilter().trim().lowercase()
             selectedVerbosityRaw = settingsManager.getVerbosity().trim().lowercase()
             selectedVoiceGenderRaw = settingsManager.getVoiceGender()
@@ -322,6 +316,7 @@ class SettingsActivity : AppCompatActivity() {
             sbSpeechRate.progress = ((savedSpeechRate - 0.8f) * 10f).roundToInt().coerceIn(0, 12)
 
             // Switches
+            swHybridCloud.isChecked = settingsManager.getHybridCloudEnabled()
             swWakeWord.isChecked = settingsManager.getWakeWordEnabled()
             swEarcons.isChecked = settingsManager.getEarconsEnabled()
             swVolumeShortcuts.isChecked = settingsManager.getVolumeShortcutsEnabled()
@@ -416,7 +411,7 @@ class SettingsActivity : AppCompatActivity() {
                     val raw = UiStrings.detectionModelOptions(previewZh).getOrNull(position)?.second ?: return
                     selectedDetectionModelRaw = raw
                     runCatching {
-                        renderDetectionBackend(tvBackend, tvBackendHint, raw, previewZh)
+                        renderDetectionBackend(tvBackend, tvBackendHint, raw, previewZh, swHybridCloud.isChecked)
                     }
                     persistSettings()
                 }
@@ -424,14 +419,17 @@ class SettingsActivity : AppCompatActivity() {
                 override fun onNothingSelected(parent: AdapterView<*>?) = Unit
             }
 
-            spPerfMode.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                    if (isApplyingLanguage) return
-                    selectedPerfModeRaw = UiStrings.perfModeOptions(previewZh).getOrNull(position)?.second ?: return
-                    persistSettings()
+            swHybridCloud.setOnCheckedChangeListener { _, _ ->
+                persistSettings()
+                runCatching {
+                    renderDetectionBackend(
+                        tvBackend,
+                        tvBackendHint,
+                        selectedDetectionModelRaw,
+                        previewZh,
+                        swHybridCloud.isChecked,
+                    )
                 }
-
-                override fun onNothingSelected(parent: AdapterView<*>?) = Unit
             }
 
             spEnlargeFilter.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
@@ -555,7 +553,7 @@ class SettingsActivity : AppCompatActivity() {
             }
             settingsManager.setOcrModel(selectedOcrModelRaw)
             settingsManager.setDetectionModel(selectedDetectionModelRaw)
-            settingsManager.setPerfMode(selectedPerfModeRaw)
+            settingsManager.setHybridCloudEnabled(swHybridCloud.isChecked)
 
             val sensitivity = 0.5f + (sbSensitivity.progress.coerceIn(0, 15) * 0.1f)
             settingsManager.setObstacleSensitivity(sensitivity)
@@ -585,7 +583,13 @@ class SettingsActivity : AppCompatActivity() {
             }
 
             runCatching {
-                renderDetectionBackend(tvBackend, tvBackendHint, selectedDetectionModelRaw, zh)
+                renderDetectionBackend(
+                    tvBackend,
+                    tvBackendHint,
+                    selectedDetectionModelRaw,
+                    zh,
+                    swHybridCloud.isChecked,
+                )
             }
         } catch (e: Exception) {
             Log.e("SettingsActivity", "Error auto-saving settings", e)
@@ -630,9 +634,8 @@ class SettingsActivity : AppCompatActivity() {
             tvVisionGroupTitle.text = UiStrings.visionSectionTitle(zh)
             tvDetectionModelTitle.text = UiStrings.detectionModelSectionTitle(zh)
             spDetectionModel.contentDescription = UiStrings.detectionModelSpinnerDesc(zh)
-
-            tvPerfModeTitle.text = UiStrings.perfModeSectionTitle(zh)
-            spPerfMode.contentDescription = UiStrings.perfModeSpinnerDesc(zh)
+            swHybridCloud.text = UiStrings.hybridCloudSwitch(zh)
+            tvHybridCloudHint.text = UiStrings.hybridCloudHint(zh)
 
             tvSensitivityTitle.text = UiStrings.obstacleSensitivitySectionTitle(zh)
             sbSensitivity.contentDescription = UiStrings.obstacleSensitivityDesc(zh)
@@ -690,14 +693,19 @@ class SettingsActivity : AppCompatActivity() {
             setupSpinner(spOcrModel, selectedOcrModelRaw, UiStrings.ocrModelOptions(zh))
             setupSpinner(spThemeMode, selectedThemeModeRaw, UiStrings.themeModeOptions(zh))
             setupSpinner(spDetectionModel, selectedDetectionModelRaw, UiStrings.detectionModelOptions(zh))
-            setupSpinner(spPerfMode, selectedPerfModeRaw, UiStrings.perfModeOptions(zh))
             setupSpinner(spEnlargeFilter, selectedEnlargeFilterRaw, UiStrings.enlargeFilterOptions(zh))
             setupSpinner(spVerbosity, selectedVerbosityRaw, UiStrings.verbosityOptions(zh))
             setupSpinner(spVoiceGender, selectedVoiceGenderRaw, UiStrings.voiceGenderOptions(zh))
             setupSpinner(spCameraPosition, selectedCameraPositionRaw, UiStrings.cameraPositionOptions(zh))
 
             runCatching {
-                renderDetectionBackend(tvBackend, tvBackendHint, selectedDetectionModelRaw, zh)
+                renderDetectionBackend(
+                    tvBackend,
+                    tvBackendHint,
+                    selectedDetectionModelRaw,
+                    zh,
+                    swHybridCloud.isChecked,
+                )
             }.onFailure { e ->
                 Log.e("SettingsActivity", "Error rendering backend indicator", e)
             }

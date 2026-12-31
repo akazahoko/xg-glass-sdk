@@ -95,8 +95,8 @@ Open the **Settings** page from the top bar of **Blind Helper** *(the old inline
    - **AI Model:** `gemini-2.5-flash-lite` *(best default: `1537 ms` avg, natural HK Cantonese, zero price hallucinations; `gemini-3.8-flash` for densest OCR; `Custom` box supports any model ID)*
    - **Language:** `en (English)` or `yue (Cantonese)` *(single unified setting for both prompts and TTS)*
    - **OCR Model:** `hybrid` *(default)*, `mlkit-zh`, `mlkit-en`, or `vision-ai`
-   - **Detection Model:** `hybrid (YOLO + Cloud AI)` *(default)*, `yolo`, `mlkit`, or `ai`
-   - **Performance Mode:** `Fast (Lite0 INT8 + Depth)`, `Balanced (Lite2 INT8 + Depth)` *(default)*, or `High Accuracy (70-Class Open-Vocab 320px + Depth)`
+   - **Detection Model (Speed / Accuracy):** `lite0` (Fast), `lite2` (Balanced, default), `ov70` (High Accuracy indoor 70-class), `yolo11n` (Fast COCO), `ssd_mobilenet_v2` (Ultra-light), `yolo` (YOLOv8n), `mlkit`, or `ai` (cloud only). Performance Mode is merged into this selection.
+   - **Hybrid Cloud AI Assist:** independent on/off switch (default on) that runs cloud Vision AI in parallel with any selected local model when an API key is configured.
    - **Obstacle Sensitivity / Range:** `0.5×–2.0×` slider (default `1.0×`; also adjustable by voice)
    - **Enlarge View Filter:** `Sharpen (Enhanced Upscale)` *(default)*, `Normal`, `High Contrast`, `Invert Colors`, `Yellow on Black (Low Vision)`
    - **Hands-Free Wake Word:** toggle (`off` by default)

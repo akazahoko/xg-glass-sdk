@@ -536,24 +536,25 @@
                             android:minHeight="48dp"
                             android:contentDescription="Object detection model" />
 
-                        <TextView
-                            android:id="@+id/tvPerfModeTitle"
+                        <Switch
+                            android:id="@+id/swHybridCloud"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="8dp"
-                            android:accessibilityHeading="true"
+                            android:minHeight="48dp"
+                            android:paddingTop="4dp"
                             android:paddingBottom="4dp"
-                            android:text="PERFORMANCE MODE"
-                            android:textSize="13sp"
-                            android:textStyle="bold" />
+                            android:text="Hybrid cloud AI assist (parallel to local model)"
+                            android:textSize="14sp" />
 
-                        <Spinner
-                            android:id="@+id/spPerfMode"
+                        <TextView
+                            android:id="@+id/tvHybridCloudHint"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="4dp"
-                            android:minHeight="48dp"
-                            android:contentDescription="Detection performance mode" />
+                            android:paddingBottom="4dp"
+                            android:text="Runs cloud Vision AI in parallel with the selected on-device model when an API key is configured."
+                            android:textColor="@color/text_hint"
+                            android:textSize="12sp" />
 
                         <TextView
                             android:id="@+id/tvSensitivityTitle"
