@@ -60,6 +60,39 @@ object UiStrings {
     fun commandButtonContentDesc(title: String, zh: Boolean): String =
         if (zh) "$title 按鈕" else "$title button"
 
+    fun obstacleToggleLabel(active: Boolean, zh: Boolean): String = when {
+        zh && active -> "停止障礙物偵測"
+        zh -> "啟動障礙物偵測"
+        active -> "Stop Obstacle Mode"
+        else -> "Start Obstacle Mode"
+    }
+
+    fun obstacleToggleDesc(active: Boolean, zh: Boolean): String = when {
+        zh && active -> "停止障礙物偵測按鈕"
+        zh -> "啟動障礙物偵測按鈕"
+        active -> "Stop Obstacle Mode button"
+        else -> "Start Obstacle Mode button"
+    }
+
+    fun quickActionsTitle(zh: Boolean): String = if (zh) "快速操作" else "QUICK ACTIONS"
+
+    fun commandGroupTitle(key: String, zh: Boolean): String = when (key) {
+        "navigation_safety" -> if (zh) "導航與安全" else "Navigation & Safety"
+        "daily_tools" -> if (zh) "日常工具" else "Daily Tools"
+        "voice_session" -> if (zh) "語音與工作階段" else "Voice & Session"
+        "other" -> if (zh) "更多功能" else "More Commands"
+        else -> key
+    }
+
+    fun simulatorToolsTitle(zh: Boolean): String = if (zh) "模擬器與測試" else "Simulator & Testing"
+
+    fun sectionHeaderContentDesc(title: String, count: Int, expanded: Boolean, zh: Boolean): String =
+        if (zh) {
+            if (expanded) "收起 $title（$count 項）" else "展開 $title（$count 項）"
+        } else {
+            if (expanded) "Collapse $title ($count)" else "Expand $title ($count)"
+        }
+
     // ---------------------------------------------------------------------
     // Shared
     // ---------------------------------------------------------------------
@@ -180,7 +213,12 @@ object UiStrings {
     fun simulateLongPressDesc(zh: Boolean): String = if (zh) "模擬眼鏡長按手勢" else "Simulate glasses long-press gesture"
 
     fun systemLogTitle(zh: Boolean): String = if (zh) "系統紀錄" else "System Log"
-    fun logsInitialPlaceholder(zh: Boolean): String = if (zh) "紀錄：" else "Logs:"
+    fun logsInitialPlaceholder(zh: Boolean): String = if (zh) "尚未有紀錄。" else "No log entries yet."
+    fun copyLogButton(zh: Boolean): String = if (zh) "複製" else "Copy"
+    fun copyLogButtonDesc(zh: Boolean): String = if (zh) "複製所有系統紀錄" else "Copy all system logs"
+    fun toastLogCopied(zh: Boolean): String = if (zh) "已複製系統紀錄" else "System log copied"
+    fun toastNoLogsToCopy(zh: Boolean): String = if (zh) "未有紀錄可複製" else "No logs to copy"
+    fun toastLogCopyFailed(zh: Boolean): String = if (zh) "無法複製系統紀錄" else "Could not copy system log"
 
     fun toastUnableOpenSettings(zh: Boolean): String = if (zh) {
         "無法開啟設定，請重新啟動應用程式。"

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="brand_primary">#1565C0</color>
+    <color name="brand_primary_dark">#0D47A1</color>
+    <color name="brand_secondary">#00897B</color>
+
+    <color name="screen_background">#F4F6F8</color>
+    <color name="card_background">#FFFFFF</color>
+    <color name="section_header_background">#EAF1F8</color>
+    <color name="section_header_pressed">#D6E6F7</color>
+    <color name="log_background">#F8FAFC</color>
+
+    <color name="text_primary">#14212B</color>
+    <color name="text_secondary">#52606D</color>
+
+    <color name="button_background">#EAF3FF</color>
+    <color name="button_stroke">#90CAF9</color>
+
+    <color name="log_default">#263238</color>
+    <color name="log_timestamp">#78909C</color>
+    <color name="log_info">#1565C0</color>
+    <color name="log_success">#2E7D32</color>
+    <color name="log_warning">#E65100</color>
+    <color name="log_error">#C62828</color>
+</resources>

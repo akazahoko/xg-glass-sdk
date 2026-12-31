@@ -539,7 +539,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         }
     }
 
-    private fun isObstacleModeActive(): Boolean =
+    fun isObstacleModeActive(): Boolean =
         obstacleState == ObstacleModeState.RUNNING ||
             obstacleState == ObstacleModeState.STARTING ||
             obstacleState == ObstacleModeState.STOPPING

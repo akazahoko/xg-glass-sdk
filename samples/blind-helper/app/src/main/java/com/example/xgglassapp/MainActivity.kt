@@ -1,6 +1,9 @@
 package com.example.xgglassapp
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -11,9 +14,15 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.Bundle
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
 import android.util.Log
+import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
+import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.ImageView
@@ -23,6 +32,8 @@ import android.widget.TextView
 import android.widget.Toast
 import java.net.HttpURLConnection
 import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 import androidx.activity.result.contract.ActivityResultContracts
@@ -31,6 +42,7 @@ import androidx.core.content.ContextCompat
 import com.example.xgglassapp.logic.BlindHelperEntry
 import com.example.xgglassapp.logic.ObstacleEvalRunner
 import com.example.xgglassapp.logic.TestPhotoStore
+import com.google.android.material.button.MaterialButton
 import com.xgglass.appcontract.HostEnvironment
 import com.xgglass.appcontract.HostKind
 import com.xgglass.appcontract.UniversalAppContext
@@ -82,7 +94,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvDetHeader: TextView
     private lateinit var tvOcrHeader: TextView
     private lateinit var tvAiModelHeader: TextView
+    private lateinit var tvPerfModeHeader: TextView
+    private lateinit var spQuickDetectionModel: Spinner
+    private lateinit var spQuickOcrModel: Spinner
+    private lateinit var spQuickPerfMode: Spinner
+    private lateinit var tvQuickActionsTitle: TextView
     private lateinit var tvLogTitle: TextView
+    private lateinit var btnCopyLog: Button
     private lateinit var tvLog: TextView
     private lateinit var tvDisplayTitle: TextView
     private lateinit var tvDisplay: TextView
@@ -123,7 +141,45 @@ class MainActivity : AppCompatActivity() {
     private var hasAiOutput: Boolean = false
     private val lastPreviewAtMs = AtomicLong(0L)
     private val previewGeneration = AtomicLong(0L)
-    private val logRing = ArrayDeque<String>(80)
+    private val logRing = ArrayDeque<LogEntry>(80)
+    private val expandedSections = mutableMapOf<String, Boolean>()
+    private var isBindingQuickSpinners = false
+    private var obstacleToggleButton: Button? = null
+
+    private enum class LogLevel { INFO, SUCCESS, WARNING, ERROR, DEFAULT }
+
+    private data class LogEntry(
+        val time: String,
+        val message: String,
+        val level: LogLevel,
+    )
+
+    private data class QuickAction(
+        val label: String,
+        val description: String,
+        val onClick: () -> Unit,
+        val enabled: Boolean = true,
+    )
+
+    private data class CommandGroup(
+        val key: String,
+        val commandIds: List<String>,
+    )
+
+    private val commandGroups = listOf(
+        CommandGroup(
+            key = "navigation_safety",
+            commandIds = listOf("find_object", "check_crosswalk"),
+        ),
+        CommandGroup(
+            key = "daily_tools",
+            commandIds = listOf("identify_item", "check_currency", "check_expiry"),
+        ),
+        CommandGroup(
+            key = "voice_session",
+            commandIds = listOf("speak_welcome", "toggle_wake_word", "retry_last", "repeat_last", "stop_audio"),
+        ),
+    )
 
     private fun isZh(): Boolean = settingsManager?.getUiLanguage() == "zh"
 
@@ -219,7 +275,13 @@ class MainActivity : AppCompatActivity() {
         tvDetHeader = findViewById(R.id.tvDetHeader)
         tvOcrHeader = findViewById(R.id.tvOcrHeader)
         tvAiModelHeader = findViewById(R.id.tvAiModelHeader)
+        tvPerfModeHeader = findViewById(R.id.tvPerfModeHeader)
+        spQuickDetectionModel = findViewById(R.id.spQuickDetectionModel)
+        spQuickOcrModel = findViewById(R.id.spQuickOcrModel)
+        spQuickPerfMode = findViewById(R.id.spQuickPerfMode)
+        tvQuickActionsTitle = findViewById(R.id.tvQuickActionsTitle)
         tvLogTitle = findViewById(R.id.tvLogTitle)
+        btnCopyLog = findViewById(R.id.btnCopyLog)
         tvLog = findViewById(R.id.tvLog)
         tvDisplayTitle = findViewById(R.id.tvDisplayTitle)
         tvDisplay = findViewById(R.id.tvDisplay)
@@ -256,6 +318,10 @@ class MainActivity : AppCompatActivity() {
 
         btnUseLiveCamera.setOnClickListener {
             clearTestPhotoAndShowLiveCamera()
+        }
+
+        btnCopyLog.setOnClickListener {
+            copyLogToClipboard()
         }
 
         btnOpenSettings.setOnClickListener {
@@ -595,6 +661,8 @@ class MainActivity : AppCompatActivity() {
         tvDetHeader.text = UiStrings.objectDetectionHeader(zh)
         tvOcrHeader.text = UiStrings.ocrHeader(zh)
         tvAiModelHeader.text = UiStrings.aiModelHeader(zh)
+        tvPerfModeHeader.text = UiStrings.perfModeSectionTitle(zh)
+        setupQuickModelSpinners(zh)
 
         val deviceAdapter = ArrayAdapter(
             this,
@@ -629,16 +697,83 @@ class MainActivity : AppCompatActivity() {
         }
         ivDisplayImage.contentDescription = UiStrings.displayImageDesc(zh)
 
+        tvQuickActionsTitle.text = UiStrings.quickActionsTitle(zh)
         tvToolsTitle.text = UiStrings.toolsAndSettingsTitle(zh)
         btnOpenSettings.text = UiStrings.settingsButton(zh)
         btnOpenSettings.contentDescription = UiStrings.settingsButtonDesc(zh)
         tvLogTitle.text = UiStrings.systemLogTitle(zh)
-        if (logRing.isEmpty()) {
-            tvLog.text = UiStrings.logsInitialPlaceholder(zh)
-        }
+        btnCopyLog.text = UiStrings.copyLogButton(zh)
+        btnCopyLog.contentDescription = UiStrings.copyLogButtonDesc(zh)
+        renderLog()
 
         renderCommands(connected = client != null)
         renderStatusBadges(probeAi = probeAi)
+    }
+
+    private fun setupQuickModelSpinners(zh: Boolean) {
+        val manager = settingsManager ?: return
+        spQuickDetectionModel.contentDescription = UiStrings.detectionModelSpinnerDesc(zh)
+        spQuickOcrModel.contentDescription = UiStrings.ocrModelSpinnerDesc(zh)
+        spQuickPerfMode.contentDescription = UiStrings.perfModeSpinnerDesc(zh)
+
+        setupQuickSpinner(
+            spinner = spQuickDetectionModel,
+            options = UiStrings.detectionModelOptions(zh),
+            selectedRaw = manager.getDetectionModel(),
+        ) { raw ->
+            manager.setDetectionModel(raw)
+            appendLog("Detection model set to $raw")
+            renderStatusBadges(probeAi = false)
+        }
+        setupQuickSpinner(
+            spinner = spQuickOcrModel,
+            options = UiStrings.ocrModelOptions(zh),
+            selectedRaw = manager.getOcrModel(),
+        ) { raw ->
+            manager.setOcrModel(raw)
+            appendLog("OCR model set to $raw")
+            renderStatusBadges(probeAi = false)
+        }
+        setupQuickSpinner(
+            spinner = spQuickPerfMode,
+            options = UiStrings.perfModeOptions(zh),
+            selectedRaw = manager.getPerfMode(),
+        ) { raw ->
+            manager.setPerfMode(raw)
+            appendLog("Performance mode set to $raw")
+        }
+    }
+
+    private fun setupQuickSpinner(
+        spinner: Spinner,
+        options: List<Pair<String, String>>,
+        selectedRaw: String,
+        onSelected: (String) -> Unit,
+    ) {
+        isBindingQuickSpinners = true
+        try {
+            spinner.adapter = ArrayAdapter(
+                this,
+                android.R.layout.simple_spinner_item,
+                options.map { it.first },
+            ).apply {
+                setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+            }
+            val index = options.indexOfFirst { it.second == selectedRaw }.takeIf { it >= 0 } ?: 0
+            spinner.setSelection(index, false)
+        } finally {
+            isBindingQuickSpinners = false
+        }
+        spinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (isBindingQuickSpinners) return
+                val raw = options.getOrNull(position)?.second ?: return
+                if (raw == selectedRaw) return
+                onSelected(raw)
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
     }
 
     private fun renderStatusText() {
@@ -690,63 +825,222 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderCommands(connected: Boolean) {
         val zh = isZh()
-        val minTouchPx = (48 * resources.displayMetrics.density).toInt()
+        obstacleToggleButton = null
         llCommands.removeAllViews()
         llUtilityCommands.removeAllViews()
-        llUtilityCommands.addView(Button(this).apply {
-            text = UiStrings.pickTestPhoto(zh)
-            contentDescription = UiStrings.pickTestPhotoDesc(zh)
-            minHeight = minTouchPx
-            setOnClickListener { pickTestPhotoLauncher.launch("image/*") }
-        })
-        llUtilityCommands.addView(Button(this).apply {
-            text = UiStrings.clearTestPhoto(zh)
-            contentDescription = UiStrings.clearTestPhotoDesc(zh)
-            minHeight = minTouchPx
-            setOnClickListener { clearTestPhotoAndShowLiveCamera() }
-        })
+
+        renderUtilityCommands(zh, connected)
+
         if (!connected) {
             llCommands.addView(TextView(this).apply {
                 text = UiStrings.commandsDisconnectedHint(zh)
-                textSize = 16f
-                setPadding(0, 8, 0, 8)
+                textSize = 15f
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_secondary))
+                setPadding(dp(4), dp(8), dp(4), dp(8))
             })
             return
         }
 
-        entry.commands().chunked(2).forEach { rowCommands ->
+        val commands = entry.commands()
+        val commandsById = commands.associateBy { it.id }
+        val primaryIds = listOf(
+            "describe_scene",
+            "read_text",
+            "enlarge_view",
+            "ask_voice",
+        )
+        val primaryCommands = primaryIds.mapNotNull { commandsById[it] }
+        addCommandGrid(llCommands, primaryCommands, zh = zh)
+
+        val active = entry.isObstacleModeActive()
+        val toggleAction = QuickAction(
+            label = UiStrings.obstacleToggleLabel(active, zh),
+            description = UiStrings.obstacleToggleDesc(active, zh),
+            onClick = { toggleObstacleMode() },
+        )
+        obstacleToggleButton = addFullWidthAction(llCommands, toggleAction)
+
+        val assigned = (primaryIds + listOf("obstacle_start", "obstacle_stop")).toMutableSet()
+        commandGroups.forEach { group ->
+            val groupCommands = group.commandIds.mapNotNull { id ->
+                commandsById[id]?.also { assigned.add(id) }
+            }
+            if (groupCommands.isNotEmpty()) {
+                addCollapsibleCommandGroup(group.key, groupCommands, zh)
+            }
+        }
+        val remaining = commands.filterNot { it.id in assigned }
+        if (remaining.isNotEmpty()) {
+            addCollapsibleCommandGroup("other", remaining, zh)
+        }
+    }
+
+    private fun toggleObstacleMode() {
+        val commandId = if (entry.isObstacleModeActive()) "obstacle_stop" else "obstacle_start"
+        val command = entry.commands().firstOrNull { it.id == commandId } ?: return
+        runCommand(command)
+    }
+
+    private fun refreshObstacleToggleLabel() {
+        val button = obstacleToggleButton ?: return
+        val zh = isZh()
+        val active = entry.isObstacleModeActive()
+        button.text = UiStrings.obstacleToggleLabel(active, zh)
+        button.contentDescription = UiStrings.obstacleToggleDesc(active, zh)
+    }
+
+    private fun renderUtilityCommands(zh: Boolean, connected: Boolean) {
+        val simulator = client?.takeIf { connected }
+        val actions = listOf(
+            QuickAction(
+                label = UiStrings.pickTestPhoto(zh),
+                description = UiStrings.pickTestPhotoDesc(zh),
+                onClick = { pickTestPhotoLauncher.launch("image/*") },
+            ),
+            QuickAction(
+                label = UiStrings.clearTestPhoto(zh),
+                description = UiStrings.clearTestPhotoDesc(zh),
+                onClick = { clearTestPhotoAndShowLiveCamera() },
+            ),
+            QuickAction(
+                label = UiStrings.simulateTap(zh),
+                description = UiStrings.simulateTapDesc(zh),
+                onClick = { simulator?.simulateTap(1) },
+                enabled = simulator != null,
+            ),
+            QuickAction(
+                label = UiStrings.simulateLongPress(zh),
+                description = UiStrings.simulateLongPressDesc(zh),
+                onClick = { simulator?.simulateLongPress() },
+                enabled = simulator != null,
+            ),
+        )
+        llUtilityCommands.addView(TextView(this).apply {
+            text = UiStrings.simulatorToolsTitle(zh)
+            textSize = 13f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
+            setPadding(0, dp(8), 0, dp(2))
+        })
+        addActionGrid(llUtilityCommands, actions)
+    }
+
+    private fun addCollapsibleCommandGroup(key: String, commands: List<UniversalCommand>, zh: Boolean) {
+        val title = UiStrings.commandGroupTitle(key, zh)
+        val expanded = expandedSections[key] ?: false
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = if (expanded) View.VISIBLE else View.GONE
+        }
+        val header = createSectionHeader(title, commands.size, expanded, zh)
+        header.setOnClickListener {
+            val nowExpanded = body.visibility != View.VISIBLE
+            body.visibility = if (nowExpanded) View.VISIBLE else View.GONE
+            expandedSections[key] = nowExpanded
+            updateSectionHeader(header, title, commands.size, nowExpanded, zh)
+        }
+        addCommandGrid(body, commands, zh = zh)
+        llCommands.addView(header)
+        llCommands.addView(body)
+    }
+
+    private fun addCommandGrid(
+        container: LinearLayout,
+        commands: List<UniversalCommand>,
+        zh: Boolean,
+    ) {
+        val actions = commands.map { command ->
+            val localizedTitle = UiStrings.commandTitle(command.id, command.title, zh)
+            QuickAction(
+                label = localizedTitle,
+                description = UiStrings.commandButtonContentDesc(localizedTitle, zh),
+                onClick = { runCommand(command) },
+            )
+        }
+        addActionGrid(container, actions)
+    }
+
+    private fun createActionButton(action: QuickAction): MaterialButton {
+        return MaterialButton(this).apply {
+            text = action.label
+            contentDescription = action.description
+            isAllCaps = false
+            textSize = 14f
+            minHeight = dp(48)
+            isEnabled = action.enabled
+            setOnClickListener { action.onClick() }
+        }
+    }
+
+    private fun addActionGrid(container: LinearLayout, actions: List<QuickAction>) {
+        if (actions.isEmpty()) return
+        actions.chunked(2).forEach { rowActions ->
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dp(6) }
             }
-            rowCommands.forEach { command ->
-                val localizedTitle = UiStrings.commandTitle(command.id, command.title, zh)
-                row.addView(Button(this).apply {
-                    text = localizedTitle
-                    contentDescription = UiStrings.commandButtonContentDesc(localizedTitle, zh)
-                    minHeight = (64 * resources.displayMetrics.density).toInt()
-                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                    setOnClickListener { runCommand(command) }
-                })
+            rowActions.forEachIndexed { index, action ->
+                val button = createActionButton(action)
+                button.layoutParams = LinearLayout.LayoutParams(
+                    0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    1f,
+                ).apply {
+                    if (index == 0 && rowActions.size > 1) marginEnd = dp(6)
+                }
+                row.addView(button)
             }
-            if (rowCommands.size == 1) {
+            if (rowActions.size == 1) {
                 row.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
             }
-            llCommands.addView(row)
+            container.addView(row)
         }
-        val simulator = client ?: return
-        llUtilityCommands.addView(Button(this).apply {
-            text = UiStrings.simulateTap(zh)
-            contentDescription = UiStrings.simulateTapDesc(zh)
-            minHeight = minTouchPx
-            setOnClickListener { simulator.simulateTap(1) }
-        })
-        llUtilityCommands.addView(Button(this).apply {
-            text = UiStrings.simulateLongPress(zh)
-            contentDescription = UiStrings.simulateLongPressDesc(zh)
-            minHeight = minTouchPx
-            setOnClickListener { simulator.simulateLongPress() }
-        })
     }
+
+    private fun addFullWidthAction(container: LinearLayout, action: QuickAction): Button {
+        val button = createActionButton(action)
+        button.layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(6) }
+        container.addView(button)
+        return button
+    }
+
+    private fun createSectionHeader(title: String, count: Int, expanded: Boolean, zh: Boolean): Button {
+        val header = Button(this).apply {
+            isAllCaps = false
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            textSize = 14f
+            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
+            background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_section_header)
+            minHeight = dp(48)
+            setPadding(dp(12), 0, dp(12), 0)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(8) }
+        }
+        updateSectionHeader(header, title, count, expanded, zh)
+        return header
+    }
+
+    private fun updateSectionHeader(
+        header: Button,
+        title: String,
+        count: Int,
+        expanded: Boolean,
+        zh: Boolean,
+    ) {
+        val arrow = if (expanded) "▾" else "▸"
+        header.text = "$arrow $title · $count"
+        header.contentDescription = UiStrings.sectionHeaderContentDesc(title, count, expanded, zh)
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     /**
      * Paints the three status badges in the SYSTEM STATUS section.
@@ -761,11 +1055,13 @@ class MainActivity : AppCompatActivity() {
         try {
             // Object-detection backend, from the dedicated detection-model setting.
             renderDetectionBackend(tvDetBackend, tvDetBackendHint, settings?.getDetectionModel() ?: "", zh)
-            tvDetBackend.contentDescription = UiStrings.detBackendDesc(tvDetBackend.text.toString(), zh)
+            tvDetBackend.contentDescription =
+                "${UiStrings.detBackendDesc(tvDetBackend.text.toString(), zh)}. ${tvDetBackendHint.text}"
 
             // OCR backend, from the OCR-model setting.
             renderOcrBackend(tvOcrBackend, tvOcrBackendHint, settings?.getOcrModel() ?: "", zh)
-            tvOcrBackend.contentDescription = UiStrings.ocrBackendDesc(tvOcrBackend.text.toString(), zh)
+            tvOcrBackend.contentDescription =
+                "${UiStrings.ocrBackendDesc(tvOcrBackend.text.toString(), zh)}. ${tvOcrBackendHint.text}"
 
             // AI-model availability: probe /models on Dispatchers.IO with auth header, then paint
             // the badge on the main thread from the result.
@@ -788,13 +1084,13 @@ class MainActivity : AppCompatActivity() {
                     model = model,
                     zh = zh,
                 )
-                tvAiModelBadge.contentDescription = UiStrings.aiModelDesc(tvAiModelBadge.text.toString(), zh)
+                tvAiModelBadge.contentDescription = aiBadgeDescription(tvAiModelBadge.text.toString(), zh)
             } else if (probeAi || lastProbedKey != currentKey) {
                 probeJob?.cancel()
                 lastProbedKey = currentKey
                 isCheckingAi = true
                 tvAiModelBadge.text = UiStrings.checking(zh)
-                tvAiModelBadge.contentDescription = UiStrings.aiModelDesc(UiStrings.checking(zh), zh)
+                tvAiModelBadge.contentDescription = aiBadgeDescription(UiStrings.checking(zh), zh)
                 probeJob = scope.launch {
                     val online = probeAiOnline(apiUrl, apiKey)
                     lastAiOnline = online
@@ -809,11 +1105,11 @@ class MainActivity : AppCompatActivity() {
                         model = model,
                         zh = nowZh,
                     )
-                    tvAiModelBadge.contentDescription = UiStrings.aiModelDesc(tvAiModelBadge.text.toString(), nowZh)
+                    tvAiModelBadge.contentDescription = aiBadgeDescription(tvAiModelBadge.text.toString(), nowZh)
                 }
             } else if (isCheckingAi) {
                 tvAiModelBadge.text = UiStrings.checking(zh)
-                tvAiModelBadge.contentDescription = UiStrings.aiModelDesc(UiStrings.checking(zh), zh)
+                tvAiModelBadge.contentDescription = aiBadgeDescription(UiStrings.checking(zh), zh)
             } else {
                 renderAiAvailability(
                     tvAiModelBadge,
@@ -824,11 +1120,17 @@ class MainActivity : AppCompatActivity() {
                     model = model,
                     zh = zh,
                 )
-                tvAiModelBadge.contentDescription = UiStrings.aiModelDesc(tvAiModelBadge.text.toString(), zh)
+                tvAiModelBadge.contentDescription = aiBadgeDescription(tvAiModelBadge.text.toString(), zh)
             }
         } catch (e: Exception) {
             Log.e("MainActivity", "Error rendering status badges", e)
         }
+    }
+
+    private fun aiBadgeDescription(label: String, zh: Boolean): String {
+        val hint = tvAiModelHint.text?.toString().orEmpty()
+        val base = UiStrings.aiModelDesc(label, zh)
+        return if (hint.isBlank()) base else "$base. $hint"
     }
 
     /**
@@ -884,6 +1186,8 @@ class MainActivity : AppCompatActivity() {
             } catch (e: Exception) {
                 Log.e("MainActivity", "Command failed: ${command.id}", e)
                 appendLog("Command failed: ${e.message ?: e.javaClass.simpleName}")
+            } finally {
+                refreshObstacleToggleLabel()
             }
         }
     }
@@ -899,6 +1203,8 @@ class MainActivity : AppCompatActivity() {
                 throw ce
             } catch (e: Exception) {
                 appendLog("Gesture action failed: ${e.message ?: e.javaClass.simpleName}")
+            } finally {
+                refreshObstacleToggleLabel()
             }
         }
     }
@@ -1053,11 +1359,114 @@ class MainActivity : AppCompatActivity() {
         ivDisplayImage.visibility = View.VISIBLE
     }
 
-    private fun appendLog(message: String) {
+    private fun appendLog(message: String, level: LogLevel? = null) {
         Log.i("MainActivity", message)
-        if (logRing.size >= 80) logRing.removeFirst()
-        logRing.addLast(message)
-        tvLog.text = logRing.joinToString("\n")
+        val timestamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+        val entry = LogEntry(
+            time = timestamp,
+            message = message,
+            level = level ?: classifyLogLevel(message),
+        )
+        runOnUiThread {
+            if (logRing.size >= 80) logRing.removeFirst()
+            logRing.addLast(entry)
+            renderLog()
+        }
     }
 
+    private fun classifyLogLevel(message: String): LogLevel {
+        val lower = message.trim().lowercase(Locale.ROOT)
+        if (lower.startsWith("ai output:")) return LogLevel.INFO
+        return when {
+            listOf(
+                "failed", "error", "exception", "crash", "unable", "denied",
+                "could not", "unreadable", "panic",
+            ).any { lower.contains(it) } -> LogLevel.ERROR
+
+            listOf(
+                "warning", "warn", "retry", "timeout", "fallback", "offline",
+                "suppressed", "skipped", "not running", "not connected",
+                "permission", "no clear text", "no readable",
+            ).any { lower.contains(it) } -> LogLevel.WARNING
+
+            listOf(
+                "connected", "ready", "success", "succeeded", "finished", "loaded",
+                "started", "stopped", "switched", "path clear", "safe", "centered on",
+            ).any { lower.contains(it) } -> LogLevel.SUCCESS
+
+            listOf(
+                "ai ", "cloud", "local", "depth", "detect", "ocr", "describe",
+                "read_text", "enlarge", "find_object", "obstacle", "speech", "tts",
+                "wake", "photo", "capture", "listening", "battery",
+            ).any { lower.contains(it) } -> LogLevel.INFO
+
+            else -> LogLevel.DEFAULT
+        }
+    }
+
+    private fun renderLog() {
+        if (logRing.isEmpty()) {
+            tvLog.text = UiStrings.logsInitialPlaceholder(isZh())
+            return
+        }
+        val builder = SpannableStringBuilder()
+        val timestampColor = ContextCompat.getColor(this, R.color.log_timestamp)
+        logRing.forEachIndexed { index, entry ->
+            val timeStart = builder.length
+            builder.append(entry.time)
+            builder.setSpan(
+                ForegroundColorSpan(timestampColor),
+                timeStart,
+                builder.length,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+            )
+            builder.append("  ")
+            val messageStart = builder.length
+            builder.append(entry.message)
+            val messageEnd = builder.length
+            builder.setSpan(
+                ForegroundColorSpan(logColor(entry.level)),
+                messageStart,
+                messageEnd,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+            )
+            if (entry.level == LogLevel.ERROR || entry.level == LogLevel.WARNING) {
+                builder.setSpan(
+                    StyleSpan(Typeface.BOLD),
+                    messageStart,
+                    messageEnd,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+                )
+            }
+            if (index < logRing.lastIndex) builder.append("\n")
+        }
+        tvLog.text = builder
+    }
+
+    private fun logColor(level: LogLevel): Int = ContextCompat.getColor(
+        this,
+        when (level) {
+            LogLevel.INFO -> R.color.log_info
+            LogLevel.SUCCESS -> R.color.log_success
+            LogLevel.WARNING -> R.color.log_warning
+            LogLevel.ERROR -> R.color.log_error
+            LogLevel.DEFAULT -> R.color.log_default
+        },
+    )
+
+    private fun copyLogToClipboard() {
+        val zh = isZh()
+        if (logRing.isEmpty()) {
+            Toast.makeText(this, UiStrings.toastNoLogsToCopy(zh), Toast.LENGTH_SHORT).show()
+            return
+        }
+        val copyText = logRing.joinToString("\n") { "${it.time}  ${it.message}" }
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        if (clipboard == null) {
+            Toast.makeText(this, UiStrings.toastLogCopyFailed(zh), Toast.LENGTH_SHORT).show()
+            return
+        }
+        clipboard.setPrimaryClip(ClipData.newPlainText("Blind Helper Log", copyText))
+        Toast.makeText(this, UiStrings.toastLogCopied(zh), Toast.LENGTH_SHORT).show()
+    }
 }
