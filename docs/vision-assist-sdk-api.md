@@ -360,11 +360,39 @@ Source: [`WakeWordMatcher.kt`](../kotlin/core/src/commonMain/kotlin/com/xgglass/
 Longest-first case-insensitive matcher with 7 English + 6 Cantonese/Traditional Chinese default wake phrases and trailing-command extraction.
 
 ```kotlin
+enum class WakeWordListeningMode {
+    ACTIVE,       // continuous SpeechRecognizer loop (highest power use)
+    IDLE_PASSIVE, // local PCM VAD gate -> SpeechRecognizer only after speech
+}
+
+data class PassiveListeningConfig(
+    val sampleRateHz: Int = 16_000,
+    val frameDurationMs: Int = 20,
+    val calibrationMs: Long = 400L,
+    val speechThresholdMultiplier: Float = 3.0f,
+    val minSpeechMs: Long = 120L,
+    val minThresholdRms: Float = 0.008f,
+    val maxThresholdRms: Float = 0.4f,
+    val activeListenTimeoutMs: Long = 8_000L,
+    val fallbackToActive: Boolean = true,
+)
+
 data class WakeWordConfig(
     val wakePhrases: List<String> = WakeWordMatcher.DEFAULT_WAKE_PHRASES,
     val languageTag: String = "en-US",
     val restartDelayMs: Long = 350L,
+    val mode: WakeWordListeningMode = WakeWordListeningMode.ACTIVE,
+    val passive: PassiveListeningConfig = PassiveListeningConfig(),
+    val preferOffline: Boolean = false,
 )
+
+class PassiveVoiceGate(
+    config: PassiveListeningConfig = PassiveListeningConfig(),
+) {
+    fun reset()
+    fun onSpeechHandled()
+    fun processSamples(samples: ShortArray, count: Int = samples.size): Boolean
+}
 
 data class WakeWordMatch(
     val wakePhrase: String,
@@ -390,12 +418,18 @@ object WakeWordMatcher {
 ### `AndroidWakeWordListener`
 Source: [`AndroidWakeWordListener.kt`](../kotlin/core-android/src/main/java/com/xgglass/core/android/AndroidWakeWordListener.kt)
 
-Continuous Android `SpeechRecognizer` loop on `Dispatchers.Main` with exponential backoff (up to `3 s`), `12 s` session timeout, `600 ms` post-wake cooldown, and automatic pause/resume cooperation with `AndroidSpeechRecognizer` (`internal pauseForStt()` / `resumeAfterStt()`).
+Wake-word listener with two modes:
+
+- `ACTIVE` — continuous Android `SpeechRecognizer` loop on `Dispatchers.Main` (legacy behavior).
+- `IDLE_PASSIVE` — holds only a low-overhead 16 kHz mono `AudioRecord` and runs the on-device `PassiveVoiceGate` energy/voice-activity detector while idle. The recorder is released immediately on pause/stop or when speech is detected; `SpeechRecognizer` is created only for the triggered recognition window and destroyed afterwards. Falls back to active mode if `AudioRecord` is unavailable.
+
+Both modes share exponential backoff (up to `3 s`), `600 ms` post-wake cooldown, optional `preferOffline` recognizer hint, and automatic pause/resume cooperation with `AndroidSpeechRecognizer` (`internal pauseForStt()` / `resumeAfterStt()`).
 
 ```kotlin
 object AndroidWakeWordListener {
     fun init(context: Context)
     fun isRunning(): Boolean
+    fun currentMode(): WakeWordListeningMode?
     fun start(
         scope: CoroutineScope,
         config: WakeWordConfig = WakeWordConfig(),
@@ -406,6 +440,8 @@ object AndroidWakeWordListener {
     fun stop()
 }
 ```
+
+Note: true hardware-offloaded hotword detection is not exposed to third-party Android apps, so `IDLE_PASSIVE` still keeps the microphone open while waiting for the wake phrase (the system privacy indicator stays on), but avoids keeping the speech-recognition service/network recognizer running continuously.
 
 ### `StillnessDetector`
 Source: [`StillnessDetector.kt`](../kotlin/core/src/commonMain/kotlin/com/xgglass/core/StillnessDetector.kt)

@@ -6,6 +6,19 @@
     android:background="@color/screen_background"
     android:orientation="vertical">
 
+    <ImageButton
+        android:id="@+id/btnBackToCamera"
+        android:layout_width="48dp"
+        android:layout_height="48dp"
+        android:layout_marginStart="8dp"
+        android:layout_marginTop="8dp"
+        android:background="?attr/selectableItemBackgroundBorderless"
+        android:contentDescription="Back to camera"
+        android:padding="12dp"
+        android:scaleType="centerInside"
+        android:src="@drawable/ic_back"
+        android:tint="@color/text_primary" />
+
     <ScrollView
         android:layout_width="match_parent"
         android:layout_height="0dp"

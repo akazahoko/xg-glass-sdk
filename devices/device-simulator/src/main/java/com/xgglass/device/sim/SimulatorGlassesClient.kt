@@ -13,6 +13,7 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Size
 import androidx.appcompat.app.AppCompatActivity
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
@@ -144,8 +145,10 @@ class SimulatorGlassesClient(
     }
 
     private var cameraProvider: ProcessCameraProvider? = null
+    private var camera: Camera? = null
     private var imageCapture: ImageCapture? = null
     private var imageAnalysis: ImageAnalysis? = null
+    @Volatile private var desiredLinearZoom: Float = 0f
     private var boundAnalysisWidth: Int? = null
     private var boundAnalysisHeight: Int? = null
     @Volatile private var usingFrontCamera = false
@@ -223,11 +226,13 @@ class SimulatorGlassesClient(
         try { imageAnalysis?.clearAnalyzer() } catch (_: Exception) {}
         withContext(Dispatchers.Main) {
             cameraProvider?.unbindAll()
+            camera = null
             imageCapture = null
             imageAnalysis = null
             boundAnalysisWidth = null
             boundAnalysisHeight = null
         }
+        desiredLinearZoom = 0f
         _state.value = ConnectionState.Disconnected
     }
 
@@ -511,6 +516,52 @@ class SimulatorGlassesClient(
             Result.failure(
                 (e as? GlassesError)
                     ?: GlassesError.Transport("Simulator stopAudio failed: ${e.message}", e)
+            )
+        }
+    }
+
+    override suspend fun setCameraZoom(linearZoom: Float): Result<Unit> {
+        if (_state.value !is ConnectionState.Connected) return Result.failure(GlassesError.NotConnected)
+        if (useVideoSource) {
+            return Result.failure(GlassesError.Unsupported("Simulator video source does not support hardware zoom"))
+        }
+        val cam = camera
+            ?: return Result.failure(GlassesError.Unsupported("Simulator camera is not ready for zoom"))
+        val zoomState = cam.cameraInfo.zoomState.value
+        if (zoomState == null || zoomState.maxZoomRatio <= zoomState.minZoomRatio) {
+            return Result.failure(GlassesError.Unsupported("Camera hardware zoom is not available"))
+        }
+        val clamped = linearZoom.coerceIn(0f, 1f)
+        desiredLinearZoom = clamped
+        return try {
+            val future = cam.cameraControl.setLinearZoom(clamped)
+            suspendCancellableCoroutine { cont ->
+                future.addListener(
+                    {
+                        if (!cont.isActive) return@addListener
+                        try {
+                            future.get()
+                            cont.resume(Result.success(Unit))
+                        } catch (e: Exception) {
+                            if (cont.isActive) {
+                                cont.resume(
+                                    Result.failure(
+                                        (e as? GlassesError)
+                                            ?: GlassesError.Transport("Simulator hardware zoom failed: ${e.message}", e)
+                                    )
+                                )
+                            }
+                        }
+                    },
+                    ContextCompat.getMainExecutor(activity),
+                )
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Result.failure(
+                (e as? GlassesError)
+                    ?: GlassesError.Transport("Simulator hardware zoom failed: ${e.message}", e)
             )
         }
     }
@@ -957,6 +1008,7 @@ class SimulatorGlassesClient(
             }
 
             provider.unbindAll()
+            camera = null
 
             val ic = ImageCapture.Builder()
                 .setJpegQuality(jpegQuality.coerceIn(1, 100))
@@ -977,30 +1029,35 @@ class SimulatorGlassesClient(
 
             // Prefer back camera with both ImageCapture + ImageAnalysis; fall back to front or ImageCapture-only.
             var boundAnalysis: ImageAnalysis? = null
+            var boundCamera: Camera? = null
             var isFront = false
             try {
-                provider.bindToLifecycle(activity, CameraSelector.DEFAULT_BACK_CAMERA, ic, ia)
+                boundCamera = provider.bindToLifecycle(activity, CameraSelector.DEFAULT_BACK_CAMERA, ic, ia)
                 boundAnalysis = ia
                 isFront = false
             } catch (_: Throwable) {
                 try {
                     provider.unbindAll()
-                    provider.bindToLifecycle(activity, CameraSelector.DEFAULT_FRONT_CAMERA, ic, ia)
+                    boundCamera = provider.bindToLifecycle(activity, CameraSelector.DEFAULT_FRONT_CAMERA, ic, ia)
                     boundAnalysis = ia
                     isFront = true
                 } catch (_: Throwable) {
                     provider.unbindAll()
                     try {
-                        provider.bindToLifecycle(activity, CameraSelector.DEFAULT_BACK_CAMERA, ic)
+                        boundCamera = provider.bindToLifecycle(activity, CameraSelector.DEFAULT_BACK_CAMERA, ic)
                         isFront = false
                     } catch (_: Throwable) {
-                        provider.bindToLifecycle(activity, CameraSelector.DEFAULT_FRONT_CAMERA, ic)
+                        boundCamera = provider.bindToLifecycle(activity, CameraSelector.DEFAULT_FRONT_CAMERA, ic)
                         isFront = true
                     }
                 }
             }
 
             usingFrontCamera = isFront
+            camera = boundCamera
+            if (boundCamera != null && desiredLinearZoom > 0f) {
+                runCatching { boundCamera.cameraControl.setLinearZoom(desiredLinearZoom) }
+            }
             emitLog(
                 "Simulator: camera bound (${if (isFront) "FRONT-mirrored" else "BACK"}, " +
                     "stream target ${targetWidth}x$targetHeight)"

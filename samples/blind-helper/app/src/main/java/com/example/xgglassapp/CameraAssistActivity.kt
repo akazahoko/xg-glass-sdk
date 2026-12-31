@@ -8,11 +8,17 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
 import android.os.BatteryManager
 import android.os.Bundle
 import android.os.PowerManager
 import android.util.Log
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.animation.DecelerateInterpolator
 import android.widget.ImageButton
@@ -28,6 +34,7 @@ import com.xgglass.appcontract.HostEnvironment
 import com.xgglass.appcontract.HostKind
 import com.xgglass.appcontract.UniversalAppContext
 import com.xgglass.core.ConnectionState
+import com.xgglass.core.DetectedItem
 import com.xgglass.core.DisplayImageOptions
 import com.xgglass.core.GlassesClient
 import com.xgglass.core.GlassesModel
@@ -36,6 +43,7 @@ import com.xgglass.core.VideoFrameRateTier
 import com.xgglass.core.VideoStreamOptions
 import com.xgglass.core.VideoStreamSession
 import com.xgglass.core.WakeWordConfig
+import com.xgglass.core.WakeWordListeningMode
 import com.xgglass.core.WakeWordMatcher
 import com.xgglass.core.android.AndroidHaptics
 import com.xgglass.core.android.AndroidMotionMonitor
@@ -44,6 +52,7 @@ import com.xgglass.core.android.AndroidObjectDetector
 import com.xgglass.core.android.AndroidSpeechRecognizer
 import com.xgglass.core.android.AndroidWakeWordListener
 import com.xgglass.device.sim.SimulatorGlassesClient
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -91,7 +100,11 @@ class CameraAssistActivity : AppCompatActivity() {
     private lateinit var tvQuickRead: TextView
     private lateinit var tvQuickEnlarge: TextView
     private lateinit var tvQuickObstacle: TextView
+    private lateinit var ivQuickObstacle: ImageView
     private lateinit var tvWakeHint: TextView
+    private lateinit var scaleDetector: ScaleGestureDetector
+    private var hardwareLinearZoom: Float = 0f
+    private var zoomJob: Job? = null
 
     private var client: SimulatorGlassesClient? = null
     private var connecting = false
@@ -184,7 +197,22 @@ class CameraAssistActivity : AppCompatActivity() {
         tvQuickRead = findViewById(R.id.tvQuickRead)
         tvQuickEnlarge = findViewById(R.id.tvQuickEnlarge)
         tvQuickObstacle = findViewById(R.id.tvQuickObstacle)
+        ivQuickObstacle = findViewById(R.id.ivQuickObstacle)
         tvWakeHint = findViewById(R.id.tvWakeHint)
+        scaleDetector = ScaleGestureDetector(
+            this,
+            object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                override fun onScale(detector: ScaleGestureDetector): Boolean {
+                    val delta = detector.scaleFactor - 1f
+                    val next = (hardwareLinearZoom + delta * 0.85f).coerceIn(0f, 1f)
+                    if (kotlin.math.abs(next - hardwareLinearZoom) > 0.001f) {
+                        hardwareLinearZoom = next
+                        applyHardwareZoom()
+                    }
+                    return true
+                }
+            },
+        )
 
         applyUiLanguage()
         btnOpenSettings.setOnClickListener { openSettingsPage() }
@@ -203,6 +231,22 @@ class CameraAssistActivity : AppCompatActivity() {
 
         registerBatteryReceiver()
         requestPermissionsThenConnect()
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        scaleDetector.onTouchEvent(event)
+        return super.dispatchTouchEvent(event)
+    }
+
+    private fun applyHardwareZoom() {
+        val activeClient = client ?: return
+        val target = hardwareLinearZoom
+        zoomJob?.cancel()
+        zoomJob = scope.launch {
+            activeClient.setCameraZoom(target).onFailure { error ->
+                Log.w(LOG_TAG, "Hardware zoom unavailable: ${error.message ?: error::class.simpleName}")
+            }
+        }
     }
 
     override fun onStart() {
@@ -260,6 +304,7 @@ class CameraAssistActivity : AppCompatActivity() {
         previewMonitorJob?.cancel()
         voiceStateJob?.cancel()
         actionJob?.cancel()
+        zoomJob?.cancel()
         entry.stopWakeWord()
         entry.stopFindObject()
         val activeClient = client
@@ -313,6 +358,11 @@ class CameraAssistActivity : AppCompatActivity() {
         val active = entry.isObstacleModeActive()
         tvQuickObstacle.text = UiStrings.cameraQuickObstacle(active, zh)
         btnQuickObstacle.contentDescription = UiStrings.cameraQuickObstacleDesc(active, zh)
+        if (::ivQuickObstacle.isInitialized) {
+            ivQuickObstacle.setBackgroundResource(
+                if (active) R.drawable.bg_quick_action_active else R.drawable.bg_quick_action
+            )
+        }
     }
 
     private fun hasRequiredPermissions(): Boolean =
@@ -472,6 +522,7 @@ class CameraAssistActivity : AppCompatActivity() {
                 wakePhrases = OK_GLASS_WAKE_PHRASES,
                 languageTag = langTag,
                 restartDelayMs = 250L,
+                mode = WakeWordListeningMode.IDLE_PASSIVE,
             ),
             isPaused = { entry.isSpeaking() || actionInProgress },
             onWake = { match ->
@@ -568,12 +619,26 @@ class CameraAssistActivity : AppCompatActivity() {
             try {
                 for (bytes in previewFrames) {
                     if (isFinishing || isDestroyed) break
-                    val bitmap = decodeSampledBitmap(bytes, maxDim = 1024) ?: continue
+                    val obstacleActive = entry.isObstacleModeActive()
+                    val (detTs, detItems) = entry.latestDetections.get()
+                    val shouldDrawBoxes = obstacleActive &&
+                        detItems.isNotEmpty() &&
+                        (System.currentTimeMillis() - detTs) <= 2_600L
+                    val bitmap = decodeSampledBitmap(
+                        bytes,
+                        maxDim = 1024,
+                        mutable = shouldDrawBoxes,
+                    ) ?: continue
                     if (isFinishing || isDestroyed) {
                         bitmap.recycle()
                         break
                     }
-                    withContext(Dispatchers.Main) { showPreviewFrame(bitmap) }
+                    val displayBitmap = if (shouldDrawBoxes) {
+                        drawDetectionBoxes(bitmap, detItems)
+                    } else {
+                        bitmap
+                    }
+                    withContext(Dispatchers.Main) { showPreviewFrame(displayBitmap) }
                 }
             } catch (ce: CancellationException) {
                 throw ce
@@ -638,7 +703,11 @@ class CameraAssistActivity : AppCompatActivity() {
         }
     }
 
-    private fun decodeSampledBitmap(bytes: ByteArray, maxDim: Int): Bitmap? {
+    private fun decodeSampledBitmap(
+        bytes: ByteArray,
+        maxDim: Int,
+        mutable: Boolean = false,
+    ): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
@@ -650,8 +719,70 @@ class CameraAssistActivity : AppCompatActivity() {
             bytes,
             0,
             bytes.size,
-            BitmapFactory.Options().apply { inSampleSize = sample },
+            BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inMutable = mutable
+            },
         )
+    }
+
+    private fun drawDetectionBoxes(source: Bitmap, items: List<DetectedItem>): Bitmap {
+        val mutable = if (source.isMutable) source else source.copy(Bitmap.Config.ARGB_8888, true)
+        val w = mutable.width.toFloat()
+        val h = mutable.height.toFloat()
+        if (w <= 0f || h <= 0f) return mutable
+
+        val canvas = Canvas(mutable)
+        val strokeW = (minOf(w, h) * 0.008f).coerceIn(3f, 8f)
+        val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = Color.parseColor("#00E676")
+            strokeWidth = strokeW
+        }
+        val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = Color.argb(205, 27, 94, 32)
+        }
+        val textSizePx = (minOf(w, h) * 0.038f).coerceIn(14f, 28f)
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = textSizePx
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        val padH = textSizePx * 0.35f
+        val padV = textSizePx * 0.22f
+        val fm = textPaint.fontMetrics
+        val textH = fm.descent - fm.ascent
+
+        for (item in items) {
+            val left = (item.box.left * w).coerceIn(0f, w)
+            val top = (item.box.top * h).coerceIn(0f, h)
+            val right = (item.box.right * w).coerceIn(left, w)
+            val bottom = (item.box.bottom * h).coerceIn(top, h)
+            if (right - left < 2f || bottom - top < 2f) continue
+
+            canvas.drawRect(left, top, right, bottom, boxPaint)
+
+            val confPct = (item.confidence * 100f).toInt().coerceIn(0, 100)
+            val distSuffix = item.estimatedDistanceM
+                ?.takeIf { it.isFinite() && it in 0.2f..5.0f }
+                ?.let { " · ${"%.1f".format(Locale.US, it)}m" }
+                ?: ""
+            val labelText = "${item.label} $confPct%$distSuffix"
+            val pillW = textPaint.measureText(labelText) + padH * 2f
+            val pillH = textH + padV * 2f
+            val pillLeft = left.coerceIn(0f, (w - pillW).coerceAtLeast(0f))
+            val pillTop = if (top >= pillH) top - pillH else top.coerceIn(0f, (h - pillH).coerceAtLeast(0f))
+            val pillRect = RectF(
+                pillLeft,
+                pillTop,
+                (pillLeft + pillW).coerceAtMost(w),
+                (pillTop + pillH).coerceAtMost(h),
+            )
+            canvas.drawRoundRect(pillRect, 4f, 4f, pillPaint)
+            canvas.drawText(labelText, pillRect.left + padH, pillRect.top + padV - fm.ascent, textPaint)
+        }
+        return mutable
     }
 
     private fun startVoiceCommand() {

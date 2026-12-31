@@ -67,6 +67,19 @@ interface GlassesClient {
     suspend fun stopAudio(): Result<Unit> = Result.success(Unit)
 
     /**
+     * Adjust the camera hardware zoom level.
+     *
+     * @param linearZoom 0.0 = minimum hardware zoom (usually 1x), 1.0 = maximum hardware zoom.
+     * Implementations should use the device camera's hardware zoom control rather than cropping
+     * or digitally scaling frames. Returns [GlassesError.Unsupported] when hardware zoom is unavailable.
+     */
+    suspend fun setCameraZoom(linearZoom: Float): Result<Unit> = Result.failure(
+        GlassesError.Unsupported(
+            "${model.name} does not support hardware camera zoom"
+        )
+    )
+
+    /**
      * Trigger haptic feedback on the glasses or companion device.
      *
      * Returns [GlassesError.Unsupported] when the device does not advertise

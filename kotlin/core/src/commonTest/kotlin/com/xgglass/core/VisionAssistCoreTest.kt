@@ -1803,4 +1803,89 @@ class VisionAssistCoreTest {
         assertTrue(res.valid)
         assertTrue(kotlin.math.abs(res.pitchDownDeg - 15f) <= 2f)
     }
+
+    @Test
+    fun `passive voice gate calibrates, requires sustained speech, and re-arms`() {
+        val gate = PassiveVoiceGate(
+            PassiveListeningConfig(
+                frameDurationMs = 20,
+                calibrationMs = 100L,
+                minSpeechMs = 100L,
+            )
+        )
+        val quiet = ShortArray(320) { 100 }
+        val loud = ShortArray(320) { 2500 }
+        repeat(5) {
+            assertFalse(gate.processSamples(quiet))
+        }
+        assertTrue(gate.isCalibrated)
+        assertTrue(gate.currentThresholdRms >= 0.008f)
+
+        // A short burst shorter than minSpeechMs does not wake the recognizer.
+        repeat(3) {
+            assertFalse(gate.processSamples(loud))
+        }
+        repeat(5) {
+            assertFalse(gate.processSamples(quiet))
+        }
+
+        // Five loud frames (100 ms) trigger exactly once.
+        repeat(4) {
+            assertFalse(gate.processSamples(loud))
+        }
+        assertTrue(gate.processSamples(loud))
+        assertTrue(gate.isTriggered)
+        assertFalse(gate.processSamples(loud))
+
+        gate.onSpeechHandled()
+        assertFalse(gate.isTriggered)
+        repeat(4) {
+            assertFalse(gate.processSamples(loud))
+        }
+        assertTrue(gate.processSamples(loud))
+    }
+
+    @Test
+    fun `passive voice gate adapts threshold to loud ambient noise`() {
+        val gate = PassiveVoiceGate(
+            PassiveListeningConfig(
+                frameDurationMs = 20,
+                calibrationMs = 100L,
+                minSpeechMs = 60L,
+                speechThresholdMultiplier = 3.0f,
+            )
+        )
+        // Calibrate in a noisy environment (RMS ~0.061).
+        val noise = ShortArray(320) { 2000 }
+        repeat(5) {
+            assertFalse(gate.processSamples(noise))
+        }
+        assertTrue(gate.isCalibrated)
+        assertTrue(gate.currentThresholdRms > 0.15f)
+
+        // Speech-level signal below the noisy threshold should not trigger.
+        val moderate = ShortArray(320) { 3000 }
+        repeat(6) {
+            assertFalse(gate.processSamples(moderate))
+        }
+
+        // Clearly louder speech triggers.
+        val loud = ShortArray(320) { 9000 }
+        assertFalse(gate.processSamples(loud))
+        assertFalse(gate.processSamples(loud))
+        assertTrue(gate.processSamples(loud))
+    }
+
+    @Test
+    fun `wake word config exposes passive listening mode without breaking defaults`() {
+        val defaults = WakeWordConfig()
+        assertEquals(WakeWordListeningMode.ACTIVE, defaults.mode)
+        assertFalse(defaults.preferOffline)
+        val passive = defaults.copy(
+            mode = WakeWordListeningMode.IDLE_PASSIVE,
+            preferOffline = true,
+        )
+        assertEquals(WakeWordListeningMode.IDLE_PASSIVE, passive.mode)
+        assertEquals(16_000, passive.passive.sampleRateHz)
+    }
 }

@@ -59,6 +59,7 @@ import com.xgglass.core.VideoFrameRateTier
 import com.xgglass.core.VideoStreamOptions
 import com.xgglass.core.VideoStreamSession
 import com.xgglass.core.WakeWordConfig
+import com.xgglass.core.WakeWordListeningMode
 import com.xgglass.core.parseLowVisionFilter
 import com.xgglass.core.parseResponseVerbosity
 import com.xgglass.core.android.AndroidCameraGeometry
@@ -193,7 +194,10 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         val langTag = LanguageHelper.recognitionLanguage(modelLanguage(ctx.settings))
         AndroidWakeWordListener.start(
             scope = runScope,
-            config = WakeWordConfig(languageTag = langTag),
+            config = WakeWordConfig(
+                languageTag = langTag,
+                mode = WakeWordListeningMode.IDLE_PASSIVE,
+            ),
             isPaused = {
                 activeSpeechCount.get() > 0 || synchronized(speechLock) { activeSpeakJob?.isActive == true }
             },

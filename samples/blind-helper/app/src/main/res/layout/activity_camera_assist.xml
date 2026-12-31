@@ -11,14 +11,14 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:contentDescription="Full-screen live camera view"
-        android:scaleType="fitCenter" />
+        android:scaleType="centerCrop" />
 
     <ImageView
         android:id="@+id/ivFullPreviewOverlay"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:contentDescription="Full-screen live camera view"
-        android:scaleType="fitCenter" />
+        android:scaleType="centerCrop" />
 
     <!-- Enlarged / pointed crop shown on top of the live preview; tap to dismiss -->
     <ImageView
@@ -116,23 +116,26 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom"
+        android:layout_marginStart="12dp"
+        android:layout_marginEnd="12dp"
+        android:layout_marginBottom="12dp"
+        android:background="@drawable/bg_overlay_panel"
         android:elevation="10dp"
         android:gravity="center_horizontal"
         android:orientation="vertical"
-        android:paddingStart="12dp"
-        android:paddingTop="8dp"
-        android:paddingEnd="12dp"
-        android:paddingBottom="14dp">
+        android:paddingStart="8dp"
+        android:paddingTop="10dp"
+        android:paddingEnd="8dp"
+        android:paddingBottom="10dp">
 
         <LinearLayout
             android:id="@+id/llQuickActions"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginBottom="10dp"
-            android:background="@drawable/bg_overlay_panel"
+            android:layout_marginBottom="4dp"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:padding="8dp">
+            android:padding="4dp">
 
             <LinearLayout
                 android:id="@+id/btnQuickDescribe"
@@ -283,6 +286,7 @@
                 android:padding="4dp">
 
                 <ImageView
+                    android:id="@+id/ivQuickObstacle"
                     android:layout_width="44dp"
                     android:layout_height="44dp"
                     android:background="@drawable/bg_quick_action"

@@ -61,4 +61,5 @@
     <color name="tab_selected_background">#1E3A55</color>
     <color name="tab_selected_text">#D6E7FF</color>
     <color name="tab_unselected_text">#B9C0C8</color>
+    <color name="obstacle_active_background">#FF7043</color>
 </resources>

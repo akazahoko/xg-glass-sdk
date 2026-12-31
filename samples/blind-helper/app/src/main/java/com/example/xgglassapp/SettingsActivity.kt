@@ -9,6 +9,7 @@ import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageButton
 import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.Switch
@@ -129,6 +130,7 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var tvSettingsSafetyDisclaimer: TextView
     private lateinit var tabSettings: TextView
     private lateinit var tabDebug: TextView
+    private lateinit var btnBackToCamera: ImageButton
 
     private lateinit var settingsManager: SettingsManager
 
@@ -247,6 +249,7 @@ class SettingsActivity : AppCompatActivity() {
             tvSettingsSafetyDisclaimer = findViewById(R.id.tvSettingsSafetyDisclaimer)
             tabSettings = findViewById(R.id.tabSettings)
             tabDebug = findViewById(R.id.tabDebug)
+            btnBackToCamera = findViewById(R.id.btnBackToCamera)
         } catch (e: Exception) {
             Log.e("SettingsActivity", "Error in safeInitViews", e)
         }
@@ -518,6 +521,7 @@ class SettingsActivity : AppCompatActivity() {
                 tabDebug.isSelected = false
             }
             tabDebug.setOnClickListener { openDebugPage() }
+            btnBackToCamera.setOnClickListener { goBackToCamera() }
         } catch (e: Exception) {
             Log.e("SettingsActivity", "Error attaching settings listeners", e)
         }
@@ -678,6 +682,7 @@ class SettingsActivity : AppCompatActivity() {
             tabDebug.contentDescription = UiStrings.tabDebugDesc(zh)
             tabSettings.isSelected = true
             tabDebug.isSelected = false
+            btnBackToCamera.contentDescription = UiStrings.cameraPageBackDesc(zh)
 
             // Rebuild localized spinner adapters while preserving the selected raw token
             setupSpinner(spModel, selectedModelRaw, UiStrings.modelOptions(zh))
@@ -816,6 +821,19 @@ class SettingsActivity : AppCompatActivity() {
             setColor(ContextCompat.getColor(this@SettingsActivity, bgColorRes))
         }
         tvApiStatus.setTextColor(ContextCompat.getColor(this, textColorRes))
+    }
+
+    private fun goBackToCamera() {
+        try {
+            startActivity(
+                Intent(this, CameraAssistActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                }
+            )
+            finish()
+        } catch (e: Exception) {
+            Log.e("SettingsActivity", "Failed to return to camera page", e)
+        }
     }
 
     @Suppress("DEPRECATION")

@@ -4,6 +4,9 @@ data class WakeWordConfig(
     val wakePhrases: List<String> = WakeWordMatcher.DEFAULT_WAKE_PHRASES,
     val languageTag: String = "en-US",
     val restartDelayMs: Long = 350L,
+    val mode: WakeWordListeningMode = WakeWordListeningMode.ACTIVE,
+    val passive: PassiveListeningConfig = PassiveListeningConfig(),
+    val preferOffline: Boolean = false,
 )
 
 data class WakeWordMatch(

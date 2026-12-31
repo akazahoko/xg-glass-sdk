@@ -1,6 +1,6 @@
 # Blind Helper — Development Progress & Next Steps
 
-> **Last updated:** 2027-01-01 (full-screen launcher, theme, voice gender, fork/perf plan, capture & UI refresh)  
+> **Last updated:** 2027-01-01 (camera/settings/debug UI refresh, landscape, hardware zoom, obstacle boxes, Material 3)  
 > **Git `HEAD`:** 2027-01-01 changes on top of `40febdd` (`main`)  
 > **Project:** HKUST ECE Final Year Project (**MZ02**) — *xg.glass: Unified Smart Glasses Development SDK* (reference app: **Blind Helper** for visually impaired users)  
 > **Supervisor:** Prof. Zili Meng (`zilim@ust.hk`)  
@@ -451,3 +451,33 @@ Make Obstacle Mode **faster and smoother on low-power phones/glasses**, **reduce
 - **Build config:** `XG_SIM_VIDEO_PATH` reset to `""`.
 
 **New files added in this round:** `ForkDetector.kt`, `ForkDetectorTest.kt`, `AndroidMultilingualTtsVoiceGenderTest.kt`, `BlindHelperApp.kt`, `ThemeManager.kt`, `CameraAssistActivity.kt`, `activity_camera_assist.xml`, `values-night/colors.xml`, `res/color/tab_item_text.xml`, and new drawables (`bg_bottom_tab_item/pill`, `bg_overlay_button/panel`, `bg_quick_action`, `bg_safety_notice`, `bg_status_box`, `bg_stop_circle`, `bg_tab_segment`, `bg_voice_circle`, `ic_describe/find/mic/read_text/settings/stop/warning/zoom`).
+
+---
+
+## 8. Camera UI Refresh, Settings/Debug Rework, Landscape & Hardware Zoom (2027-01-01)
+
+### Full-screen camera page
+- **Main page polish:** safety notice restored at the very top; removed the “Camera & Voice” title; gear icon at top-right opens Settings.
+- **Camera layout:** preview fills the screen (`centerCrop`); quick actions, wake hint, and main mic button combined into one bottom floating island.
+- **Obstacle feedback:** obstacle quick-action button changes to an active red/orange background while obstacle mode is running; detected obstacles are drawn on the live camera preview with green boxes, labels, confidence, and estimated distance.
+- **Pinch-to-zoom:** implemented with hardware zoom (`GlassesClient.setCameraZoom(linearZoom)` → CameraX `CameraControl.setLinearZoom`) instead of digital `ImageView` scaling; zoom preference is preserved across camera rebinds.
+- **Landscape mode:** added `layout-land` variants for camera, settings, and debug pages; camera keeps the same stacked island compacted for landscape; settings/debug use two-column layouts. Orientation uses `screenOrientation="user"` to respect the phone’s rotation setting.
+
+### Settings page
+- **Auto-save:** removed the bottom Save Settings button; every setting except AI API URL/key saves immediately on change. Removed the idle status line and the top Settings toolbar/back banner.
+- **AI API:** added a dedicated **Save API** button with a rounded status box showing not-checked, missing, checking, online, or offline/HTTP error state.
+- **Unified language:** merged UI language and speech/AI language into one **Language (UI & Speech)** setting (`en` ↔ `en`, `zh` ↔ `yue`), kept in sync by `SettingsManager`.
+- **Speech voice gender:** added Female/Male voice selection (`blind_helper_voice_gender`), wired through `BlindHelperEntry` and SDK TTS; added Cantonese Google TTS voice-code mappings (`jar`/`yuc` female, `yud`/`yue`/`yuf` male) and unit tests.
+- **Reorganized menu:** settings grouped into Material 3 card sections — Connection & Device, AI & Language, Speech & Accessibility, Vision & Obstacle Detection, Safety/Power/Camera, Appearance — with back arrow and bottom pill tabs.
+- **Navigation cleanup:** Settings and Debug share a bottom pill tab switch (`Settings` / `Debug`) with page transition animation disabled; Debug page has a back arrow to the camera, its Settings button/system status card removed, and quick actions moved below the camera preview.
+
+### Debug page
+- **Compact command navigation:** quick-access commands replaced vertical collapsible groups with a horizontally scrollable category chip row (Quick, Navigation & Safety, Daily Tools, Voice & Session, More Commands) and one selected command page.
+
+### Material 3 & shared UI
+- Switched theme to `Theme.Material3.DayNight.NoActionBar`, refreshed light/dark tonal palettes, pill-shaped tonal buttons, rounded cards/notices/status boxes, pill tab controls, and updated vector icons.
+- Fixed `Widget.XgGlassApp.PillTab` style inheritance and removed unsupported XML `android:selected` attributes (selected state is set programmatically).
+
+### Additional SDK / workspace updates included in this push
+- Added `PassiveVoiceGate` + `WakeWordListeningMode.IDLE_PASSIVE` in `kotlin/core` and updated `AndroidWakeWordListener` to use a lightweight local audio-energy gate before starting the speech recognizer; `CameraAssistActivity` and `BlindHelperEntry` use `IDLE_PASSIVE`; `docs/vision-assist-sdk-api.md` updated.
+- Added `GlassesClient.setCameraZoom(linearZoom)` API and simulator hardware zoom implementation.

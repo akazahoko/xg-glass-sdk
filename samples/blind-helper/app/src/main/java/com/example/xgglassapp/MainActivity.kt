@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -25,6 +26,8 @@ import android.view.View
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.HorizontalScrollView
+import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.Spinner
@@ -89,6 +92,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnUiLang: Button
     private lateinit var tvStatus: TextView
     private lateinit var tvSafetyDisclaimer: TextView
+    private lateinit var btnBackToCamera: ImageButton
     private lateinit var tabSettings: TextView
     private lateinit var tabDebug: TextView
     private lateinit var tvQuickActionsTitle: TextView
@@ -107,7 +111,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvInputPlaceholder: TextView
     private lateinit var llCommands: LinearLayout
     private lateinit var tvToolsTitle: TextView
-    private lateinit var btnOpenCameraPage: Button
     private lateinit var llUtilityCommands: LinearLayout
     private lateinit var btnConnect: Button
     private lateinit var btnDisconnect: Button
@@ -127,7 +130,7 @@ class MainActivity : AppCompatActivity() {
     private val logRing = ArrayDeque<LogEntry>(80)
     private val expandedSections = mutableMapOf<String, Boolean>()
     private var obstacleToggleButton: Button? = null
-    private var reconnectAfterCameraPage = false
+    private var selectedCommandCategory: String = "quick"
 
     private enum class LogLevel { INFO, SUCCESS, WARNING, ERROR, DEFAULT }
 
@@ -254,6 +257,7 @@ class MainActivity : AppCompatActivity() {
         btnUiLang = findViewById(R.id.btnUiLang)
         tvStatus = findViewById(R.id.tvStatus)
         tvSafetyDisclaimer = findViewById(R.id.tvSafetyDisclaimer)
+        btnBackToCamera = findViewById(R.id.btnBackToCamera)
         tabSettings = findViewById(R.id.tabSettings)
         tabDebug = findViewById(R.id.tabDebug)
         tvQuickActionsTitle = findViewById(R.id.tvQuickActionsTitle)
@@ -272,7 +276,6 @@ class MainActivity : AppCompatActivity() {
         tvInputPlaceholder = findViewById(R.id.tvInputPlaceholder)
         llCommands = findViewById(R.id.llCommands)
         tvToolsTitle = findViewById(R.id.tvToolsTitle)
-        btnOpenCameraPage = findViewById(R.id.btnOpenCameraPage)
         llUtilityCommands = findViewById(R.id.llUtilityCommands)
         btnConnect = findViewById(R.id.btnConnect)
         btnDisconnect = findViewById(R.id.btnDisconnect)
@@ -295,7 +298,7 @@ class MainActivity : AppCompatActivity() {
             copyLogToClipboard()
         }
 
-        btnOpenCameraPage.setOnClickListener { openCameraPage() }
+        btnBackToCamera.setOnClickListener { goBackToCamera() }
         tabSettings.setOnClickListener { openSettingsFromTab() }
         tabDebug.setOnClickListener {
             tabDebug.isSelected = true
@@ -367,24 +370,19 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         entry.clearRuntimeSensitivityOverride()
         entry.clearRuntimeQuietOverride()
-        if (reconnectAfterCameraPage) {
-            reconnectAfterCameraPage = false
-            reconnectAfterCameraPageReturn()
-        } else {
-            val activeClient = client
-            if (activeClient != null) {
-                val enabled = settingsManager?.getWakeWordEnabled() == true
-                val lang = settingsManager?.getLanguage()?.trim()?.lowercase() ?: "en"
-                if (enabled && (!entry.isWakeWordRunning() || activeWakeWordLang != lang)) {
-                    if (entry.isWakeWordRunning()) {
-                        entry.stopWakeWord()
-                    }
-                    activeWakeWordLang = lang
-                    entry.startWakeWord(buildAppContext(activeClient))
-                } else if (!enabled && entry.isWakeWordRunning()) {
+        val activeClient = client
+        if (activeClient != null) {
+            val enabled = settingsManager?.getWakeWordEnabled() == true
+            val lang = settingsManager?.getLanguage()?.trim()?.lowercase() ?: "en"
+            if (enabled && (!entry.isWakeWordRunning() || activeWakeWordLang != lang)) {
+                if (entry.isWakeWordRunning()) {
                     entry.stopWakeWord()
-                    activeWakeWordLang = null
                 }
+                activeWakeWordLang = lang
+                entry.startWakeWord(buildAppContext(activeClient))
+            } else if (!enabled && entry.isWakeWordRunning()) {
+                entry.stopWakeWord()
+                activeWakeWordLang = null
             }
         }
         // Re-apply UI language (may have changed in SettingsActivity) and rebuild commands.
@@ -423,58 +421,17 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun openCameraPage() {
-        reconnectAfterCameraPage = client != null
-        entry.stopWakeWord()
-        activeWakeWordLang = null
-        val activeClient = client
-        scope.launch {
-            if (activeClient != null) {
-                if (entry.isFindObjectRunning()) entry.stopFindObject()
-                if (entry.isObstacleModeActive()) {
-                    runCatching { entry.stopObstacleMode(buildAppContext(activeClient)) }
+    private fun goBackToCamera() {
+        try {
+            startActivity(
+                Intent(this@MainActivity, CameraAssistActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 }
-            }
-            try {
-                startActivity(Intent(this@MainActivity, CameraAssistActivity::class.java))
-            } catch (e: Exception) {
-                Log.e("MainActivity", "Failed to start CameraAssistActivity", e)
-                reconnectAfterCameraPage = false
-                if (!isFinishing && !isDestroyed) {
-                    Toast.makeText(
-                        this@MainActivity,
-                        UiStrings.toastUnableOpenSettings(isZh()),
-                        Toast.LENGTH_SHORT,
-                    ).show()
-                }
-            }
-        }
-    }
-
-    /**
-     * The full-screen camera page owns its own camera client, so reconnect the main page's
-     * client / camera binding when returning to keep the main page usable.
-     */
-    private fun reconnectAfterCameraPageReturn() {
-        val oldClient = client
-        if (oldClient == null) return
-        scope.launch {
-            // Let the finishing CameraAssistActivity release its own camera binding first.
-            delay(300L)
-            entry.stopWakeWord()
-            activeWakeWordLang = null
-            eventsJob?.cancel()
-            stateJob?.cancel()
-            runCatching { oldClient.disconnect() }
-            if (client === oldClient) client = null
-            btnDisconnect.visibility = View.GONE
-            currentStatusKey = StatusKey.IDLE
-            renderStatusText()
-            updateInputPlaceholderText()
-            renderCommands(connected = false)
-            if (!isFinishing && !isDestroyed) {
-                connectSimulator()
-            }
+            )
+            finish()
+        } catch (e: Exception) {
+            Log.e("MainActivity", "Failed to return to camera page", e)
+            Toast.makeText(this@MainActivity, UiStrings.toastUnableOpenSettings(isZh()), Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -704,6 +661,7 @@ class MainActivity : AppCompatActivity() {
         tabDebug.contentDescription = UiStrings.tabDebugDesc(zh)
         tabSettings.isSelected = false
         tabDebug.isSelected = true
+        btnBackToCamera.contentDescription = UiStrings.cameraPageBackDesc(zh)
 
         val deviceAdapter = ArrayAdapter(
             this,
@@ -725,8 +683,6 @@ class MainActivity : AppCompatActivity() {
         llTestPhotoBanner.visibility = if (isTestPhotoActive) View.VISIBLE else View.GONE
 
         tvInputTitle.text = UiStrings.cameraInputTitle(zh)
-        btnOpenCameraPage.text = UiStrings.openCameraPageButton(zh)
-        btnOpenCameraPage.contentDescription = UiStrings.openCameraPageDesc(zh)
         updateInputPlaceholderText()
         ivPreview.contentDescription = when {
             !hasPreviewImage -> UiStrings.previewEmptyDesc(zh)
@@ -824,28 +780,93 @@ class MainActivity : AppCompatActivity() {
             "ask_voice",
         )
         val primaryCommands = primaryIds.mapNotNull { commandsById[it] }
-        addCommandGrid(llCommands, primaryCommands, zh = zh)
-
-        val active = entry.isObstacleModeActive()
-        val toggleAction = QuickAction(
-            label = UiStrings.obstacleToggleLabel(active, zh),
-            description = UiStrings.obstacleToggleDesc(active, zh),
-            onClick = { toggleObstacleMode() },
-        )
-        obstacleToggleButton = addFullWidthAction(llCommands, toggleAction)
-
         val assigned = (primaryIds + listOf("obstacle_start", "obstacle_stop")).toMutableSet()
+
+        val categories = mutableListOf<Pair<String, List<UniversalCommand>>>()
+        categories.add("quick" to primaryCommands)
         commandGroups.forEach { group ->
             val groupCommands = group.commandIds.mapNotNull { id ->
                 commandsById[id]?.also { assigned.add(id) }
             }
             if (groupCommands.isNotEmpty()) {
-                addCollapsibleCommandGroup(group.key, groupCommands, zh)
+                categories.add(group.key to groupCommands)
             }
         }
         val remaining = commands.filterNot { it.id in assigned }
         if (remaining.isNotEmpty()) {
-            addCollapsibleCommandGroup("other", remaining, zh)
+            categories.add("other" to remaining)
+        }
+        if (categories.none { it.first == selectedCommandCategory }) {
+            selectedCommandCategory = "quick"
+        }
+
+        // Horizontally scrollable category chips.
+        val scroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(4) }
+        }
+        val chipRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        categories.forEach { (key, _) ->
+            val isSelected = key == selectedCommandCategory
+            val chip = MaterialButton(this).apply {
+                text = UiStrings.commandGroupTitle(key, zh)
+                isAllCaps = false
+                textSize = 12f
+                minWidth = 0
+                minHeight = dp(40)
+                setPadding(dp(14), 0, dp(14), 0)
+                backgroundTintList = ColorStateList.valueOf(
+                    ContextCompat.getColor(
+                        this@MainActivity,
+                        if (isSelected) R.color.button_background else R.color.card_background,
+                    )
+                )
+                setTextColor(
+                    ContextCompat.getColor(
+                        this@MainActivity,
+                        if (isSelected) R.color.button_text else R.color.text_secondary,
+                    )
+                )
+                strokeWidth = dp(1)
+                strokeColor = ColorStateList.valueOf(
+                    ContextCompat.getColor(
+                        this@MainActivity,
+                        if (isSelected) R.color.button_stroke else R.color.card_stroke,
+                    )
+                )
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { marginEnd = dp(8) }
+                setOnClickListener {
+                    if (selectedCommandCategory != key) {
+                        selectedCommandCategory = key
+                        renderCommands(connected = client != null)
+                    }
+                }
+            }
+            chipRow.addView(chip)
+        }
+        scroll.addView(chipRow)
+        llCommands.addView(scroll)
+
+        val pageCommands = categories.firstOrNull { it.first == selectedCommandCategory }?.second.orEmpty()
+        addCommandGrid(llCommands, pageCommands, zh)
+
+        if (selectedCommandCategory == "quick") {
+            val active = entry.isObstacleModeActive()
+            val toggleAction = QuickAction(
+                label = UiStrings.obstacleToggleLabel(active, zh),
+                description = UiStrings.obstacleToggleDesc(active, zh),
+                onClick = { toggleObstacleMode() },
+            )
+            obstacleToggleButton = addFullWidthAction(llCommands, toggleAction)
         }
     }
 

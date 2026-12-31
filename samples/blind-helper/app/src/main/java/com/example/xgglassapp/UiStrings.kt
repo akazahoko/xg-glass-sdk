@@ -77,6 +77,7 @@ object UiStrings {
     fun quickActionsTitle(zh: Boolean): String = if (zh) "快速操作" else "QUICK ACTIONS"
 
     fun commandGroupTitle(key: String, zh: Boolean): String = when (key) {
+        "quick" -> if (zh) "快速" else "Quick"
         "navigation_safety" -> if (zh) "導航與安全" else "Navigation & Safety"
         "daily_tools" -> if (zh) "日常工具" else "Daily Tools"
         "voice_session" -> if (zh) "語音與工作階段" else "Voice & Session"
