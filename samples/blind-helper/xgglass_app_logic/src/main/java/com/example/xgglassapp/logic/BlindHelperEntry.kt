@@ -13,6 +13,7 @@ import com.xgglass.core.AudioSource
 import com.xgglass.core.BoundingBoxNorm
 import com.xgglass.core.CaptureIssue
 import com.xgglass.core.CaptureOptions
+import com.xgglass.core.CaptureQuality
 import com.xgglass.core.CapturedImage
 import com.xgglass.core.ConversationContext
 import com.xgglass.core.CropUpscaleOptions
@@ -32,6 +33,7 @@ import com.xgglass.core.EarconType
 import com.xgglass.core.FilteredObstacle
 import com.xgglass.core.FinderGuidance
 import com.xgglass.core.FinderMatch
+import com.xgglass.core.ForkDetector
 import com.xgglass.core.FramingDirection
 import com.xgglass.core.GlassesModel
 import com.xgglass.core.HapticPattern
@@ -50,7 +52,6 @@ import com.xgglass.core.OcrOptions
 import com.xgglass.core.PhotoQuality
 import com.xgglass.core.PlayAudioOptions
 import com.xgglass.core.ResponseVerbosity
-import com.xgglass.core.RetryPolicy
 import com.xgglass.core.SpatialAlert
 import com.xgglass.core.SpatialMath
 import com.xgglass.core.SttOptions
@@ -60,7 +61,6 @@ import com.xgglass.core.VideoStreamSession
 import com.xgglass.core.WakeWordConfig
 import com.xgglass.core.parseLowVisionFilter
 import com.xgglass.core.parseResponseVerbosity
-import com.xgglass.core.runWithRetryPrompt
 import com.xgglass.core.android.AndroidCameraGeometry
 import com.xgglass.core.android.AndroidHaptics
 import com.xgglass.core.android.AndroidImageProcessor
@@ -126,6 +126,8 @@ class BlindHelperEntry : UniversalAppEntrySimple {
     private var activeDetectorSessions = 0
     private var pendingDetectorClose = false
     private val activeSpeechCount = AtomicInteger(0)
+    @Volatile
+    private var listeningForVoice = false
     private val speechLock = Any()
     private val speechMutex = Mutex()
     private var activeSpeakJob: Job? = null
@@ -286,6 +288,13 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 label = "Speech Speed",
                 hint = "0.8 (slower) to 2.0 (faster)",
                 defaultValue = "1.0",
+                inputType = UserSettingInputType.TEXT,
+            ),
+            UserSettingField(
+                key = KEY_VOICE_GENDER,
+                label = "Speech Voice",
+                hint = "female or male",
+                defaultValue = "female",
                 inputType = UserSettingInputType.TEXT,
             ),
             UserSettingField(
@@ -452,6 +461,8 @@ class BlindHelperEntry : UniversalAppEntrySimple {
     fun isSpeaking(): Boolean =
         activeSpeechCount.get() > 0 || synchronized(speechLock) { activeSpeakJob?.isActive == true }
 
+    fun isListeningForVoice(): Boolean = listeningForVoice
+
     suspend fun interruptSpeech(ctx: UniversalAppContext) {
         cancelActiveSpeech()
         ctx.client.stopAudio()
@@ -460,6 +471,10 @@ class BlindHelperEntry : UniversalAppEntrySimple {
 
     suspend fun triggerVoiceAsk(ctx: UniversalAppContext): Result<Unit> =
         askVoiceCommand().run(ctx)
+
+    /** Route an already-recognised voice utterance (e.g. trailing command after "OK Glass"). */
+    suspend fun handleVoiceText(ctx: UniversalAppContext, text: String): Result<Unit> =
+        handleVoiceQuery(ctx, text)
 
     suspend fun triggerDescribeScene(ctx: UniversalAppContext): Result<Unit> =
         describeSceneCommand().run(ctx)
@@ -588,6 +603,14 @@ class BlindHelperEntry : UniversalAppEntrySimple {
     private fun modelLanguage(settings: Map<String, String>): String =
         settings[KEY_LANGUAGE] ?: "en"
 
+    /** Preferred TTS voice gender ("female" or "male"). */
+    private fun voiceGender(settings: Map<String, String>): String =
+        if (settings[KEY_VOICE_GENDER]?.trim()?.equals("male", ignoreCase = true) == true) {
+            "male"
+        } else {
+            "female"
+        }
+
     private fun cancelActiveSpeech() {
         val jobToCancel = synchronized(speechLock) {
             val current = activeSpeakJob
@@ -656,6 +679,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         speechRate: Float = 1.0f,
     ) {
         val ttsTag = LanguageHelper.ttsLanguageTag(modelLanguage(ctx.settings))
+        val ttsGender = voiceGender(ctx.settings)
         val effectiveRate = (baseSpeechRate(ctx.settings) * speechRate).coerceIn(0.8f, 2.0f)
         ctx.log("AI output: $text")
         activeSpeechCount.incrementAndGet()
@@ -663,7 +687,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             // On phone/emulator, direct Android TTS QUEUE_FLUSH starts in ~100 ms with zero WAV disk I/O.
             if (ctx.environment.model == GlassesModel.SIMULATOR && ctx.client.capabilities.canPlayTts) {
                 val directPlay = ctx.client.playAudio(
-                    AudioSource.Tts(text, languageTag = ttsTag),
+                    AudioSource.Tts(text, languageTag = ttsTag, voiceGender = ttsGender),
                     PlayAudioOptions(interrupt = true, speechRate = effectiveRate),
                 )
                 if (directPlay.isSuccess) return
@@ -671,7 +695,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             }
 
             if (ctx.client.capabilities.canPlayAudioBytes) {
-                val synth = AndroidMultilingualTts.synthesizeToWav(text, ttsTag)
+                val synth = AndroidMultilingualTts.synthesizeToWav(text, ttsTag, voiceGender = ttsGender)
                 if (synth.isSuccess) {
                     val res = synth.getOrThrow()
                     ctx.log("TTS (${res.voiceDescription}, ${res.wavBytes.size} bytes)")
@@ -691,7 +715,12 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                     }
                 }
 
-                val direct = AndroidMultilingualTts.speakDirectly(text, ttsTag, speechRate = effectiveRate)
+                val direct = AndroidMultilingualTts.speakDirectly(
+                    text,
+                    ttsTag,
+                    speechRate = effectiveRate,
+                    voiceGender = ttsGender,
+                )
                 if (direct.isSuccess) {
                     ctx.log("TTS direct (${direct.getOrNull()})")
                     return
@@ -702,7 +731,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
 
             if (ctx.client.capabilities.canPlayTts) {
                 ctx.client.playAudio(
-                    AudioSource.Tts(text, languageTag = ttsTag),
+                    AudioSource.Tts(text, languageTag = ttsTag, voiceGender = ttsGender),
                     PlayAudioOptions(interrupt = true, speechRate = effectiveRate),
                 ).onFailure { err ->
                     ctx.log("TTS warning: ${err.message ?: err::class.simpleName}")
@@ -799,6 +828,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             CaptureIssue.TOO_DARK -> "太暗，再影一次"
             CaptureIssue.OVEREXPOSED -> "太光，再影一次"
             CaptureIssue.TOO_BLURRY -> "太矇，請攞穩再影"
+            CaptureIssue.NO_CONTENT -> "未影到相，再影一次"
             else -> "再影一次"
         }
     } else {
@@ -806,6 +836,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             CaptureIssue.TOO_DARK -> "Too dark, retaking"
             CaptureIssue.OVEREXPOSED -> "Too bright, retaking"
             CaptureIssue.TOO_BLURRY -> "Blurry, hold steady"
+            CaptureIssue.NO_CONTENT -> "No image captured, retrying"
             else -> "Retrying photo"
         }
     }
@@ -815,6 +846,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             CaptureIssue.TOO_DARK -> "相片仍然太暗，請移去光啲嘅地方再試。"
             CaptureIssue.OVEREXPOSED -> "相片仍然太光，請避開強光再試。"
             CaptureIssue.TOO_BLURRY -> "相片仍然太矇，請攞穩再試一次。"
+            CaptureIssue.NO_CONTENT -> "未能夠影到相片，請再試一次。"
             else -> "影相失敗，請再試一次。"
         }
     } else {
@@ -822,8 +854,17 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             CaptureIssue.TOO_DARK -> "Photo is still too dark. Please move to better lighting and try again."
             CaptureIssue.OVEREXPOSED -> "Photo is still too bright. Please avoid direct glare and try again."
             CaptureIssue.TOO_BLURRY -> "Photo is still blurry. Please hold steady and try again."
+            CaptureIssue.NO_CONTENT -> "No image was captured. Please try again."
             else -> "Photo capture failed. Please try again."
         }
+    }
+
+    private fun isBetterCaptureCandidate(candidate: CaptureQuality, best: CaptureQuality?): Boolean {
+        if (best == null) return true
+        val candidateHasLight = candidate.meanLuma >= 10f
+        val bestHasLight = best.meanLuma >= 10f
+        if (candidateHasLight != bestHasLight) return candidateHasLight
+        return candidate.sharpnessScore > best.sharpnessScore
     }
 
     private fun clearStaleTestPhotoIfPresent(ctx: UniversalAppContext) {
@@ -845,55 +886,92 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             }
         }
         val cantonese = LanguageHelper.isCantoneseModelLanguage(modelLanguage(ctx.settings))
+        val maxAttempts = 2 // one automatic retry
         var bestImage: CapturedImage? = null
-        var bestSharpness = -1f
-        var bestMeanLuma = -1f
-        var attemptIndex = 0
-        return runWithRetryPrompt(
-            policy = RetryPolicy(maxRetries = 1, promptOnFailure = true),
-            block = {
-                val imgRes = ctx.client.capturePhoto(CaptureOptions())
-                val img = imgRes.getOrElse { return@runWithRetryPrompt imgRes }
-                val quality = AndroidImageProcessor.assessCaptureQuality(img.jpegBytes)
-                val sharpness = quality?.sharpnessScore ?: 0f
-                val meanLuma = quality?.meanLuma ?: 0f
-                val prevBest = bestImage
-                val isBetterCandidate = prevBest == null ||
-                    (meanLuma >= 10f && bestMeanLuma < 10f) ||
-                    ((meanLuma >= 10f) == (bestMeanLuma >= 10f) && sharpness > bestSharpness)
-                val currentBest: CapturedImage = if (isBetterCandidate) {
-                    bestImage = img
-                    bestSharpness = sharpness
-                    bestMeanLuma = meanLuma
-                    img
-                } else {
-                    prevBest
+        var bestQuality: CaptureQuality? = null
+        var lastFailure: Throwable? = null
+
+        for (attempt in 0 until maxAttempts) {
+            val isLastAttempt = attempt == maxAttempts - 1
+            val imgRes = ctx.client.capturePhoto(CaptureOptions())
+            if (imgRes.isFailure) {
+                val error = imgRes.exceptionOrNull()
+                    ?: IllegalStateException("Photo capture failed")
+                if (error is CancellationException) throw error
+                lastFailure = error
+                ctx.log(
+                    "Capture attempt ${attempt + 1}/$maxAttempts failed: ${error.message ?: error::class.simpleName}"
+                )
+                if (bestImage != null) {
+                    ctx.log("Using previous captured photo after retry failed")
+                    return Result.success(bestImage)
                 }
-                if (quality != null && !quality.isAcceptable) {
-                    ctx.log(
-                        "Capture quality warning: ${quality.issue} (luma=${"%.1f".format(quality.meanLuma)}, sharpness=${"%.1f".format(quality.sharpnessScore)})"
-                    )
-                    if (attemptIndex >= 1) {
-                        val isPitchBlack = quality.issue == CaptureIssue.TOO_DARK && bestMeanLuma < 10f
-                        if (!isPitchBlack) {
-                            ctx.log("Proceeding with best captured photo despite ${quality.issue}")
-                            return@runWithRetryPrompt Result.success(currentBest)
-                        }
-                    }
-                    Result.failure(CaptureQualityException(quality.issue))
-                } else {
-                    Result.success(img)
+                if (!isLastAttempt) {
+                    val cue = captureRetryPromptText(null, cantonese)
+                    ctx.log("Retry #$attempt capture: $cue")
+                    announce(ctx, cue)
+                    delay(350L)
                 }
-            },
-            promptOnFailure = { error, attempt ->
-                attemptIndex = attempt
-                val issue = (error as? CaptureQualityException)?.issue
-                val cue = captureRetryPromptText(issue, cantonese)
-                ctx.log("Retry #$attempt capture: $cue")
-                announce(ctx, cue)
-                delay(350L)
-                true
-            },
+                continue
+            }
+
+            val img = imgRes.getOrThrow()
+            val quality = AndroidImageProcessor.assessCaptureQuality(img.jpegBytes)
+                ?: CaptureQuality(meanLuma = 0f, sharpnessScore = 0f, issue = CaptureIssue.NO_CONTENT)
+            if (quality.issue == CaptureIssue.NO_CONTENT) {
+                // The camera did not actually produce a usable image (empty/decode failure or
+                // featureless placeholder frame). Never call this "too blurry"; retry capture.
+                val error = CaptureQualityException(CaptureIssue.NO_CONTENT)
+                lastFailure = error
+                ctx.log(
+                    "Capture attempt ${attempt + 1}/$maxAttempts produced no usable image (luma=${"%.1f".format(quality.meanLuma)}, sharpness=${"%.1f".format(quality.sharpnessScore)})"
+                )
+                if (bestImage != null) {
+                    ctx.log("Using previous captured photo after empty retry frame")
+                    return Result.success(bestImage)
+                }
+                if (!isLastAttempt) {
+                    val cue = captureRetryPromptText(CaptureIssue.NO_CONTENT, cantonese)
+                    ctx.log("Retry #$attempt capture: $cue")
+                    announce(ctx, cue)
+                    delay(350L)
+                }
+                continue
+            }
+
+            val previousBestQuality = bestQuality
+            val candidateIsBetter = isBetterCaptureCandidate(quality, previousBestQuality)
+            if (candidateIsBetter) {
+                bestImage = img
+                bestQuality = quality
+            }
+
+            if (quality.isAcceptable) {
+                return Result.success(img)
+            }
+
+            ctx.log(
+                "Capture quality warning: ${quality.issue} (luma=${"%.1f".format(quality.meanLuma)}, sharpness=${"%.1f".format(quality.sharpnessScore)})"
+            )
+            val currentBest = bestImage
+            val currentBestQuality = bestQuality ?: quality
+            if (isLastAttempt) {
+                val isPitchBlack = currentBestQuality.issue == CaptureIssue.TOO_DARK &&
+                    currentBestQuality.meanLuma < 10f
+                if (currentBest != null && !isPitchBlack) {
+                    ctx.log("Proceeding with best captured photo despite ${currentBestQuality.issue}")
+                    return Result.success(currentBest)
+                }
+                return Result.failure(CaptureQualityException(currentBestQuality.issue))
+            }
+
+            val cue = captureRetryPromptText(quality.issue, cantonese)
+            ctx.log("Retry #$attempt capture: $cue")
+            announce(ctx, cue)
+            delay(350L)
+        }
+        return Result.failure(
+            lastFailure ?: IllegalStateException("Photo capture failed")
         )
     }
 
@@ -987,12 +1065,18 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 if (receiveResult.isClosed) break
                 val frameBytes = receiveResult.getOrNull() ?: continue
 
+                val quality = AndroidImageProcessor.assessCaptureQuality(frameBytes)
+                if (quality == null || quality.issue == CaptureIssue.NO_CONTENT) {
+                    // Ignore blank/placeholder or undecodable frames so we never coach the user
+                    // that a frame is blurry before a real image has been captured.
+                    ctx.log("doc_framing: ignoring unusable stream frame")
+                    continue
+                }
                 val detectRemainingMs = (maxDurationMs - (System.currentTimeMillis() - startMs)).coerceAtLeast(100L)
                 val boxes = withTimeoutOrNull(detectRemainingMs) {
                     AndroidOcrEngine.detectTextBoxes(frameBytes)
                 }?.getOrDefault(emptyList()) ?: continue
-                val quality = AndroidImageProcessor.assessCaptureQuality(frameBytes)
-                val sharpness = quality?.sharpnessScore ?: 0f
+                val sharpness = quality.sharpnessScore
                 val assessment = DocumentFramingMath.assess(boxes, sharpness)
 
                 val isBetter = bestBytes == null ||
@@ -1054,10 +1138,9 @@ class BlindHelperEntry : UniversalAppEntrySimple {
     private suspend fun handleCaptureError(ctx: UniversalAppContext, tag: String, error: Throwable): Result<Unit> {
         playEarconAsync(ctx, EarconType.ERROR)
         ctx.log("$tag: failed: ${error.message ?: error::class.simpleName}")
-        if (error is CaptureQualityException) {
-            val cantonese = LanguageHelper.isCantoneseModelLanguage(modelLanguage(ctx.settings))
-            announce(ctx, captureFinalFailureText(error.issue, cantonese))
-        }
+        val cantonese = LanguageHelper.isCantoneseModelLanguage(modelLanguage(ctx.settings))
+        val issue = (error as? CaptureQualityException)?.issue
+        announce(ctx, captureFinalFailureText(issue, cantonese))
         return Result.failure(error)
     }
 
@@ -1418,40 +1501,44 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         val config = buildAiConfig(ctx.settings)
         val query = targetObject?.trim()?.takeIf { it.isNotEmpty() }
         val isPointing = IntentParser.isPointingQuery(query)
+        val cloudConfig = config.takeIf { it.apiKey.isNotBlank() }
         val located = when {
-            isPointing -> {
-                ctx.log("enlarge_view: detecting pointing target (hybrid)...")
+            isPointing || query == null -> {
+                // Finger-pointing targeting works for both the Enlarge button and pointing
+                // voice commands: let Vision AI ground the object the finger is pointing at,
+                // with the on-device hand-landmark detector as an offline fallback.
+                val mode = if (cloudConfig != null) "Vision AI + on-device fallback" else "on-device"
+                ctx.log("enlarge_view: detecting finger-pointing target ($mode)...")
                 AndroidObjectLocator.locatePointedTarget(
                     jpegBytes = image.jpegBytes,
-                    aiConfig = config.takeIf { it.apiKey.isNotBlank() },
+                    aiConfig = cloudConfig,
                     languageHint = LanguageHelper.ocrLanguageHint(language),
-                    allowCloudFallback = true,
+                    allowCloudFallback = cloudConfig != null,
+                    preferCloud = true,
                 ).onFailure { err ->
                     ctx.log("enlarge_view: pointing locator warning: ${err.message ?: err::class.simpleName}")
                 }.getOrNull()
             }
-            query != null -> {
+            else -> {
                 ctx.log("enlarge_view: locating \"$query\"...")
                 AndroidObjectLocator.locate(
                     jpegBytes = image.jpegBytes,
                     targetQuery = query,
-                    aiConfig = config.takeIf { it.apiKey.isNotBlank() },
+                    aiConfig = cloudConfig,
                     languageHint = LanguageHelper.ocrLanguageHint(language),
                 ).onFailure { err ->
                     ctx.log("enlarge_view: locator warning: ${err.message ?: err::class.simpleName}")
                 }.getOrNull()
             }
-            else -> {
-                // Direct button tap: fast offline-only hand-pointer check (zero extra cloud latency).
-                AndroidObjectLocator.locatePointedTarget(
-                    jpegBytes = image.jpegBytes,
-                    aiConfig = null,
-                    languageHint = LanguageHelper.ocrLanguageHint(language),
-                    allowCloudFallback = false,
-                ).onFailure { err ->
-                    ctx.log("enlarge_view: offline pointing check warning: ${err.message ?: err::class.simpleName}")
-                }.getOrNull()
-            }
+        }
+        if (located != null) {
+            ctx.log(
+                "enlarge_view: pointed target found (label=${located.label}, " +
+                    "box=[${"%.2f".format(located.box.left)}, ${"%.2f".format(located.box.top)}, " +
+                    "${"%.2f".format(located.box.right)}, ${"%.2f".format(located.box.bottom)}])"
+            )
+        } else {
+            ctx.log("enlarge_view: no pointed target detected; using center crop")
         }
 
         val filter = parseLowVisionFilter(ctx.settings[KEY_ENLARGE_FILTER] ?: "sharpen")
@@ -1810,27 +1897,31 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             val language = modelLanguage(ctx.settings)
             val cantonese = LanguageHelper.isCantoneseModelLanguage(language)
             val prompt = if (cantonese) "請講。" else "Listening."
-            announce(ctx, prompt)
-
             val langTag = LanguageHelper.recognitionLanguage(language)
-            ctx.log("ask_voice: listening ($langTag)...")
-            playEarconAsync(ctx, EarconType.LISTENING)
-            val sttResult = AndroidSpeechRecognizer.listenOnce(SttOptions(languageTag = langTag))
-                .getOrElse { err ->
-                    playEarconAsync(ctx, EarconType.ERROR)
-                    ctx.log("ask_voice: recognition failed: ${err.message ?: err::class.simpleName}")
-                    val retryMsg = if (cantonese) {
-                        "聽唔到你講嘢，請檢查咪高峰設定再試一次。"
-                    } else {
-                        "I didn't hear a question. Please check microphone access and try again."
-                    }
-                    announce(ctx, retryMsg)
-                    return Result.failure(err)
+            listeningForVoice = true
+            val sttResult = try {
+                announce(ctx, prompt)
+                ctx.log("ask_voice: listening ($langTag)...")
+                playEarconAsync(ctx, EarconType.LISTENING)
+                AndroidSpeechRecognizer.listenOnce(SttOptions(languageTag = langTag))
+            } finally {
+                listeningForVoice = false
+            }
+            val resolvedStt = sttResult.getOrElse { err ->
+                playEarconAsync(ctx, EarconType.ERROR)
+                ctx.log("ask_voice: recognition failed: ${err.message ?: err::class.simpleName}")
+                val retryMsg = if (cantonese) {
+                    "聽唔到你講嘢，請檢查咪高峰設定再試一次。"
+                } else {
+                    "I didn't hear a question. Please check microphone access and try again."
                 }
-            val question = sttResult.text
+                announce(ctx, retryMsg)
+                return Result.failure(err)
+            }
+            val question = resolvedStt.text
 
             val heardMsg = if (cantonese) "聽到：$question" else "Heard: $question"
-            ctx.log("$heardMsg (${sttResult.latencyMs} ms)")
+            ctx.log("$heardMsg (${resolvedStt.latencyMs} ms)")
             if (ctx.client.capabilities.canDisplayText) {
                 ctx.client.display(heardMsg, DisplayOptions())
             }
@@ -1849,7 +1940,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         )
         return when (parsedIntent.mode) {
             AssistMode.OBSTACLE_STOP -> stopObstacleModeCommand().run(ctx)
-            AssistMode.OBSTACLE_START -> startObstacleModeCommand().run(ctx)
+            AssistMode.OBSTACLE_START -> switchToObstacleMode(ctx)
             AssistMode.ENLARGE -> runEnlargeView(ctx, targetObject = parsedIntent.targetObject)
             AssistMode.FIND_OBJECT -> runFindObject(ctx, parsedIntent.targetObject)
             AssistMode.CHECK_CROSSWALK -> checkCrosswalkCommand().run(ctx)
@@ -1915,9 +2006,9 @@ class BlindHelperEntry : UniversalAppEntrySimple {
     private suspend fun speakVoiceHelp(ctx: UniversalAppContext): Result<Unit> {
         val cantonese = LanguageHelper.isCantoneseModelLanguage(modelLanguage(ctx.settings))
         val msg = if (cantonese) {
-            "單擊描述畫面，雙擊讀字，長按開關障礙偵測。音量掣上鍵語音提問，下鍵描述畫面。你可以講「你好眼鏡」喚醒，或者講：讀字、搵物件、咩色、追問、靜音模式、重讀。"
+            "單擊描述畫面，雙擊讀字，長按開關障礙偵測。音量掣上鍵語音提問，下鍵描述畫面。你可以講「你好眼鏡」喚醒，或者講：轉去障礙物模式、讀字、搵物件、咩色、追問、靜音模式、重讀。"
         } else {
-            "Single tap describes the scene, double tap reads text, long press toggles obstacle mode. Volume up asks by voice, volume down describes. Say Hey Glass, or commands like read text, find object, what color, follow up, quiet mode, or repeat last."
+            "Single tap describes the scene, double tap reads text, long press toggles obstacle mode. Volume up asks by voice, volume down describes. Say Hey Glass, or commands like switch to obstacle mode, read text, find object, what color, follow up, quiet mode, or repeat last."
         }
         announce(ctx, msg)
         return Result.success(Unit)
@@ -2144,26 +2235,31 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         if (!initialTarget.isNullOrBlank()) {
             return Result.success(initialTarget.trim())
         }
-        announce(ctx, if (cantonese) "你想搵咩？" else "What should I look for?")
         val langTag = LanguageHelper.recognitionLanguage(language)
-        ctx.log("find_object: listening for target ($langTag)...")
-        playEarconAsync(ctx, EarconType.LISTENING)
-        val sttResult = AndroidSpeechRecognizer.listenOnce(SttOptions(languageTag = langTag))
-            .getOrElse { err ->
-                playEarconAsync(ctx, EarconType.ERROR)
-                ctx.log("find_object: target recognition failed: ${err.message ?: err::class.simpleName}")
-                val errMsg = if (cantonese) {
-                    "聽唔到你想搵咩，請再試一次。"
-                } else {
-                    "I didn't hear what to look for. Please try again."
-                }
-                announce(ctx, errMsg)
-                return Result.failure(err)
+        listeningForVoice = true
+        val sttResult = try {
+            announce(ctx, if (cantonese) "你想搵咩？" else "What should I look for?")
+            ctx.log("find_object: listening for target ($langTag)...")
+            playEarconAsync(ctx, EarconType.LISTENING)
+            AndroidSpeechRecognizer.listenOnce(SttOptions(languageTag = langTag))
+        } finally {
+            listeningForVoice = false
+        }
+        val resolvedStt = sttResult.getOrElse { err ->
+            playEarconAsync(ctx, EarconType.ERROR)
+            ctx.log("find_object: target recognition failed: ${err.message ?: err::class.simpleName}")
+            val errMsg = if (cantonese) {
+                "聽唔到你想搵咩，請再試一次。"
+            } else {
+                "I didn't hear what to look for. Please try again."
             }
-        val parsedTarget = IntentParser.parse(sttResult.text, langTag).targetObject
+            announce(ctx, errMsg)
+            return Result.failure(err)
+        }
+        val parsedTarget = IntentParser.parse(resolvedStt.text, langTag).targetObject
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
-            ?: sttResult.text.trim().trimEnd('?', '？', '.', '。')
+            ?: resolvedStt.text.trim().trimEnd('?', '？', '.', '。')
         if (parsedTarget.isBlank()) {
             playEarconAsync(ctx, EarconType.ERROR)
             val errMsg = if (cantonese) {
@@ -3100,6 +3196,8 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         var lastCloudWarning: String = ""
         var lastCloudWarningAtMs: Long = 0L
         @Volatile var lastDemoDisplayAtMs: Long = 0L
+        val forkConsecutive = AtomicInteger(0)
+        val lastForkAlertAtMsRef = AtomicLong(0L)
     }
 
     private fun buildObstacleRunConfig(ctx: UniversalAppContext): ObstacleRunConfig {
@@ -3115,7 +3213,11 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         }
         val baseObstacleSensitivity = (ctx.settings[KEY_OBSTACLE_SENSITIVITY]?.toFloatOrNull() ?: 1.0f)
             .coerceIn(0.5f, 2.0f)
-        val depthIntervalMs = if (perfMode == "fast_depth") 900L else 800L
+        val depthIntervalMs = when (perfMode) {
+            "fast_depth" -> 1800L
+            "high_accuracy" -> 1200L
+            else -> 1500L
+        }
         val enableDepth = selectedDetectionModel != DetectionModel.VISION_AI
         val isOfflineOnly = aiConfig.apiKey.isBlank() ||
             selectedDetectionModel == DetectionModel.MLKIT ||
@@ -3124,14 +3226,14 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             selectedDetectionModel == DetectionModel.FAST_LITE ||
             selectedDetectionModel == DetectionModel.BALANCED_LITE2
         val systemPrompt = if (cantonese) {
-            "你係智能眼鏡實時障礙物助手。只報會撞倒、絆倒或受傷嘅危險（車、單車、樓梯、落差、積水），或者大件擋住行路通道嘅障礙（人、檯、牆、門、柱、路障）。忽略細小物件、招牌、海報、螢幕同唔阻路嘅側邊物件。如果明顯擋路但唔肯定係乜，msg 填「正前有障礙物」，唔好估。只輸出單行 JSON，box 用 0 至 1000 [ymin,xmin,ymax,xmax]：暢通答 {\"safe\":true}；擋路或危險答 {\"safe\":false,\"msg\":\"<最多5個中文字>\",\"dir\":\"left|front_left|front|front_right|right\",\"box\":[ymin,xmin,ymax,xmax]}。"
+            "你係智能眼鏡實時障礙物助手。只報會撞倒、絆倒或受傷嘅危險（車、單車、樓梯、落差、積水），或者大件擋住行路通道嘅障礙（人、檯、牆、門、柱、路障）。忽略細小物件、招牌、海報、螢幕同唔阻路嘅側邊物件。如果明顯擋路但唔肯定係乜，msg 填「正前有障礙物」，唔好估。如果見到前面係分叉路／岔路（中間被分隔、左右兩邊都有路行），喺 JSON 加入 \"fork\":true、\"branches\":\"left,right\"（逗號分隔，可用 left/front_left/front/front_right/right）同 \"fork_conf\":0.0-1.0；否則寫 \"fork\":false。只輸出單行 JSON，box 用 0 至 1000 [ymin,xmin,ymax,xmax]：暢通答 {\"safe\":true,\"fork\":false}；擋路或危險答 {\"safe\":false,\"msg\":\"<最多5個中文字>\",\"dir\":\"left|front_left|front|front_right|right\",\"box\":[ymin,xmin,ymax,xmax]}。"
         } else {
-            "You are a real-time walking obstacle detector inside smart glasses. ONLY report hazards that could hurt, crash, or trip the user (vehicles, bikes, stairs, drop-offs, wet floors) OR large obstacles physically blocking the walking path (people, desks/tables, walls, doors, pillars, barriers). Ignore small items, signs, posters, screens, or side objects that do not block walking. If clearly blocking but unsure what it is, say \"Obstacle front\" — NEVER guess! Reply ONLY with single-line JSON using [ymin,xmin,ymax,xmax] in 0..1000: clear -> {\"safe\":true}; blocked/hazard -> {\"safe\":false,\"msg\":\"<4 words or fewer>\",\"dir\":\"left|front_left|front|front_right|right\",\"box\":[ymin,xmin,ymax,xmax]}."
+            "You are a real-time walking obstacle detector inside smart glasses. ONLY report hazards that could hurt, crash, or trip the user (vehicles, bikes, stairs, drop-offs, wet floors) OR large obstacles physically blocking the walking path (people, desks/tables, walls, doors, pillars, barriers). Ignore small items, signs, posters, screens, or side objects that do not block walking. If clearly blocking but unsure what it is, say \"Obstacle front\" — NEVER guess! If there is a visible fork / path split ahead (centre divided, walkable on both sides), add \"fork\":true, \"branches\":\"left,right\" (comma list from left/front_left/front/front_right/right) and \"fork_conf\":0.0-1.0 to the JSON; otherwise set \"fork\":false. Reply ONLY with single-line JSON using [ymin,xmin,ymax,xmax] in 0..1000: clear -> {\"safe\":true,\"fork\":false}; blocked/hazard -> {\"safe\":false,\"msg\":\"<4 words or fewer>\",\"dir\":\"left|front_left|front|front_right|right\",\"box\":[ymin,xmin,ymax,xmax]}."
         }
         val userPrompt = if (cantonese) {
-            "只報危險或大件擋路障礙（單行 JSON）。唔肯定係乜就 msg 寫「正前有障礙物」，暢通答 {\"safe\":true}。"
+            "只報危險或大件擋路障礙（單行 JSON），並用 fork 欄位報告前方有冇分叉路。唔肯定係乜就 msg 寫「正前有障礙物」，暢通答 {\"safe\":true}。"
         } else {
-            "Report only hazards or large blocking obstacles as single-line JSON. If unsure what is blocking, use msg \"Obstacle front\". If clear, reply {\"safe\":true}."
+            "Report only hazards or large blocking obstacles as single-line JSON, and use the fork field to report any fork ahead. If unsure what is blocking, use msg \"Obstacle front\". If clear, reply {\"safe\":true}."
         }
         return ObstacleRunConfig(
             canStream = ctx.client.capabilities.canStreamVideo,
@@ -3151,6 +3253,33 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             systemPrompt = systemPrompt,
             userPrompt = userPrompt,
         )
+    }
+
+    /**
+     * Hard switch into obstacle mode from a voice command: interrupt any speech/audio and
+     * any running Find-Object session, wait for a pending stop to finish, then start obstacle
+     * mode immediately. Works for both English and Cantonese voice intents.
+     */
+    private suspend fun switchToObstacleMode(ctx: UniversalAppContext): Result<Unit> {
+        cancelActiveSpeech()
+        runCatching { ctx.client.stopAudio() }
+        if (isFindObjectRunning()) {
+            stopFindObjectAndWait()
+        }
+        val stoppingJob = obstacleStateMutex.withLock {
+            if (obstacleState == ObstacleModeState.STOPPING) obstacleJob else null
+        }
+        if (stoppingJob != null) {
+            runCatching { withTimeoutOrNull(1_500L) { stoppingJob.join() } }
+            obstacleStateMutex.withLock {
+                if (obstacleState == ObstacleModeState.STOPPING) {
+                    obstacleState = ObstacleModeState.IDLE
+                    obstacleJob = null
+                    activeVideoSession = null
+                }
+            }
+        }
+        return startObstacleModeCommand().run(ctx)
     }
 
     private fun startObstacleModeCommand(): UniversalCommand = object : UniversalCommand {
@@ -3486,6 +3615,61 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         }
     }
 
+    /**
+     * Speaks a low-priority, cautiously-worded fork (分叉路) hint and plays left/right stereo
+     * beacons for the open branches. Fork hints never override urgent obstacle/drop-off alerts
+     * and are throttled to once every 20 s per approach.
+     */
+    private suspend fun maybeAnnounceFork(
+        scope: CoroutineScope,
+        ctx: UniversalAppContext,
+        config: ObstacleRunConfig,
+        state: ObstacleRunState,
+        branches: List<DirectionSector>,
+        confidence: Float,
+        source: String,
+    ) {
+        if (branches.isEmpty()) return
+        val now = System.currentTimeMillis()
+        if (now - state.lastLocalAlertAtMsRef.get() < 2_500L) return
+        val prev = state.lastForkAlertAtMsRef.get()
+        if (now - prev < 20_000L) return
+        if (!state.lastForkAlertAtMsRef.compareAndSet(prev, now)) return
+
+        val hasLeft = branches.any { it == DirectionSector.LEFT || it == DirectionSector.FRONT_LEFT }
+        val hasRight = branches.any { it == DirectionSector.RIGHT || it == DirectionSector.FRONT_RIGHT }
+        val message = if (config.cantonese) {
+            when {
+                hasLeft && hasRight -> "前方似乎有分叉路，左右兩邊都有路。"
+                hasLeft -> "前方似乎有分叉路，左邊有路。"
+                hasRight -> "前方似乎有分叉路，右邊有路。"
+                else -> "前方似乎有分叉路，請小心。"
+            }
+        } else {
+            when {
+                hasLeft && hasRight -> "There may be a fork ahead, with paths on the left and right."
+                hasLeft -> "There may be a fork ahead, with a path on the left."
+                hasRight -> "There may be a fork ahead, with a path on the right."
+                else -> "There may be a fork ahead. Please be careful."
+            }
+        }
+        ctx.log("Fork [$source] (conf=${"%.2f".format(confidence)}, branches=${branches.joinToString(",")}): $message")
+        dispatchSpeech(
+            scope = scope,
+            ctx = ctx,
+            text = message,
+            priority = SpeechPriority.NORMAL,
+            displayText = message,
+        )
+        scope.launch {
+            for (dir in branches) {
+                val pan = if (dir == DirectionSector.LEFT || dir == DirectionSector.FRONT_LEFT) -0.6f else 0.6f
+                AndroidSpatialAudioPlayer.playDirectionalBeep(pan = pan, urgent = false)
+                delay(170L)
+            }
+        }
+    }
+
     private fun maybeLaunchObstacleDepthCheck(
         scope: CoroutineScope,
         ctx: UniversalAppContext,
@@ -3529,7 +3713,20 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         val depthAlert = DepthAnalyzer.toSpatialAlert(depth)
         val stabilizedDepth = stabilizeSpatialAlert(depthAlert, trackingId = null, minFramesOverride = 2)
         val recentObjectAlert = (nowDepth - state.lastLocalAlertAtMsRef.get()) < 1_000L
-        if (stabilizedDepth == null || !stabilizedDepth.isUrgent || recentObjectAlert) return
+        if (stabilizedDepth == null || !stabilizedDepth.isUrgent || recentObjectAlert) {
+            // No urgent depth hazard: opportunistically probe for a path fork (offline heuristic,
+            // requires several consecutive depth frames before it is spoken aloud).
+            val fork = ForkDetector.detect(depth)
+            if (fork != null && fork.isFork && fork.branches.isNotEmpty()) {
+                if (state.forkConsecutive.incrementAndGet() >= 2) {
+                    maybeAnnounceFork(jobScope, ctx, config, state, fork.branches, fork.confidence, "DEPTH")
+                }
+            } else {
+                state.forkConsecutive.set(0)
+            }
+            return
+        }
+        state.forkConsecutive.set(0)
 
         state.localUrgentCount.incrementAndGet()
         val alertKey = "${stabilizedDepth.label.lowercase()}-${stabilizedDepth.direction.name}"
@@ -3708,6 +3905,9 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             val curLocalCount = state.localCheckCount.get()
             val avgLocal = if (curLocalCount > 0) state.localLatencyTotalMs.get() / curLocalCount else 0L
             ctx.log("Cloud VLM safe (avgLocal=${avgLocal}ms, cloud=${latencyMs}ms)")
+            if (parsed.isFork && parsed.forkBranches.isNotEmpty() && parsed.forkConfidence >= 0.6f) {
+                maybeAnnounceFork(jobScope, ctx, config, state, parsed.forkBranches, parsed.forkConfidence, "CLOUD")
+            }
             val clearText = if (config.cantonese) "前方安全" else "Path clear"
             maybeAnnounceSafe(sessionScope, ctx, config, state, clearText, throttleDisplay = false)
             return
@@ -4461,6 +4661,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         const val KEY_ENLARGE_FILTER = "blind_helper_enlarge_filter"
         const val KEY_WAKE_WORD_ENABLED = "blind_helper_wake_word"
         const val KEY_SPEECH_RATE = "blind_helper_speech_rate"
+        const val KEY_VOICE_GENDER = "blind_helper_voice_gender"
         const val KEY_VERBOSITY = "blind_helper_verbosity"
         const val KEY_EARCONS_ENABLED = "blind_helper_earcons"
         const val KEY_VOLUME_SHORTCUTS = "blind_helper_volume_shortcuts"

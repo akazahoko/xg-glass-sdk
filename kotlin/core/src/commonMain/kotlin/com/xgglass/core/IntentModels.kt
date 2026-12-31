@@ -51,11 +51,8 @@ object IntentParser {
         val mode = when {
             isPrefixedFollowUpQuery(text, lower) -> AssistMode.FOLLOW_UP
             quietMode != null -> AssistMode.SET_QUIET_MODE
-            lower.contains("stop obstacle") || lower.contains("stop warning") ||
-                text.contains("停止障礙") || text.contains("停障礙") ||
-                text.contains("關閉障礙") -> AssistMode.OBSTACLE_STOP
-            lower.contains("start obstacle") || lower.contains("obstacle mode") ||
-                text.contains("開障礙") || text.contains("障礙物偵測") -> AssistMode.OBSTACLE_START
+            isObstacleStopQuery(text, lower) -> AssistMode.OBSTACLE_STOP
+            isObstacleStartQuery(text, lower) -> AssistMode.OBSTACLE_START
             lower.contains("enlarge") || lower.contains("zoom") ||
                 lower.contains("what am i pointing") || lower.contains("what is this i'm pointing") ||
                 text.contains("放大") || text.contains("指住") ||
@@ -118,6 +115,46 @@ object IntentParser {
             else -> null
         }
     }
+
+    private fun isObstacleStopQuery(text: String, lower: String): Boolean =
+        lower.contains("stop obstacle") || lower.contains("stop warning") ||
+            lower.contains("turn off obstacle") || lower.contains("disable obstacle") ||
+            lower.contains("switch off obstacle") || lower.contains("shut off obstacle") ||
+            lower.contains("cancel obstacle") || lower.contains("exit obstacle") ||
+            lower.contains("end obstacle") || lower.contains("obstacle mode off") ||
+            lower.contains("obstacle off") ||
+            text.contains("停止障礙") || text.contains("停障礙") ||
+            text.contains("關閉障礙") || text.contains("閂障礙") ||
+            text.contains("熄障礙") || text.contains("停用障礙") ||
+            text.contains("退出障礙") || text.contains("取消障礙") ||
+            text.contains("唔要障礙") || text.contains("唔好開障礙") ||
+            text.contains("停止避障") || text.contains("停避障") ||
+            text.contains("關閉避障") || text.contains("熄避障") ||
+            text.contains("停用避障") || text.contains("退出避障") ||
+            text.contains("取消避障") || text.contains("唔要避障")
+
+    private fun isObstacleStartQuery(text: String, lower: String): Boolean =
+        lower.contains("start obstacle") || lower.contains("obstacle mode") ||
+            lower.contains("obstacle detection") || lower.contains("switch to obstacle") ||
+            lower.contains("switch to walk") || lower.contains("go to obstacle") ||
+            lower.contains("change to obstacle") || lower.contains("enter obstacle") ||
+            lower.contains("turn on obstacle") || lower.contains("enable obstacle") ||
+            lower.contains("walking mode") || lower.contains("walk mode") ||
+            lower.contains("navigation mode") ||
+            text.contains("開障礙") || text.contains("障礙物偵測") ||
+            text.contains("障礙物模式") || text.contains("障礙模式") ||
+            text.contains("避障模式") || text.contains("轉去障礙") ||
+            text.contains("轉去避障") || text.contains("轉為障礙") ||
+            text.contains("轉做障礙") || text.contains("切換到障礙") ||
+            text.contains("切換去障礙") || text.contains("切換至障礙") ||
+            text.contains("切換障礙") || text.contains("切換到避障") ||
+            text.contains("切換去避障") || text.contains("進入障礙") ||
+            text.contains("入障礙") || text.contains("開啟障礙") ||
+            text.contains("打開障礙") || text.contains("啟動障礙") ||
+            text.contains("用障礙") || text.contains("開始障礙") ||
+            text.contains("開始避障") || text.contains("啟動避障") ||
+            text.contains("行路模式") || text.contains("步行模式") ||
+            text.contains("走路模式") || text.contains("導航模式")
 
     private fun isCrosswalkQuery(text: String, lower: String): Boolean =
         lower.contains("traffic light") || lower.contains("crosswalk") ||

@@ -1,9 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
-<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:fillViewport="true"
-    android:background="@color/screen_background">
+    android:background="@color/screen_background"
+    android:orientation="vertical">
+
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:fillViewport="true">
+
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -24,7 +31,7 @@
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:text="Blind Helper"
-                android:textColor="#14212B"
+                android:textColor="@color/text_primary"
                 android:textSize="24sp"
                 android:textStyle="bold" />
 
@@ -58,10 +65,10 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginBottom="4dp"
-            android:background="#FFF8E1"
+            android:background="@drawable/bg_safety_notice"
             android:padding="8dp"
             android:text="Safety notice: Blind Helper is an assistive aid only and does not replace a white cane, guide dog, or personal awareness."
-            android:textColor="#5D4037"
+            android:textColor="@color/safety_banner_text"
             android:textSize="12sp" />
 
         <LinearLayout
@@ -132,7 +139,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
-            android:background="#FFF3E0"
+            android:background="@color/test_photo_banner_background"
             android:gravity="center_vertical"
             android:orientation="horizontal"
             android:paddingStart="12dp"
@@ -148,7 +155,7 @@
                 android:layout_weight="1"
                 android:accessibilityLiveRegion="polite"
                 android:text="Using test photo (not live camera)"
-                android:textColor="#BF360C"
+                android:textColor="@color/test_photo_banner_text"
                 android:textSize="13sp"
                 android:textStyle="bold" />
 
@@ -161,7 +168,7 @@
                 android:minHeight="48dp"
                 android:text="Use Live Camera"
                 android:textAllCaps="false"
-                android:textColor="#0D47A1"
+                android:textColor="@color/test_photo_action_text"
                 android:textSize="13sp"
                 android:textStyle="bold" />
         </LinearLayout>
@@ -180,7 +187,7 @@
         <FrameLayout
             android:layout_width="match_parent"
             android:layout_height="300dp"
-            android:background="#DDE3E8">
+            android:background="@color/preview_background">
 
             <ImageView
                 android:id="@+id/ivPreview"
@@ -196,9 +203,19 @@
                 android:gravity="center"
                 android:padding="24dp"
                 android:text="Connect glasses to see the camera feed here."
-                android:textColor="#52606D"
+                android:textColor="@color/preview_placeholder_text"
                 android:textSize="16sp" />
         </FrameLayout>
+
+        <Button
+            android:id="@+id/btnOpenCameraPage"
+            style="@style/Widget.XgGlassApp.Button"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:minHeight="48dp"
+            android:contentDescription="Open full-screen camera page"
+            android:text="Full-Screen Camera &amp; Voice" />
 
         <TextView
             android:id="@+id/tvDisplayTitle"
@@ -230,167 +247,10 @@
             android:layout_width="match_parent"
             android:layout_height="240dp"
             android:layout_marginTop="8dp"
-            android:background="#FFFFFF"
+            android:background="@color/card_background"
             android:contentDescription="Image shown by the glasses app"
             android:scaleType="fitCenter"
             android:visibility="gone" />
-
-        <!-- System status with quick model/performance selectors -->
-        <LinearLayout
-            android:id="@+id/llSystemStatus"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:background="@drawable/bg_card"
-            android:orientation="vertical"
-            android:padding="12dp">
-
-            <TextView
-                android:id="@+id/tvSystemStatusTitle"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:accessibilityHeading="true"
-                android:paddingBottom="4dp"
-                android:text="SYSTEM STATUS"
-                android:textColor="@color/text_primary"
-                android:textSize="13sp"
-                android:textStyle="bold" />
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-
-                <TextView
-                    android:id="@+id/tvDetHeader"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:text="Object Detection"
-                    android:textColor="@color/text_primary"
-                    android:textSize="13sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/tvDetBackend"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:background="#E8F5E9"
-                    android:contentDescription="Object detection backend status"
-                    android:padding="4dp"
-                    android:text="On-device ML Kit"
-                    android:textColor="#1B5E20"
-                    android:textSize="11sp" />
-            </LinearLayout>
-
-            <TextView
-                android:id="@+id/tvDetBackendHint"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:visibility="gone" />
-
-            <Spinner
-                android:id="@+id/spQuickDetectionModel"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:minHeight="48dp"
-                android:contentDescription="Object detection model" />
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-
-                <TextView
-                    android:id="@+id/tvOcrHeader"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:text="OCR"
-                    android:textColor="@color/text_primary"
-                    android:textSize="13sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/tvOcrBackend"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:background="#E8F5E9"
-                    android:contentDescription="OCR backend status"
-                    android:padding="4dp"
-                    android:text="On-device ML Kit"
-                    android:textColor="#1B5E20"
-                    android:textSize="11sp" />
-            </LinearLayout>
-
-            <TextView
-                android:id="@+id/tvOcrBackendHint"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:visibility="gone" />
-
-            <Spinner
-                android:id="@+id/spQuickOcrModel"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:minHeight="48dp"
-                android:contentDescription="OCR model" />
-
-            <TextView
-                android:id="@+id/tvPerfModeHeader"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:text="Performance Mode"
-                android:textColor="@color/text_primary"
-                android:textSize="13sp"
-                android:textStyle="bold" />
-
-            <Spinner
-                android:id="@+id/spQuickPerfMode"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:minHeight="48dp"
-                android:contentDescription="Performance mode" />
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
-
-                <TextView
-                    android:id="@+id/tvAiModelHeader"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:text="AI Model"
-                    android:textColor="@color/text_primary"
-                    android:textSize="13sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/tvAiModelBadge"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:background="#E8F5E9"
-                    android:contentDescription="AI model availability status"
-                    android:padding="4dp"
-                    android:text="Ready"
-                    android:textColor="#1B5E20"
-                    android:textSize="11sp" />
-            </LinearLayout>
-
-            <TextView
-                android:id="@+id/tvAiModelHint"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:visibility="gone" />
-        </LinearLayout>
 
         <LinearLayout
             android:id="@+id/llToolsPanel"
@@ -406,7 +266,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:accessibilityHeading="true"
-                android:text="Tools &amp; settings"
+                android:text="Debug tools"
                 android:textSize="16sp"
                 android:textStyle="bold" />
 
@@ -457,17 +317,6 @@
                     android:hint="Client Secret"
                     android:inputType="textPassword" />
             </LinearLayout>
-
-            <Button
-                android:id="@+id/btnOpenSettings"
-                style="@style/Widget.XgGlassApp.Button"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:minHeight="48dp"
-                android:contentDescription="Open Blind Helper settings"
-                android:text="Settings"
-                android:visibility="visible" />
 
             <LinearLayout
                 android:id="@+id/llUtilityCommands"
@@ -522,5 +371,39 @@
                 android:textIsSelectable="true"
                 android:textSize="12sp" />
         </LinearLayout>
+        </LinearLayout>
+    </ScrollView>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/tab_bar_background"
+        android:gravity="center_horizontal"
+        android:orientation="horizontal"
+        android:paddingStart="16dp"
+        android:paddingTop="8dp"
+        android:paddingEnd="16dp"
+        android:paddingBottom="12dp">
+
+        <LinearLayout
+            android:id="@+id/llBottomTabs"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_bottom_tab_pill"
+            android:gravity="center"
+            android:orientation="horizontal"
+            android:padding="4dp">
+
+            <TextView
+                android:id="@+id/tabSettings"
+                style="@style/Widget.XgGlassApp.PillTab"
+                android:text="Settings" />
+
+            <TextView
+                android:id="@+id/tabDebug"
+                style="@style/Widget.XgGlassApp.PillTab"
+                android:text="Debug" />
+        </LinearLayout>
     </LinearLayout>
-</ScrollView>
+</LinearLayout>
+

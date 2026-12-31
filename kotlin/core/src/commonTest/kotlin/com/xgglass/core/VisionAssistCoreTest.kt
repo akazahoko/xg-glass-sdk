@@ -92,6 +92,36 @@ class VisionAssistCoreTest {
     }
 
     @Test
+    fun `intent parser hard switches to obstacle mode in english and cantonese`() {
+        val englishStarts = listOf(
+            "switch to obstacle mode",
+            "turn on obstacle mode",
+            "enter walking mode",
+            "obstacle detection",
+        )
+        for (phrase in englishStarts) {
+            assertEquals(AssistMode.OBSTACLE_START, IntentParser.parse(phrase).mode, phrase)
+        }
+        val cantoneseStarts = listOf(
+            "轉去障礙物模式",
+            "切換到障礙模式",
+            "開啟障礙物模式",
+            "進入避障模式",
+            "用行路模式",
+        )
+        for (phrase in cantoneseStarts) {
+            assertEquals(AssistMode.OBSTACLE_START, IntentParser.parse(phrase, "yue-Hant-HK").mode, phrase)
+        }
+        assertEquals(AssistMode.OBSTACLE_STOP, IntentParser.parse("turn off obstacle mode").mode)
+        assertEquals(AssistMode.OBSTACLE_STOP, IntentParser.parse("obstacle mode off").mode)
+        assertEquals(AssistMode.OBSTACLE_STOP, IntentParser.parse("停用障礙物模式").mode)
+        assertEquals(AssistMode.OBSTACLE_STOP, IntentParser.parse("唔要障礙物模式").mode)
+        assertEquals(AssistMode.OBSTACLE_STOP, IntentParser.parse("關閉避障模式").mode)
+        // Quiet mode must still win over the obstacle-mode keywords.
+        assertEquals(AssistMode.SET_QUIET_MODE, IntentParser.parse("quiet obstacle mode").mode)
+    }
+
+    @Test
     fun `intent parser extracts enlarge target in english and cantonese`() {
         val en = IntentParser.parse("enlarge street sign")
         assertEquals(AssistMode.ENLARGE, en.mode)
@@ -598,7 +628,9 @@ class VisionAssistCoreTest {
         assertEquals(CaptureIssue.TOO_DARK, classifyCaptureQuality(10f, 50f).issue)
         assertFalse(classifyCaptureQuality(10f, 50f).isAcceptable)
         assertEquals(CaptureIssue.OVEREXPOSED, classifyCaptureQuality(250f, 50f).issue)
-        assertEquals(CaptureIssue.TOO_BLURRY, classifyCaptureQuality(120f, 3f).issue)
+        assertEquals(CaptureIssue.TOO_BLURRY, classifyCaptureQuality(120f, 3f, lumaStdDev = 30f).issue)
+        assertEquals(CaptureIssue.NO_CONTENT, classifyCaptureQuality(120f, 0f, lumaStdDev = 0f).issue)
+        assertFalse(classifyCaptureQuality(120f, 0f, lumaStdDev = 0f).isAcceptable)
         val indoorSoft = classifyCaptureQuality(55f, 8f)
         assertEquals(CaptureIssue.OK, indoorSoft.issue)
         assertTrue(indoorSoft.isAcceptable)
@@ -1216,7 +1248,7 @@ class VisionAssistCoreTest {
         // Centered but blurry
         val blurry = DocumentFramingMath.assess(
             listOf(BoundingBoxNorm(0.20f, 0.25f, 0.80f, 0.75f)),
-            sharpnessScore = 12f,
+            sharpnessScore = 3f,
         )
         assertEquals(FramingDirection.HOLD_STEADY, blurry.direction)
         assertFalse(blurry.isReady)

@@ -30,8 +30,6 @@ import android.widget.LinearLayout
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
-import java.net.HttpURLConnection
-import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -68,6 +66,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -90,26 +89,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnUiLang: Button
     private lateinit var tvStatus: TextView
     private lateinit var tvSafetyDisclaimer: TextView
-    private lateinit var tvSystemStatusTitle: TextView
-    private lateinit var tvDetHeader: TextView
-    private lateinit var tvOcrHeader: TextView
-    private lateinit var tvAiModelHeader: TextView
-    private lateinit var tvPerfModeHeader: TextView
-    private lateinit var spQuickDetectionModel: Spinner
-    private lateinit var spQuickOcrModel: Spinner
-    private lateinit var spQuickPerfMode: Spinner
+    private lateinit var tabSettings: TextView
+    private lateinit var tabDebug: TextView
     private lateinit var tvQuickActionsTitle: TextView
     private lateinit var tvLogTitle: TextView
     private lateinit var btnCopyLog: Button
     private lateinit var tvLog: TextView
     private lateinit var tvDisplayTitle: TextView
     private lateinit var tvDisplay: TextView
-    private lateinit var tvDetBackend: TextView
-    private lateinit var tvDetBackendHint: TextView
-    private lateinit var tvOcrBackend: TextView
-    private lateinit var tvOcrBackendHint: TextView
-    private lateinit var tvAiModelBadge: TextView
-    private lateinit var tvAiModelHint: TextView
     private lateinit var spDevice: Spinner
     private lateinit var llTestPhotoBanner: LinearLayout
     private lateinit var tvTestPhotoBanner: TextView
@@ -120,17 +107,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvInputPlaceholder: TextView
     private lateinit var llCommands: LinearLayout
     private lateinit var tvToolsTitle: TextView
-    private lateinit var btnOpenSettings: Button
+    private lateinit var btnOpenCameraPage: Button
     private lateinit var llUtilityCommands: LinearLayout
     private lateinit var btnConnect: Button
     private lateinit var btnDisconnect: Button
     private var client: SimulatorGlassesClient? = null
     private var stateJob: Job? = null
     private var eventsJob: Job? = null
-    private var probeJob: Job? = null
-    private var lastProbedKey: Triple<String, String, String>? = null
-    private var lastAiOnline: Boolean? = null
-    private var isCheckingAi: Boolean = false
     private var activeWakeWordLang: String? = null
     private var settingsManager: SettingsManager? = null
     private var hasAutoConnected = false
@@ -143,8 +126,8 @@ class MainActivity : AppCompatActivity() {
     private val previewGeneration = AtomicLong(0L)
     private val logRing = ArrayDeque<LogEntry>(80)
     private val expandedSections = mutableMapOf<String, Boolean>()
-    private var isBindingQuickSpinners = false
     private var obstacleToggleButton: Button? = null
+    private var reconnectAfterCameraPage = false
 
     private enum class LogLevel { INFO, SUCCESS, WARNING, ERROR, DEFAULT }
 
@@ -271,26 +254,14 @@ class MainActivity : AppCompatActivity() {
         btnUiLang = findViewById(R.id.btnUiLang)
         tvStatus = findViewById(R.id.tvStatus)
         tvSafetyDisclaimer = findViewById(R.id.tvSafetyDisclaimer)
-        tvSystemStatusTitle = findViewById(R.id.tvSystemStatusTitle)
-        tvDetHeader = findViewById(R.id.tvDetHeader)
-        tvOcrHeader = findViewById(R.id.tvOcrHeader)
-        tvAiModelHeader = findViewById(R.id.tvAiModelHeader)
-        tvPerfModeHeader = findViewById(R.id.tvPerfModeHeader)
-        spQuickDetectionModel = findViewById(R.id.spQuickDetectionModel)
-        spQuickOcrModel = findViewById(R.id.spQuickOcrModel)
-        spQuickPerfMode = findViewById(R.id.spQuickPerfMode)
+        tabSettings = findViewById(R.id.tabSettings)
+        tabDebug = findViewById(R.id.tabDebug)
         tvQuickActionsTitle = findViewById(R.id.tvQuickActionsTitle)
         tvLogTitle = findViewById(R.id.tvLogTitle)
         btnCopyLog = findViewById(R.id.btnCopyLog)
         tvLog = findViewById(R.id.tvLog)
         tvDisplayTitle = findViewById(R.id.tvDisplayTitle)
         tvDisplay = findViewById(R.id.tvDisplay)
-        tvDetBackend = findViewById(R.id.tvDetBackend)
-        tvDetBackendHint = findViewById(R.id.tvDetBackendHint)
-        tvOcrBackend = findViewById(R.id.tvOcrBackend)
-        tvOcrBackendHint = findViewById(R.id.tvOcrBackendHint)
-        tvAiModelBadge = findViewById(R.id.tvAiModelBadge)
-        tvAiModelHint = findViewById(R.id.tvAiModelHint)
         spDevice = findViewById(R.id.spDevice)
         llTestPhotoBanner = findViewById(R.id.llTestPhotoBanner)
         tvTestPhotoBanner = findViewById(R.id.tvTestPhotoBanner)
@@ -301,7 +272,7 @@ class MainActivity : AppCompatActivity() {
         tvInputPlaceholder = findViewById(R.id.tvInputPlaceholder)
         llCommands = findViewById(R.id.llCommands)
         tvToolsTitle = findViewById(R.id.tvToolsTitle)
-        btnOpenSettings = findViewById(R.id.btnOpenSettings)
+        btnOpenCameraPage = findViewById(R.id.btnOpenCameraPage)
         llUtilityCommands = findViewById(R.id.llUtilityCommands)
         btnConnect = findViewById(R.id.btnConnect)
         btnDisconnect = findViewById(R.id.btnDisconnect)
@@ -313,7 +284,7 @@ class MainActivity : AppCompatActivity() {
         btnUiLang.setOnClickListener {
             val next = if (isZh()) "en" else "zh"
             settingsManager?.setUiLanguage(next)
-            applyUiLanguage(probeAi = false)
+            applyUiLanguage()
         }
 
         btnUseLiveCamera.setOnClickListener {
@@ -324,22 +295,15 @@ class MainActivity : AppCompatActivity() {
             copyLogToClipboard()
         }
 
-        btnOpenSettings.setOnClickListener {
-            Log.d("MainActivity", "Settings button clicked")
-            try {
-                val intent = Intent(this, SettingsActivity::class.java)
-                startActivity(intent)
-                Log.d("MainActivity", "Started SettingsActivity successfully")
-            } catch (e: Exception) {
-                Log.e("MainActivity", "Failed to start SettingsActivity", e)
-                Toast.makeText(this, UiStrings.toastUnableOpenSettings(isZh()), Toast.LENGTH_SHORT).show()
-            }
+        btnOpenCameraPage.setOnClickListener { openCameraPage() }
+        tabSettings.setOnClickListener { openSettingsFromTab() }
+        tabDebug.setOnClickListener {
+            tabDebug.isSelected = true
+            tabSettings.isSelected = false
         }
 
         entry.onSettingUpdated = { key, value ->
             settingsManager?.saveAllSettings(mapOf(key to value))
-            val shouldProbe = key == "ai_api_base_url" || key == "ai_api_key" || key == "ai_api_model"
-            runOnUiThread { renderStatusBadges(probeAi = shouldProbe) }
         }
         entry.onTestPhotoCleared = {
             runOnUiThread {
@@ -351,12 +315,14 @@ class MainActivity : AppCompatActivity() {
         entry.contextProvider = { client?.let { buildAppContext(it) } }
 
         currentStatusKey = StatusKey.IDLE
-        applyUiLanguage(probeAi = true)
+        applyUiLanguage()
 
         btnConnect.setOnClickListener { requestPermissionsThenConnect() }
         btnDisconnect.setOnClickListener { disconnectSimulator() }
 
-        if (settingsManager?.getAutoConnectEnabled() == true && !hasAutoConnected && intent?.getBooleanExtra("eval_run", false) != true) {
+        val autoConnectRequested = settingsManager?.getAutoConnectEnabled() == true ||
+            intent?.getBooleanExtra("auto_connect", false) == true
+        if (autoConnectRequested && !hasAutoConnected && intent?.getBooleanExtra("eval_run", false) != true) {
             hasAutoConnected = true
             btnConnect.post {
                 if (client == null && !isFinishing && !isDestroyed) {
@@ -387,34 +353,43 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onPause() {
+        // Pause the wake-word recognizer while this page is in the background so it cannot
+        // conflict with the camera page's own OK Glass listener (and to save battery).
+        if (entry.isWakeWordRunning()) {
+            entry.stopWakeWord()
+        }
+        activeWakeWordLang = null
+        super.onPause()
+    }
+
     override fun onResume() {
         super.onResume()
         entry.clearRuntimeSensitivityOverride()
         entry.clearRuntimeQuietOverride()
-        val activeClient = client
-        if (activeClient != null) {
-            val enabled = settingsManager?.getWakeWordEnabled() == true
-            val lang = settingsManager?.getLanguage()?.trim()?.lowercase() ?: "en"
-            if (enabled && (!entry.isWakeWordRunning() || activeWakeWordLang != lang)) {
-                if (entry.isWakeWordRunning()) {
+        if (reconnectAfterCameraPage) {
+            reconnectAfterCameraPage = false
+            reconnectAfterCameraPageReturn()
+        } else {
+            val activeClient = client
+            if (activeClient != null) {
+                val enabled = settingsManager?.getWakeWordEnabled() == true
+                val lang = settingsManager?.getLanguage()?.trim()?.lowercase() ?: "en"
+                if (enabled && (!entry.isWakeWordRunning() || activeWakeWordLang != lang)) {
+                    if (entry.isWakeWordRunning()) {
+                        entry.stopWakeWord()
+                    }
+                    activeWakeWordLang = lang
+                    entry.startWakeWord(buildAppContext(activeClient))
+                } else if (!enabled && entry.isWakeWordRunning()) {
                     entry.stopWakeWord()
+                    activeWakeWordLang = null
                 }
-                activeWakeWordLang = lang
-                entry.startWakeWord(buildAppContext(activeClient))
-            } else if (!enabled && entry.isWakeWordRunning()) {
-                entry.stopWakeWord()
-                activeWakeWordLang = null
             }
         }
-        // Re-apply UI language (may have changed in SettingsActivity), rebuild commands,
-        // and re-render status badges so they always match the persisted settings.
-        val apiUrl = settingsManager?.getApiUrl()?.trim() ?: ""
-        val apiKey = settingsManager?.getApiKey()?.trim() ?: ""
-        val model = settingsManager?.getModel()?.trim() ?: ""
-        val currentKey = Triple(apiUrl, apiKey, model)
-        val alreadyProbingSameKey = probeJob?.isActive == true && lastProbedKey == currentKey
+        // Re-apply UI language (may have changed in SettingsActivity) and rebuild commands.
         if (::llCommands.isInitialized) {
-            applyUiLanguage(probeAi = !alreadyProbingSameKey)
+            applyUiLanguage()
         }
     }
 
@@ -427,7 +402,6 @@ class MainActivity : AppCompatActivity() {
         client = null
         eventsJob?.cancel()
         stateJob?.cancel()
-        probeJob?.cancel()
         scope.cancel()
         if (activeClient != null && !isChangingConfigurations) {
             CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).launch {
@@ -435,6 +409,73 @@ class MainActivity : AppCompatActivity() {
             }
         }
         super.onDestroy()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun openSettingsFromTab() {
+        try {
+            startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
+            finish()
+            overridePendingTransition(0, 0)
+        } catch (e: Exception) {
+            Log.e("MainActivity", "Failed to open SettingsActivity", e)
+            Toast.makeText(this@MainActivity, UiStrings.toastUnableOpenSettings(isZh()), Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun openCameraPage() {
+        reconnectAfterCameraPage = client != null
+        entry.stopWakeWord()
+        activeWakeWordLang = null
+        val activeClient = client
+        scope.launch {
+            if (activeClient != null) {
+                if (entry.isFindObjectRunning()) entry.stopFindObject()
+                if (entry.isObstacleModeActive()) {
+                    runCatching { entry.stopObstacleMode(buildAppContext(activeClient)) }
+                }
+            }
+            try {
+                startActivity(Intent(this@MainActivity, CameraAssistActivity::class.java))
+            } catch (e: Exception) {
+                Log.e("MainActivity", "Failed to start CameraAssistActivity", e)
+                reconnectAfterCameraPage = false
+                if (!isFinishing && !isDestroyed) {
+                    Toast.makeText(
+                        this@MainActivity,
+                        UiStrings.toastUnableOpenSettings(isZh()),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            }
+        }
+    }
+
+    /**
+     * The full-screen camera page owns its own camera client, so reconnect the main page's
+     * client / camera binding when returning to keep the main page usable.
+     */
+    private fun reconnectAfterCameraPageReturn() {
+        val oldClient = client
+        if (oldClient == null) return
+        scope.launch {
+            // Let the finishing CameraAssistActivity release its own camera binding first.
+            delay(300L)
+            entry.stopWakeWord()
+            activeWakeWordLang = null
+            eventsJob?.cancel()
+            stateJob?.cancel()
+            runCatching { oldClient.disconnect() }
+            if (client === oldClient) client = null
+            btnDisconnect.visibility = View.GONE
+            currentStatusKey = StatusKey.IDLE
+            renderStatusText()
+            updateInputPlaceholderText()
+            renderCommands(connected = false)
+            if (!isFinishing && !isDestroyed) {
+                connectSimulator()
+            }
+        }
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
@@ -649,7 +690,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun applyUiLanguage(probeAi: Boolean = false) {
+    private fun applyUiLanguage() {
         val zh = isZh()
         tvAppTitle.text = UiStrings.appTitle(zh)
         btnUiLang.text = UiStrings.uiLangToggleLabel(zh)
@@ -657,12 +698,12 @@ class MainActivity : AppCompatActivity() {
 
         renderStatusText()
         tvSafetyDisclaimer.text = UiStrings.safetyDisclaimer(zh)
-        tvSystemStatusTitle.text = UiStrings.systemStatusTitle(zh)
-        tvDetHeader.text = UiStrings.objectDetectionHeader(zh)
-        tvOcrHeader.text = UiStrings.ocrHeader(zh)
-        tvAiModelHeader.text = UiStrings.aiModelHeader(zh)
-        tvPerfModeHeader.text = UiStrings.perfModeSectionTitle(zh)
-        setupQuickModelSpinners(zh)
+        tabSettings.text = UiStrings.tabSettings(zh)
+        tabSettings.contentDescription = UiStrings.tabSettingsDesc(zh)
+        tabDebug.text = UiStrings.tabDebug(zh)
+        tabDebug.contentDescription = UiStrings.tabDebugDesc(zh)
+        tabSettings.isSelected = false
+        tabDebug.isSelected = true
 
         val deviceAdapter = ArrayAdapter(
             this,
@@ -684,6 +725,8 @@ class MainActivity : AppCompatActivity() {
         llTestPhotoBanner.visibility = if (isTestPhotoActive) View.VISIBLE else View.GONE
 
         tvInputTitle.text = UiStrings.cameraInputTitle(zh)
+        btnOpenCameraPage.text = UiStrings.openCameraPageButton(zh)
+        btnOpenCameraPage.contentDescription = UiStrings.openCameraPageDesc(zh)
         updateInputPlaceholderText()
         ivPreview.contentDescription = when {
             !hasPreviewImage -> UiStrings.previewEmptyDesc(zh)
@@ -699,81 +742,12 @@ class MainActivity : AppCompatActivity() {
 
         tvQuickActionsTitle.text = UiStrings.quickActionsTitle(zh)
         tvToolsTitle.text = UiStrings.toolsAndSettingsTitle(zh)
-        btnOpenSettings.text = UiStrings.settingsButton(zh)
-        btnOpenSettings.contentDescription = UiStrings.settingsButtonDesc(zh)
         tvLogTitle.text = UiStrings.systemLogTitle(zh)
         btnCopyLog.text = UiStrings.copyLogButton(zh)
         btnCopyLog.contentDescription = UiStrings.copyLogButtonDesc(zh)
         renderLog()
 
         renderCommands(connected = client != null)
-        renderStatusBadges(probeAi = probeAi)
-    }
-
-    private fun setupQuickModelSpinners(zh: Boolean) {
-        val manager = settingsManager ?: return
-        spQuickDetectionModel.contentDescription = UiStrings.detectionModelSpinnerDesc(zh)
-        spQuickOcrModel.contentDescription = UiStrings.ocrModelSpinnerDesc(zh)
-        spQuickPerfMode.contentDescription = UiStrings.perfModeSpinnerDesc(zh)
-
-        setupQuickSpinner(
-            spinner = spQuickDetectionModel,
-            options = UiStrings.detectionModelOptions(zh),
-            selectedRaw = manager.getDetectionModel(),
-        ) { raw ->
-            manager.setDetectionModel(raw)
-            appendLog("Detection model set to $raw")
-            renderStatusBadges(probeAi = false)
-        }
-        setupQuickSpinner(
-            spinner = spQuickOcrModel,
-            options = UiStrings.ocrModelOptions(zh),
-            selectedRaw = manager.getOcrModel(),
-        ) { raw ->
-            manager.setOcrModel(raw)
-            appendLog("OCR model set to $raw")
-            renderStatusBadges(probeAi = false)
-        }
-        setupQuickSpinner(
-            spinner = spQuickPerfMode,
-            options = UiStrings.perfModeOptions(zh),
-            selectedRaw = manager.getPerfMode(),
-        ) { raw ->
-            manager.setPerfMode(raw)
-            appendLog("Performance mode set to $raw")
-        }
-    }
-
-    private fun setupQuickSpinner(
-        spinner: Spinner,
-        options: List<Pair<String, String>>,
-        selectedRaw: String,
-        onSelected: (String) -> Unit,
-    ) {
-        isBindingQuickSpinners = true
-        try {
-            spinner.adapter = ArrayAdapter(
-                this,
-                android.R.layout.simple_spinner_item,
-                options.map { it.first },
-            ).apply {
-                setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
-            }
-            val index = options.indexOfFirst { it.second == selectedRaw }.takeIf { it >= 0 } ?: 0
-            spinner.setSelection(index, false)
-        } finally {
-            isBindingQuickSpinners = false
-        }
-        spinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                if (isBindingQuickSpinners) return
-                val raw = options.getOrNull(position)?.second ?: return
-                if (raw == selectedRaw) return
-                onSelected(raw)
-            }
-
-            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
-        }
     }
 
     private fun renderStatusText() {
@@ -1042,138 +1016,6 @@ class MainActivity : AppCompatActivity() {
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
-    /**
-     * Paints the three status badges in the SYSTEM STATUS section.
-     *
-     * Each badge is resolved from the raw token persisted by [settingsManager], so the main
-     * page always shows the same backend the obstacle monitor / OCR command actually use. The
-     * AI-model badge additionally probes the configured API endpoint in the background.
-     */
-    private fun renderStatusBadges(probeAi: Boolean = true) {
-        val settings = settingsManager
-        val zh = isZh()
-        try {
-            // Object-detection backend, from the dedicated detection-model setting.
-            renderDetectionBackend(tvDetBackend, tvDetBackendHint, settings?.getDetectionModel() ?: "", zh)
-            tvDetBackend.contentDescription =
-                "${UiStrings.detBackendDesc(tvDetBackend.text.toString(), zh)}. ${tvDetBackendHint.text}"
-
-            // OCR backend, from the OCR-model setting.
-            renderOcrBackend(tvOcrBackend, tvOcrBackendHint, settings?.getOcrModel() ?: "", zh)
-            tvOcrBackend.contentDescription =
-                "${UiStrings.ocrBackendDesc(tvOcrBackend.text.toString(), zh)}. ${tvOcrBackendHint.text}"
-
-            // AI-model availability: probe /models on Dispatchers.IO with auth header, then paint
-            // the badge on the main thread from the result.
-            val apiUrl = settings?.getApiUrl()?.trim() ?: ""
-            val apiKey = settings?.getApiKey()?.trim() ?: ""
-            val model = settings?.getModel()?.trim() ?: ""
-            val currentKey = Triple(apiUrl, apiKey, model)
-            if (apiUrl.isBlank() || apiKey.isBlank()) {
-                probeJob?.cancel()
-                probeJob = null
-                lastProbedKey = null
-                lastAiOnline = null
-                isCheckingAi = false
-                renderAiAvailability(
-                    tvAiModelBadge,
-                    tvAiModelHint,
-                    apiUrl,
-                    hasApiKey = apiKey.isNotEmpty(),
-                    online = false,
-                    model = model,
-                    zh = zh,
-                )
-                tvAiModelBadge.contentDescription = aiBadgeDescription(tvAiModelBadge.text.toString(), zh)
-            } else if (probeAi || lastProbedKey != currentKey) {
-                probeJob?.cancel()
-                lastProbedKey = currentKey
-                isCheckingAi = true
-                tvAiModelBadge.text = UiStrings.checking(zh)
-                tvAiModelBadge.contentDescription = aiBadgeDescription(UiStrings.checking(zh), zh)
-                probeJob = scope.launch {
-                    val online = probeAiOnline(apiUrl, apiKey)
-                    lastAiOnline = online
-                    isCheckingAi = false
-                    val nowZh = isZh()
-                    renderAiAvailability(
-                        tvAiModelBadge,
-                        tvAiModelHint,
-                        apiUrl,
-                        hasApiKey = true,
-                        online = online,
-                        model = model,
-                        zh = nowZh,
-                    )
-                    tvAiModelBadge.contentDescription = aiBadgeDescription(tvAiModelBadge.text.toString(), nowZh)
-                }
-            } else if (isCheckingAi) {
-                tvAiModelBadge.text = UiStrings.checking(zh)
-                tvAiModelBadge.contentDescription = aiBadgeDescription(UiStrings.checking(zh), zh)
-            } else {
-                renderAiAvailability(
-                    tvAiModelBadge,
-                    tvAiModelHint,
-                    apiUrl,
-                    hasApiKey = true,
-                    online = lastAiOnline == true,
-                    model = model,
-                    zh = zh,
-                )
-                tvAiModelBadge.contentDescription = aiBadgeDescription(tvAiModelBadge.text.toString(), zh)
-            }
-        } catch (e: Exception) {
-            Log.e("MainActivity", "Error rendering status badges", e)
-        }
-    }
-
-    private fun aiBadgeDescription(label: String, zh: Boolean): String {
-        val hint = tvAiModelHint.text?.toString().orEmpty()
-        val base = UiStrings.aiModelDesc(label, zh)
-        return if (hint.isBlank()) base else "$base. $hint"
-    }
-
-    /**
-     * Lightweight background probe of the configured AI API `/models` endpoint.
-     *
-     * Runs on [Dispatchers.IO] and includes the endpoint's auth header (`api-key` for Azure /
-     * HKUST GenAI, `Authorization: Bearer` otherwise). Never logs the API key.
-     */
-    private suspend fun probeAiOnline(url: String, apiKey: String): Boolean = withContext(Dispatchers.IO) {
-        if (url.isBlank()) return@withContext false
-        val trimmed = url.trim().trimEnd('/')
-        val probeUrl = if (trimmed.endsWith("/chat/completions")) {
-            trimmed.removeSuffix("/chat/completions") + "/models"
-        } else {
-            "$trimmed/models"
-        }
-        try {
-            val connection = URL(probeUrl).openConnection() as HttpURLConnection
-            try {
-                connection.requestMethod = "GET"
-                connection.connectTimeout = 5000
-                connection.readTimeout = 5000
-                if (apiKey.isNotBlank()) {
-                    if (probeUrl.contains("azure-api.net", ignoreCase = true)) {
-                        connection.setRequestProperty("api-key", apiKey)
-                    } else {
-                        connection.setRequestProperty("Authorization", "Bearer $apiKey")
-                    }
-                }
-                val code = connection.responseCode
-                if (code !in 200..299) {
-                    Log.w("MainActivity", "AI probe HTTP $code for $probeUrl")
-                }
-                code in 200..299
-            } finally {
-                connection.disconnect()
-            }
-        } catch (e: Exception) {
-            Log.w("MainActivity", "AI probe failed: ${e::class.simpleName}: ${e.message}")
-            false
-        }
-    }
-
     private fun runCommand(command: UniversalCommand) {
         scope.launch {
             val activeClient = client ?: return@launch
@@ -1232,11 +1074,11 @@ class MainActivity : AppCompatActivity() {
         onCapturedImage = { image ->
             val now = System.currentTimeMillis()
             val prev = lastPreviewAtMs.get()
-            if (now - prev >= 66L && lastPreviewAtMs.compareAndSet(prev, now)) {
+            if (now - prev >= 90L && lastPreviewAtMs.compareAndSet(prev, now)) {
                 val gen = previewGeneration.get()
                 scope.launch {
                     val bitmap = withContext(Dispatchers.IO) {
-                        val decoded = decodeSampledBitmap(image.jpegBytes, maxDim = 720, mutable = true)
+                        val decoded = decodeSampledBitmap(image.jpegBytes, maxDim = 540, mutable = true)
                         val (detTs, detItems) = entry.latestDetections.get()
                         if (decoded != null && detItems.isNotEmpty() && (System.currentTimeMillis() - detTs) <= 2_600L) {
                             drawDetectionBoxes(decoded, detItems)

@@ -21,6 +21,9 @@ data class CloudObstacleParsed(
     val direction: DirectionSector,
     val box: BoundingBoxNorm,
     val isDropOff: Boolean,
+    val isFork: Boolean = false,
+    val forkBranches: List<DirectionSector> = emptyList(),
+    val forkConfidence: Float = 0f,
 )
 
 /**
@@ -284,6 +287,7 @@ object ObstaclePolicy {
     private fun parseJsonObstacleObject(json: String): CloudObstacleParsed? {
         val fields = JsonObjectScanner.parse(json) ?: return null
         val isSafe = fields["safe"] as? Boolean ?: return null
+        val forkInfo = parseForkInfo(fields)
         if (isSafe) {
             return CloudObstacleParsed(
                 isSafe = true,
@@ -291,6 +295,9 @@ object ObstaclePolicy {
                 direction = DirectionSector.FRONT,
                 box = sectorAlertBox(DirectionSector.FRONT, isDropOff = false),
                 isDropOff = false,
+                isFork = forkInfo.isFork,
+                forkBranches = forkInfo.branches,
+                forkConfidence = forkInfo.confidence,
             )
         }
 
@@ -313,7 +320,42 @@ object ObstaclePolicy {
             direction = direction,
             box = box,
             isDropOff = isDropOff,
+            isFork = forkInfo.isFork,
+            forkBranches = forkInfo.branches,
+            forkConfidence = forkInfo.confidence,
         )
+    }
+
+    private data class ForkInfo(
+        val isFork: Boolean = false,
+        val branches: List<DirectionSector> = emptyList(),
+        val confidence: Float = 0f,
+    )
+
+    private fun parseForkInfo(fields: Map<String, Any?>): ForkInfo {
+        val isFork = fields["fork"] as? Boolean ?: false
+        if (!isFork) return ForkInfo()
+        val branchRaw = (fields["branches"] as? String)?.trim().orEmpty()
+        val confidence = (fields["fork_conf"] as? Float)
+            ?: (fields["fork_confidence"] as? Float)
+            ?: (fields["confidence"] as? Float)
+            ?: 0f
+        return ForkInfo(
+            isFork = true,
+            branches = parseBranchList(branchRaw),
+            confidence = confidence.coerceIn(0f, 1f),
+        )
+    }
+
+    private fun parseBranchList(raw: String): List<DirectionSector> {
+        if (raw.isBlank()) return emptyList()
+        return raw
+            .split(',', '，', ';', '、')
+            .mapNotNull { part ->
+                val token = part.trim().lowercase()
+                if (token.isEmpty()) null else inferDirectionFromText(token)
+            }
+            .distinct()
     }
 
     private fun parseNormalizedBox(nums: List<Float>?): BoundingBoxNorm? {

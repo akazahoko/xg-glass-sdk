@@ -20,7 +20,7 @@ data class FramingAssessment(
 )
 
 object DocumentFramingMath {
-    private const val MIN_SHARPNESS_SCORE = 18f
+    private const val MIN_SHARPNESS_SCORE = 5f
     private const val MAX_SPAN_BACK = 0.94f
     private const val WIDE_EDGE_SPAN = 0.70f
     private const val EDGE_MARGIN_MIN = 0.02f

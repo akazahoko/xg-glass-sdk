@@ -1,7 +1,7 @@
 # Blind Helper — Development Progress & Next Steps
 
-> **Last updated:** 2026-12-28  
-> **Git `HEAD`:** `2e96dd7` (`main`)  
+> **Last updated:** 2027-01-01 (full-screen launcher, theme, voice gender, fork/perf plan, capture & UI refresh)  
+> **Git `HEAD`:** 2027-01-01 changes on top of `40febdd` (`main`)  
 > **Project:** HKUST ECE Final Year Project (**MZ02**) — *xg.glass: Unified Smart Glasses Development SDK* (reference app: **Blind Helper** for visually impaired users)  
 > **Supervisor:** Prof. Zili Meng (`zilim@ust.hk`)  
 > **System proposal:** [`../../doc/proposal-system.md`](../../doc/proposal-system.md)
@@ -340,3 +340,114 @@ All phases below are implemented, built under JDK 21, and smoke-tested on `emula
 - Gated gravity pitch and stillness power-saver on `HOST_DEVICE` (no more fake `0°` emulator/desk tilt or flip-flopping power-saver on video playback); falls back to `12° ± 12°` (phone chest) / `10° ± 12°` (glasses) priors with user-tunable `camera_position` (`auto`/`phone_chest`/`glasses`) and `camera_pitch_offset` (`-30°..30°`).
 - Updated `SpatialMath.toSpatialAlert()` to derive `CLOSE`/`NEAR`/`FAR` from calibrated metres (suppressing distance when a huge box contradicts far metres) and updated `formatShortObstacleDistance()` to round honestly to `0.5 m` up to `3 m` (omitting `> 3.25 m`).
 - Relaxed calibrated wall rule to `60%` within `±20%`, split `True Wall Recall` vs `Wall/Obstacle Recall` + `Side-Surface Hits` in `score_obstacle_eval.py`, and re-ran `--tag after2` (`high_accuracy`: Path F1 **`37.9%` (+4.9 pp)**, Prec **`33.3%` (+6.1 pp)**, FA clear **`29.3%` (−8.0 pp)**, True Wall `9.1%` + Side-Surf `4/11`; `fast_depth`: Jitter **`0.051 m` (−71%)**).
+
+---
+
+## 6. Obstacle Performance, Accuracy & Fork Detection Plan (2027-01-01)
+
+### Goal
+Make Obstacle Mode **faster and smoother on low-power phones/glasses**, **reduce false alerts while raising recall on the hazards that matter**, and add an honest **path-fork (分叉路) heads-up**.
+
+### Current bottlenecks (verified in code)
+- Local detector runs every frame; **MiDaS depth runs concurrently** every ~0.8–0.9 s; **cloud VLM** every ~1 s while walking; **preview** decodes JPEGs and draws overlays at up to ~15 FPS.
+- Redundant per-frame work: JPEG decoded by detector + depth + preview; `stabilizeObstacleItems()` re-parses JPEG bounds each frame; depth result copies `FloatArray` every frame; detector/depth use 2–4 XNNPACK threads each.
+- `high_accuracy` Path-blocked F1 is **37.9%**, True Wall recall **9.1%**; distance jitter improved to ~0.05 m but hazard classes (stairs/curbs/glass doors) and side-vs-path discrimination still need work.
+
+### Phased plan
+
+**P0 — Measure first**
+- Add per-stage timing (decode / preprocess / inference / postprocess / tracker / depth / cloud / preview) to the obstacle summary log and `ObstacleEvalRunner`.
+
+**P1 — Cut per-frame work (largest immediate win)**
+- Lower the obstacle stream resolution (e.g. 384×288 / 320×240) and JPEG quality.
+- Decode/resize once per frame and share with detector + depth + preview; cache width/height/rotation.
+- Remove hot-loop allocations (depth `FloatArray` copy, output arrays, regex/formatting in the frame loop).
+- Coalesce/throttle the preview overlay (~5–8 FPS, smaller decode) and keep it off the inference path.
+
+**P2 — Adaptive scheduling & resource budget**
+- Detector highest priority on newest frame; depth on keyframes (1.5–2.5 s) or only when needed; cloud only on empty/low-confidence frames every 3–5 s.
+- Stop concurrent CPU oversubscription (thread budget, NNAPI/GPU delegate with CPU fallback); load only the models the selected mode needs.
+- Honest tiers: `Fast` (Lite0/ML Kit + keyframe depth), `Balanced` (Lite2 + depth ~1.5–2 s + selective cloud), `High Accuracy` (OV70/heavier at lower cadence + cloud verification).
+
+**P3 — Accuracy**
+- Correct/expand the ground-truth set (campus corridors, doors/glass doors, stairs, curbs, street, dark/blur, forks).
+- Replace centre-box logic with a projected **walking-corridor polygon**; estimate lateral offset in metres.
+- Harden `DepthCalibrator` (reject stairs/curb rows, horizon/pitch sanity), improve stairs/drop-off and distance fusion.
+- Fine-tune/quantize a lightweight blind-navigation detector (stairs/curbs/glass doors/drop-offs); cascade fast detector → selective heavy/cloud verifier.
+- Tune notification hysteresis, severity tiers, per-class thresholds, false-alert budget.
+
+**P4 — Fork / split-road (分叉路) detection**
+- **Feasible, but not a current model class.** Use three complementary signals:
+  1. **Cloud VLM** (semantic, latency ~0.5–5 s): extend the obstacle JSON to return `fork`/`branches`/`fork_conf`.
+  2. **Offline depth/topology heuristic** (new `ForkDetector`): blocked centre + open left/right corridor in the metric grid, confirmed over ≥2 depth frames.
+  3. **Future:** a small segmentation/path-topology model fine-tuned on campus fork clips (best real-time reliability, post-midterm).
+- Notification UX: cautious wording ("前方似乎有分叉路…"), left/right stereo beacons, one-shot per approach (20 s cooldown), never override urgent obstacle/drop-off alerts; optional `Fork / junction alerts` toggle and a manual `check_fork` command.
+
+### Implemented in this commit (2027-01-01)
+- **`ForkDetector`** (`kotlin/core`): pure-Kotlin offline fork heuristic from the calibrated 32×32 metric grid, with `ForkDetectorTest`.
+- **Cloud fork reporting**: obstacle VLM prompt now requests `fork`/`branches`/`fork_conf`; `ObstaclePolicy` parses them (`CloudObstacleParsed.isFork/forkBranches/forkConfidence`).
+- **Fork notification** in Obstacle Mode: local depth heuristic (≥2 consecutive frames) + cloud fork (≥0.6 confidence) → cautious speech + left/right stereo beacons, throttled and gated behind urgent alerts.
+- **Perf quick wins**: removed the per-frame `FloatArray` copy in `AndroidDepthEstimator`; increased depth keyframe cadence (`fast 1.8 s / balanced 1.5 s / high 1.2 s`); throttled preview decode (`540 px`, ~11 FPS).
+
+### Still to do (next)
+- [ ] Per-stage timing instrumentation + real arm64 phone benchmarks (`Fast`/`Balanced`/`High Accuracy`/`ML Kit`).
+- [ ] Lower obstacle stream resolution + shared frame decode/metadata + remaining hot-loop allocation cleanup.
+- [ ] Thread/delegate budget and adaptive depth/cloud scheduling.
+- [ ] Corrected/expanded accuracy dataset + walking-corridor polygon + detector fine-tune.
+- [ ] Validate `ForkDetector` thresholds on real forks (tune grid region/confidence, add cloud confirmation and settings toggle).
+
+---
+
+## 7. Daily-Tool Capture Fix, Voice Obstacle Hard Switch & Full-Screen Camera Page (2027-01-01)
+
+- **Capture loop fixes (Daily Tools + all capture commands):**
+  - Added `CaptureIssue.NO_CONTENT` with luma standard-deviation blank-frame detection in `AndroidImageProcessor.assessCaptureQuality()` / `classifyCaptureQuality()`. Empty, undecodable, or featureless placeholder frames are now treated as “no image captured”, never as “too blurry”.
+  - Rewrote the retry loop in `BlindHelperEntry.captureOrTestPhoto()`: capture failures no longer consume the single quality retry, a previously captured valid image is preserved if the retry fails, and generic capture failures are spoken instead of being silent.
+  - `captureGuidedDocumentPhoto()` now skips unusable stream frames before OCR/sharpness guidance, and `DocumentFramingMath`’s blur threshold (`5f`) matches the capture-quality acceptance threshold so it no longer coaches “hold steady” on frames the capture layer would accept.
+- **Voice hard switch to obstacle mode (EN + Cantonese):**
+  - Expanded `IntentParser` with explicit obstacle start/stop phrases (`switch to obstacle mode`, `turn on obstacle mode`, `walking mode`, `turn off obstacle mode`, `obstacle mode off`; `轉去障礙物模式`, `切換到障礙模式`, `開啟障礙物模式`, `進入避障模式`, `行路模式`, `停用障礙物模式`, `關閉避障模式`, etc.).
+  - Voice `OBSTACLE_START` now calls `switchToObstacleMode()`: cancels active speech/audio, stops Find-Object, waits out any pending stop, then starts obstacle mode immediately.
+- **New full-screen camera page (current page preserved):**
+  - Added `CameraAssistActivity` + `activity_camera_assist.xml`: full-frame camera input (`fitCenter`, never cropped), semi-transparent AI response overlay at the top, and a large `🎤 Voice Command` / `🎤 語音指令` button at the bottom. Reached from the new **Full-Screen Camera & Voice / 全螢幕鏡頭與語音** button on `MainActivity`.
+  - `CameraAssistActivity` owns its own simulator client/preview stream; `SimulatorGlassesClient` now lets explicit command streams preempt the idle preview stream, and `MainActivity` reconnects its client after returning from the new page.
+
+### 2027-01-01 — Full-screen camera page polish
+- **“OK Glass” auto-start:** `CameraAssistActivity` now runs the wake-word listener while open with `ok glass` / `okay glass` (plus the standard EN/YUE wake phrases). A wake match auto-starts the voice command flow, or directly executes any trailing command (`ok glass read text`); it pauses during TTS/commands and uses the same mic mutex as `AndroidSpeechRecognizer`.
+- **Refined bottom UI:** replaced the wide text button with a centered circular microphone button (`ImageButton` + `bg_voice_circle` + large `ic_mic`), added an “OK Glass” hint, and added four quick-access buttons (Describe, Read, Zoom, Obstacle toggle) with vector icons.
+- **Smoother preview UX:** preview stream raised to `HIGH` (15 fps), single-consumer conflated decode pipeline drops stale frames if the decoder is busy, and two stacked `ImageView`s cross-fade each new frame (130 ms) so camera motion looks fluid even if the background pipeline is occasionally slow.
+
+### 2027-01-01 — Light / Dark / Follow-Phone Theme
+- Added **Theme mode** setting in `SettingsActivity` (`Auto (follow phone)`, `Light`, `Dark`) persisted by `SettingsManager` as `blind_helper_theme_mode` (default `auto`).
+- Added `ThemeManager` + `BlindHelperApp` Application class to apply `AppCompatDelegate` night mode (`MODE_NIGHT_FOLLOW_SYSTEM` / `MODE_NIGHT_NO` / `MODE_NIGHT_YES`) before activities start; saving Settings applies the new mode immediately.
+- Added a full dark color palette in `values-night/colors.xml` and replaced hardcoded layout/drawable colors with theme-aware resources (`screen_background`, `text_primary`, `text_hint`, card/log strokes, banners, preview background, badges). Fixes invisible text when the phone is in dark mode (and when light mode is forced while the phone is dark), and keeps light mode working when the system is dark.
+
+### 2027-01-01 — Camera page: stop button, camera quality & Find quick action
+- **Stop / interrupt button:** the circular voice button now switches to a red stop button (`bg_stop_circle` + `ic_stop`) while the AI is processing or speaking (monitored via `entry.isSpeaking()` / `isListeningForVoice()`). Tapping it cancels the active action and interrupts TTS/audio; it returns to the microphone when idle.
+- **Camera tuning for smoother, sharper preview:** preview stream now requests `1280×960` at `VideoFrameRateTier.NATIVE` (30 fps on camera/video) instead of `640×480 @ HIGH`; `SimulatorGlassesClient` now supports resolution-aware ImageAnalysis binding and raises stream JPEG quality from `60` to `86`. The UI pipeline uses a conflated 30 fps decoder, no opaque black layers, no still-frame flash while the preview stream is live, and a short 55 ms cross-fade (avoiding ghosting/double-exposure).
+- **Find quick action:** added a fifth quick-access button `尋物` / `Find` with a search icon wired to `find_object`, alongside Describe / Read / Zoom / Obstacle.
+
+### 2027-01-01 — Full view page as launcher + battery optimizations
+- **Full-screen camera page is now the launcher (`MAIN/LAUNCHER`).** Top-right corner now has **Settings / 設定** (opens `SettingsActivity`) and **Debug / 調試** (opens the original `MainActivity` with auto-connect and its debug/simulator tools). `CameraAssistActivity` releases its camera client before opening the debug page and reconnects automatically on return; `MainActivity` pauses its wake-word listener while paused and reconnects when resumed.
+- **Battery optimizations:** normal preview lowered from `1280×960 @ 30 fps` to `1024×768 @ 15 fps` (stream JPEG 84) with ~15 fps UI updates and 55 ms cross-fade; automatic **low-power preview** (`PowerManager` power-save mode, charging check, or ≤20% battery) switches to `640×480 @ 8 fps` with animation disabled and slower UI updates. Preview/wake-word/decoder are all stopped on `onPause`, battery changes are monitored via a sticky `ACTION_BATTERY_CHANGED` receiver, and battery-saver mode skips per-frame cross-fade animation.
+
+### 2027-01-01 — Voice gender, unified UI/speech language, pointing & remaining diffs vs `40febdd`
+
+**SDK (`kotlin/core`, `kotlin/core-android`)**
+- **TTS voice preference:** [`Audio.kt`](../../kotlin/core/src/commonMain/kotlin/com/xgglass/core/Audio.kt) adds `AudioSource.Tts.voiceGender` (`"male"`/`"female"`). [`AndroidMultilingualTts.kt`](../../kotlin/core-android/src/main/java/com/xgglass/core/android/AndroidMultilingualTts.kt) infers voice gender from engine voice names (EN + Cantonese Google TTS codes such as `yud`/`yue`/`yuf` male, `jar`/`yuc` female, plus explicit `male`/`female` markers), picks the best installed local/female/male voice per locale, and caches gender alongside language. New `AndroidMultilingualTtsVoiceGenderTest` (3 tests). `SimulatorGlassesClient` forwards `voiceGender` to `AndroidMultilingualTts`.
+- **Fork detection:** new [`ForkDetector.kt`](../../kotlin/core/src/commonMain/kotlin/com/xgglass/core/ForkDetector.kt) + `ForkDetectorTest` (5 tests: two-side fork, single open branch, open corridor, uncalibrated/no grid, wall/drop-off suppression); [`ObstaclePolicy.kt`](../../kotlin/core/src/commonMain/kotlin/com/xgglass/core/ObstaclePolicy.kt) parses `fork` / `branches` / `fork_conf` (`CloudObstacleParsed.isFork/forkBranches/forkConfidence`), including safe responses.
+- **Capture quality:** [`ImageProcessingModels.kt`](../../kotlin/core/src/commonMain/kotlin/com/xgglass/core/ImageProcessingModels.kt) adds `CaptureIssue.NO_CONTENT` with optional `lumaStdDev`; `AndroidImageProcessor` computes luma standard deviation (blank/featureless frames → `NO_CONTENT`). [`DocumentFramingMath.kt`](../../kotlin/core/src/commonMain/kotlin/com/xgglass/core/DocumentFramingMath.kt) blur threshold aligned to `5f`.
+- **Voice intents:** [`IntentModels.kt`](../../kotlin/core/src/commonMain/kotlin/com/xgglass/core/IntentModels.kt) adds broad EN/Cantonese obstacle start/stop phrases (`switch to obstacle mode`, `walking mode`, `turn off obstacle mode`, `轉去障礙物模式`, `切換到障礙模式`, `停用障礙模式`, etc.); quiet mode still takes precedence. Tests added in `VisionAssistCoreTest.kt`.
+- **EXIF orientation:** [`VisionAiClient.kt`](../../kotlin/core-android/src/main/java/com/xgglass/core/android/VisionAiClient.kt) reads EXIF rotation and bakes upright orientation before resizing/upload/crop so Vision AI and crop coordinates match the display.
+- **Pointing targeting:** [`AndroidObjectLocator.kt`](../../kotlin/core-android/src/main/java/com/xgglass/core/android/AndroidObjectLocator.kt) refines the finger-pointing prompt and only accepts non-null Vision AI parses (falls through to on-device fallback). `BlindHelperEntry.runEnlargeView` now uses cloud-first pointing with on-device fallback for both pointing voice commands and the Enlarge button tap, logging the located box or center-crop fallback.
+- **Perf:** removed per-frame `FloatArray.copyOf()` in `AndroidDepthEstimator`; obstacle depth keyframe cadence changed to `fast 1.8 s / balanced 1.5 s / high_accuracy 1.2 s`.
+
+**App & Simulator (`samples/blind-helper`, `devices/device-simulator`)**
+- **Unified UI + speech language:** `SettingsActivity` language section now has one **Language (UI & Speech)** spinner (`en`/`zh`); `SettingsManager` keeps `blind_helper_ui_language` and `blind_helper_language` in sync (`zh` ↔ `yue`, `en` ↔ `en`) with a broad `isChineseLanguage()` normalizer, and `getLanguage()` derives speech language from UI language.
+- **Speech voice setting:** new `Speech Voice` (`female`/`male`, key `blind_helper_voice_gender`, default `female`) in Settings and `BlindHelperEntry` user settings; passed through direct simulator TTS, WAV synthesis, and direct `speakDirectly()`.
+- **Settings page refresh:** reorganized sections (Language & OCR, Appearance with **Theme mode**, Speech & Accessibility with voice gender, etc.), updated `activity_settings.xml`, `UiStrings.kt` (EN/中文), theme-aware colors; `values-night/themes.xml` removed (night palette in `values-night/colors.xml`), `values/themes.xml`/`colors.xml` and drawables (`bg_*`) use shared color resources.
+- **Debug page refresh:** `MainActivity` is now the Debug page reached from the launcher; top **Settings / Debug** tab bar, new **Full-Screen Camera & Voice** button, removed duplicated inline quick model spinners/status-badge probing (now on main camera page/settings), pauses wake-word listener in `onPause`, reconnects its simulator client after returning from `CameraAssistActivity`, preview decode throttled to `540 px` every `90 ms`. `activity_main.xml` rewritten to match; `AndroidManifest.xml` makes `CameraAssistActivity` the `MAIN/LAUNCHER` activity (`BlindHelperApp` set as `android:name`).
+- **Voice/capture plumbing in `BlindHelperEntry`:** `isListeningForVoice()` and `handleVoiceText()` (trailing command after “OK Glass”), capture retry rewrite with best-candidate selection and spoken generic failures, `captureOrTestPhoto` keeps a valid earlier photo if a retry fails, doc framing ignores `NO_CONTENT`/undecodable frames, `switchToObstacleMode()` hard switch, cloud+local fork alert wiring.
+- **Simulator camera:** explicit command/video streams now preempt an active idle preview stream; `ensureCameraUseCase` accepts requested resolution with cached bound dimensions; stream JPEG quality raised to `84`; dimensions reset on `disconnect()`.
+- **Build config:** `XG_SIM_VIDEO_PATH` reset to `""`.
+
+**New files added in this round:** `ForkDetector.kt`, `ForkDetectorTest.kt`, `AndroidMultilingualTtsVoiceGenderTest.kt`, `BlindHelperApp.kt`, `ThemeManager.kt`, `CameraAssistActivity.kt`, `activity_camera_assist.xml`, `values-night/colors.xml`, `res/color/tab_item_text.xml`, and new drawables (`bg_bottom_tab_item/pill`, `bg_overlay_button/panel`, `bg_quick_action`, `bg_safety_notice`, `bg_status_box`, `bg_stop_circle`, `bg_tab_segment`, `bg_voice_circle`, `ic_describe/find/mic/read_text/settings/stop/warning/zoom`).

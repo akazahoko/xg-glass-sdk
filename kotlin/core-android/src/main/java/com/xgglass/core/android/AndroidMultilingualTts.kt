@@ -30,8 +30,24 @@ object AndroidMultilingualTts {
     private val mutex = Mutex()
     private var lastSelectedEngine: TextToSpeech? = null
     private var lastSelectedTag: String? = null
+    private var lastSelectedGender: String? = null
     private var lastAllowZhFallback: Boolean = false
     private var lastSpeechRate: Float = 1.0f
+
+    // Android's Voice API does not expose gender; infer it from common engine voice names.
+    private val maleVoiceCodes = setOf(
+        // English (US / UK / IN / AU)
+        "end", "ene", "gbb", "gbd", "rjs", "iol", "iom", "tpd", "aub", "aud", "hid", "hie", "ptd",
+        // Cantonese (Google TTS yue-hk-x-*): yud / yue / yuf are male voices
+        "yud", "yue", "yuf",
+    )
+    private val femaleVoiceCodes = setOf(
+        // English (US / UK / IN / AU)
+        "ena", "enc", "gba", "gbc", "gbg", "fis", "sfg", "iob", "iog", "tpc", "tpf",
+        "aua", "auc", "hia", "hic", "cfn", "afs", "pte",
+        // Cantonese (Google TTS yue-hk-x-*): jar / yuc are female voices
+        "jar", "yuc",
+    )
 
     fun init(context: Context) {
         appContext = context.applicationContext
@@ -143,26 +159,89 @@ object AndroidMultilingualTts {
             it.startsWith("yue") || it.startsWith("zh-hk") || it.startsWith("zh-hant")
         } == true
 
+    private fun normalizeVoiceGender(raw: String?): String? = when (raw?.trim()?.lowercase()) {
+        "male", "m" -> "male"
+        "female", "f" -> "female"
+        else -> null
+    }
+
+    internal fun inferVoiceGenderFromName(rawName: String?): String? {
+        val name = rawName?.lowercase() ?: return null
+        val explicitFemale = Regex("female|woman|smtf\\d").containsMatchIn(name)
+        val explicitMale = name.contains("male") ||
+            Regex("(^|[^a-z])man([^a-z]|$)|smtm\\d").containsMatchIn(name)
+        if (explicitFemale) return "female"
+        if (explicitMale) return "male"
+        val code = Regex("-x-([a-z]{3})").find(name)?.groupValues?.getOrNull(1)
+        return when {
+            code != null && code in maleVoiceCodes -> "male"
+            code != null && code in femaleVoiceCodes -> "female"
+            else -> null
+        }
+    }
+
+    private fun voiceGenderOf(voice: Voice): String? = inferVoiceGenderFromName(voice.name)
+
+    private fun pickVoiceForGender(voices: List<Voice>, desiredGender: String?): Voice? {
+        if (desiredGender == null) return null
+        return voices
+            .filter { voiceGenderOf(it) == desiredGender }
+            .sortedWith(
+                compareBy<Voice> { it.isNetworkConnectionRequired }
+                    .thenByDescending { it.quality }
+            )
+            .firstOrNull()
+    }
+
+    private fun installedVoices(engine: TextToSpeech): List<Voice> =
+        runCatching { engine.voices }.getOrNull().orEmpty()
+            .filter {
+                it.features?.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED) != true
+            }
+
     private fun selectVoice(
         engine: TextToSpeech,
         languageTag: String?,
         allowZhFallback: Boolean = false,
+        voiceGender: String? = null,
     ): Pair<Boolean, String> {
+        val desiredGender = normalizeVoiceGender(voiceGender)
         val cantonese = isCantoneseTag(languageTag)
         if (!cantonese) {
             val normalizedTag = when {
                 languageTag.isNullOrBlank() || languageTag.equals("en", ignoreCase = true) -> "en-US"
                 else -> languageTag
             }
-            val result = engine.setLanguage(Locale.forLanguageTag(normalizedTag))
-            return (result >= TextToSpeech.LANG_AVAILABLE) to normalizedTag
+            val locale = Locale.forLanguageTag(normalizedTag)
+            val result = engine.setLanguage(locale)
+            if (result < TextToSpeech.LANG_AVAILABLE) return false to normalizedTag
+            if (desiredGender != null) {
+                val voices = installedVoices(engine)
+                val exactLocale = voices.filter {
+                    it.locale.language.equals(locale.language, ignoreCase = true) &&
+                        (locale.country.isBlank() ||
+                            it.locale.country.equals(locale.country, ignoreCase = true))
+                }
+                val sameLanguage = voices.filter {
+                    it.locale.language.equals(locale.language, ignoreCase = true)
+                }
+                val matched = pickVoiceForGender(exactLocale, desiredGender)
+                    ?: pickVoiceForGender(sameLanguage, desiredGender)
+                if (matched != null) {
+                    runCatching { engine.voice = matched }
+                }
+            }
+            return true to normalizedTag
         }
-        val voices = runCatching { engine.voices }.getOrNull().orEmpty()
-        val matched = voices
-            .filter { isCantoneseVoice(it) &&
-                it.features?.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED) != true }
-            .sortedByDescending { !it.isNetworkConnectionRequired }
+        val voices = installedVoices(engine).filter { isCantoneseVoice(it) }
+        val matchedByGender = pickVoiceForGender(voices, desiredGender)
+        val fallback = voices
+            .sortedWith(
+                compareBy<Voice> { it.isNetworkConnectionRequired }
+                    .thenByDescending { it.quality }
+            )
             .firstOrNull()
+        val matched = matchedByGender ?: fallback
         if (matched != null) {
             if (runCatching { engine.voice = matched }.isSuccess) {
                 return true to matched.locale.toLanguageTag()
@@ -190,28 +269,33 @@ object AndroidMultilingualTts {
     suspend fun synthesizeToWav(
         text: String,
         languageTag: String? = null,
+        voiceGender: String? = null,
     ): Result<SynthesisResult> = mutex.withLock {
         val ctx = appContext
             ?: return@withLock Result.failure(IllegalStateException("AndroidMultilingualTts.init(context) was not called"))
         try {
             val engine = ensureEngine()
+            val desiredGender = normalizeVoiceGender(voiceGender)
             val (available, voiceDescription) = if (
                 engine === lastSelectedEngine &&
                 lastSelectedTag == languageTag &&
+                lastSelectedGender == desiredGender &&
                 !lastAllowZhFallback
             ) {
                 true to (lastSelectedTag ?: "en-US")
             } else {
                 withContext(Dispatchers.Main) {
-                    selectVoice(engine, languageTag)
+                    selectVoice(engine, languageTag, voiceGender = voiceGender)
                 }.also { (ok, desc) ->
                     if (ok) {
                         lastSelectedEngine = engine
                         lastSelectedTag = languageTag
+                        lastSelectedGender = desiredGender
                         lastAllowZhFallback = false
                     } else {
                         lastSelectedEngine = null
                         lastSelectedTag = null
+                        lastSelectedGender = null
                     }
                     if (ok && desc.isNotBlank()) Unit
                 }
@@ -282,6 +366,7 @@ object AndroidMultilingualTts {
         text: String,
         languageTag: String? = null,
         speechRate: Float = 1.0f,
+        voiceGender: String? = null,
     ): Result<String> =
         mutex.withLock {
             var startedEngine: TextToSpeech? = null
@@ -290,23 +375,32 @@ object AndroidMultilingualTts {
                 val engine = ensureEngine()
                 startedEngine = engine
                 val engineChanged = engine !== lastSelectedEngine
+                val desiredGender = normalizeVoiceGender(voiceGender)
                 val (available, description) = if (
                     !engineChanged &&
                     lastSelectedTag == languageTag &&
+                    lastSelectedGender == desiredGender &&
                     lastAllowZhFallback
                 ) {
                     true to (lastSelectedTag ?: "en-US")
                 } else {
                     withContext(Dispatchers.Main) {
-                        selectVoice(engine, languageTag, allowZhFallback = true)
+                        selectVoice(
+                            engine,
+                            languageTag,
+                            allowZhFallback = true,
+                            voiceGender = voiceGender,
+                        )
                     }.also { (ok, _) ->
                         if (ok) {
                             lastSelectedEngine = engine
                             lastSelectedTag = languageTag
+                            lastSelectedGender = desiredGender
                             lastAllowZhFallback = true
                         } else {
                             lastSelectedEngine = null
                             lastSelectedTag = null
+                            lastSelectedGender = null
                         }
                     }
                 }

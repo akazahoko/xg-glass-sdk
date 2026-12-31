@@ -2,6 +2,7 @@ package com.xgglass.core.android
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.util.Base64
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
@@ -39,10 +40,20 @@ object VisionAiClient {
         quality: Int = 75,
         skipIfUnderBytes: Int = 120_000,
     ): ByteArray {
-        val original = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size)
+        val decoded = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size)
             ?: return jpegBytes
+        val rotationDeg = AndroidImageProcessor.readExifRotationDegrees(jpegBytes)
+        val original = if (rotationDeg != 0) {
+            val matrix = Matrix().apply { postRotate(rotationDeg.toFloat()) }
+            Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+                .also { if (it !== decoded) decoded.recycle() }
+        } else {
+            decoded
+        }
         return try {
-            if (original.width <= maxWidth && jpegBytes.size <= skipIfUnderBytes) {
+            // Never forward an EXIF-rotated JPEG untouched: Vision AI and crop coordinates
+            // must use the same upright orientation as AndroidImageProcessor.
+            if (rotationDeg == 0 && original.width <= maxWidth && jpegBytes.size <= skipIfUnderBytes) {
                 jpegBytes
             } else {
                 val scale = maxWidth.toFloat() / original.width.coerceAtLeast(1).toFloat()
@@ -57,7 +68,9 @@ object VisionAiClient {
                     val out = ByteArrayOutputStream()
                     scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
                     val compressed = out.toByteArray()
-                    if (compressed.isNotEmpty() && compressed.size < jpegBytes.size) {
+                    if (compressed.isNotEmpty() &&
+                        (rotationDeg != 0 || compressed.size < jpegBytes.size)
+                    ) {
                         compressed
                     } else {
                         jpegBytes

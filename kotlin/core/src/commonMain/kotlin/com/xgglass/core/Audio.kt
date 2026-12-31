@@ -34,6 +34,8 @@ sealed class AudioSource {
     data class Tts(
         val text: String,
         val languageTag: String? = null,
+        /** Preferred voice gender: "male" or "female" (best-effort, engine dependent). */
+        val voiceGender: String? = null,
     ) : AudioSource()
 
     /**

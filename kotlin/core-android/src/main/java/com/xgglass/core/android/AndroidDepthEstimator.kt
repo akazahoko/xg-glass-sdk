@@ -192,7 +192,7 @@ object AndroidDepthEstimator {
                 val floats = depthArray?.takeIf { it.size == numElements }
                     ?: FloatArray(numElements).also { depthArray = it }
                 outBuf.asFloatBuffer().get(floats)
-                Triple(floats.copyOf(), width, height)
+                Triple(floats, width, height)
             }
 
             val latencyMs = System.currentTimeMillis() - startMs

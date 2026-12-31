@@ -20,7 +20,7 @@ object AndroidObjectLocator {
         "You are a precise object grounding assistant. Locate the requested object in the image and respond with ONLY raw JSON, no markdown or extra text. Use normalized coordinates from 0 to 1000 in [ymin, xmin, ymax, xmax] order: {\"found\":true,\"label\":\"<name>\",\"box\":[ymin,xmin,ymax,xmax]}. If not clearly visible, reply ONLY {\"found\":false}."
 
     private const val POINTER_SYSTEM_PROMPT =
-        "You are a precise pointing-gesture grounding assistant. Look for a human hand or finger pointing at an object, sign, or menu item in this image. Return the bounding box of what the finger is pointing AT (not the hand itself) as ONLY raw JSON with no markdown, using normalized coordinates 0 to 1000 in [ymin, xmin, ymax, xmax] order: {\"found\":true,\"label\":\"<short name>\",\"box\":[ymin,xmin,ymax,xmax]}. If no pointing finger is visible, reply ONLY {\"found\":false}."
+        "You are a precise finger-pointing target grounding assistant. Find the human hand/finger in this image and identify the object, sign, text, or area the fingertip is pointing AT (not the hand itself). Return a tight bounding box around that pointed target as ONLY raw JSON with no markdown, using normalized coordinates 0 to 1000 in [ymin, xmin, ymax, xmax] order: {\"found\":true,\"label\":\"<short name>\",\"box\":[ymin,xmin,ymax,xmax]}. The box must cover the pointed object/area, not the finger or hand. If no pointing finger/hand is visible, reply ONLY {\"found\":false}."
 
     suspend fun locate(
         jpegBytes: ByteArray,
@@ -127,7 +127,8 @@ object AndroidObjectLocator {
                     maxWidth = 800,
                 )
                 aiRes.onSuccess { res ->
-                    return Result.success(ObjectLocatorParser.parseVisionAiResponse(res.text, "pointed area"))
+                    val parsed = ObjectLocatorParser.parseVisionAiResponse(res.text, "pointed area")
+                    if (parsed != null) return Result.success(parsed)
                 }
                 if (aiRes.exceptionOrNull() is CancellationException) {
                     throw aiRes.exceptionOrNull() as CancellationException
@@ -160,7 +161,8 @@ object AndroidObjectLocator {
                     maxWidth = 800,
                 )
                 aiRes.onSuccess { res ->
-                    return Result.success(ObjectLocatorParser.parseVisionAiResponse(res.text, "pointed area"))
+                    val parsed = ObjectLocatorParser.parseVisionAiResponse(res.text, "pointed area")
+                    if (parsed != null) return Result.success(parsed)
                 }
                 if (aiRes.exceptionOrNull() is CancellationException) {
                     throw aiRes.exceptionOrNull() as CancellationException

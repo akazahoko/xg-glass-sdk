@@ -105,7 +105,7 @@ object UiStrings {
     // ---------------------------------------------------------------------
     // MainActivity
     // ---------------------------------------------------------------------
-    fun appTitle(zh: Boolean): String = if (zh) "視障助手" else "Blind Helper"
+    fun appTitle(zh: Boolean): String = if (zh) "視障助手（調試）" else "Blind Helper (Debug)"
 
     /** Displays the target language to switch TO: "中文" when English, "EN" when Chinese. */
     fun uiLangToggleLabel(zh: Boolean): String = if (zh) "EN" else "中文"
@@ -176,6 +176,113 @@ object UiStrings {
         "Connected — waiting for camera frame..."
     }
 
+    fun openCameraPageButton(zh: Boolean): String = if (zh) {
+        "返回鏡頭主頁"
+    } else {
+        "Back to Camera"
+    }
+
+    fun openCameraPageDesc(zh: Boolean): String = if (zh) {
+        "返回全螢幕鏡頭主頁"
+    } else {
+        "Return to the full-screen camera page"
+    }
+
+    fun cameraPageTitle(zh: Boolean): String = if (zh) "鏡頭與語音助手" else "Camera & Voice"
+    fun cameraPageSettings(zh: Boolean): String = if (zh) "設定" else "Settings"
+    fun cameraPageSettingsDesc(zh: Boolean): String = if (zh) "開啟設定頁面" else "Open Settings"
+    fun cameraPageDebug(zh: Boolean): String = if (zh) "調試" else "Debug"
+    fun tabSettings(zh: Boolean): String = if (zh) "設定" else "Settings"
+    fun tabDebug(zh: Boolean): String = if (zh) "調試" else "Debug"
+    fun tabSettingsDesc(zh: Boolean): String = if (zh) "切換至設定頁面" else "Switch to Settings"
+    fun tabDebugDesc(zh: Boolean): String = if (zh) "切換至調試頁面" else "Switch to Debug page"
+    fun cameraPageDebugDesc(zh: Boolean): String = if (zh) {
+        "開啟原本主頁面（連接、狀態及調試工具）"
+    } else {
+        "Open the original main page with connection, status and debug tools"
+    }
+
+    fun cameraPageBack(zh: Boolean): String = if (zh) "返回" else "Back"
+    fun cameraPageBackDesc(zh: Boolean): String = if (zh) "返回主頁面" else "Return to the main page"
+    fun cameraPageAiPlaceholder(zh: Boolean): String = if (zh) {
+        "點擊下方語音按鈕並說話。"
+    } else {
+        "Tap the voice button below and speak."
+    }
+
+    fun cameraPageVoiceButton(zh: Boolean): String = if (zh) "語音指令" else "Voice Command"
+    fun cameraPageVoiceButtonDesc(zh: Boolean): String = if (zh) {
+        "語音指令按鈕：點擊開始說話"
+    } else {
+        "Voice command button: tap to speak"
+    }
+
+    fun cameraOkGlassHint(zh: Boolean): String = if (zh) {
+        "講「OK Glass」即可開始"
+    } else {
+        "Say “OK Glass” to start"
+    }
+
+    fun cameraPageStopResponse(zh: Boolean): String = if (zh) "停止 AI 回應" else "Stop AI response"
+    fun cameraPageStopResponseDesc(zh: Boolean): String = if (zh) {
+        "紅色停止按鈕：停止目前 AI 回應及朗讀"
+    } else {
+        "Red stop button: stop the current AI response and speech"
+    }
+
+    fun cameraQuickDescribe(zh: Boolean): String = if (zh) "描述" else "Describe"
+    fun cameraQuickFind(zh: Boolean): String = if (zh) "尋物" else "Find"
+    fun cameraQuickFindDesc(zh: Boolean): String = if (zh) "快速尋找物件" else "Quick action: find an object"
+    fun cameraQuickRead(zh: Boolean): String = if (zh) "讀字" else "Read"
+    fun cameraQuickEnlarge(zh: Boolean): String = if (zh) "放大" else "Zoom"
+    fun cameraQuickObstacle(active: Boolean, zh: Boolean): String = when {
+        zh && active -> "停避障"
+        zh -> "避障"
+        active -> "Stop"
+        else -> "Obstacle"
+    }
+
+    fun cameraQuickDescribeDesc(zh: Boolean): String = if (zh) "快速描述眼前環境" else "Quick action: describe scene"
+    fun cameraQuickReadDesc(zh: Boolean): String = if (zh) "快速朗讀文字" else "Quick action: read text"
+    fun cameraQuickEnlargeDesc(zh: Boolean): String = if (zh) "快速放大畫面" else "Quick action: enlarge view"
+    fun cameraQuickObstacleDesc(active: Boolean, zh: Boolean): String = if (zh) {
+        if (active) "快速停止障礙物偵測" else "快速啟動障礙物偵測"
+    } else {
+        if (active) "Quick action: stop obstacle mode" else "Quick action: start obstacle mode"
+    }
+
+    fun cameraPageVoiceBusy(zh: Boolean): String = if (zh) "正在聆聽…" else "Listening…"
+    fun cameraPageConnecting(zh: Boolean): String = if (zh) "正在連接鏡頭…" else "Connecting camera…"
+    fun cameraPageNotConnected(zh: Boolean): String = if (zh) {
+        "鏡頭未連接，請再試一次。"
+    } else {
+        "Camera is not connected. Please try again."
+    }
+
+    fun cameraPageVoiceFailed(zh: Boolean): String = if (zh) {
+        "語音指令失敗，請再試一次。"
+    } else {
+        "Voice command failed. Please try again."
+    }
+
+    fun cameraPagePreviewDesc(zh: Boolean): String = if (zh) {
+        "全螢幕即時相機畫面"
+    } else {
+        "Full-screen live camera view"
+    }
+
+    fun cameraEnlargedResultDesc(zh: Boolean): String = if (zh) {
+        "放大影像，點一下關閉"
+    } else {
+        "Enlarged view, tap to close"
+    }
+
+    fun cameraPageAiResponseDesc(zh: Boolean): String = if (zh) {
+        "AI 回應（半透明覆蓋層）"
+    } else {
+        "AI response (semi-transparent overlay)"
+    }
+
     fun previewLiveDesc(zh: Boolean): String = if (zh) "即時相機預覽" else "Live camera preview"
     fun previewTestPhotoDesc(zh: Boolean): String = if (zh) "測試相片預覽" else "Test photo preview"
     fun previewEmptyDesc(zh: Boolean): String = if (zh) "未載入影像" else "No image loaded"
@@ -199,7 +306,7 @@ object UiStrings {
         "Image shown by the glasses app"
     }
 
-    fun toolsAndSettingsTitle(zh: Boolean): String = if (zh) "工具與設定" else "Tools & settings"
+    fun toolsAndSettingsTitle(zh: Boolean): String = if (zh) "調試工具" else "Debug tools"
     fun settingsButton(zh: Boolean): String = if (zh) "設定" else "Settings"
     fun settingsButtonDesc(zh: Boolean): String = if (zh) "開啟視障助手設定" else "Open Blind Helper settings"
 
@@ -248,7 +355,7 @@ object UiStrings {
     // SettingsActivity
     // ---------------------------------------------------------------------
     fun settingsTitle(zh: Boolean): String = if (zh) "設定" else "Settings"
-    fun deviceSectionTitle(zh: Boolean): String = if (zh) "裝置" else "DEVICE"
+    fun deviceSectionTitle(zh: Boolean): String = if (zh) "連線與裝置" else "Connection & Device"
     fun targetDeviceDesc(zh: Boolean): String = if (zh) "目標眼鏡裝置" else "Target glasses device"
     fun rayNeoIpHint(zh: Boolean): String = if (zh) "RayNeo IP（供連接／安裝使用）" else "RayNeo IP (for connect/install)"
     fun rokidConfigTitle(zh: Boolean): String = if (zh) "ROKID 設定" else "ROKID CONFIGURATION"
@@ -257,9 +364,46 @@ object UiStrings {
     fun noFileSelected(zh: Boolean): String = if (zh) "未選擇檔案" else "No file selected"
     fun clientSecretHint(zh: Boolean): String = if (zh) "用戶端密鑰" else "Client Secret"
 
-    fun aiApiSectionTitle(zh: Boolean): String = if (zh) "AI API" else "AI API"
+    fun aiApiSectionTitle(zh: Boolean): String = if (zh) "AI 與語言" else "AI & Language"
     fun apiUrlHint(zh: Boolean): String = if (zh) "API 網址" else "API URL"
     fun apiKeyHint(zh: Boolean): String = if (zh) "API 金鑰" else "API Key"
+    fun apiSaveButton(zh: Boolean): String = if (zh) "儲存 API 設定" else "Save API"
+    fun apiSaveDesc(zh: Boolean): String = if (zh) {
+        "儲存 AI API 網址及金鑰並檢查連線"
+    } else {
+        "Save AI API URL and key and check connectivity"
+    }
+    fun apiStatusNotChecked(zh: Boolean): String = if (zh) {
+        "API 狀態：尚未檢查（點擊「儲存 API 設定」以測試）"
+    } else {
+        "API status: not checked (tap Save API to test)"
+    }
+    fun apiStatusMissing(zh: Boolean): String = if (zh) {
+        "API 狀態：缺少 API 網址或金鑰"
+    } else {
+        "API status: missing API URL or API key"
+    }
+    fun apiStatusChecking(zh: Boolean): String = if (zh) {
+        "API 狀態：正在檢查連線..."
+    } else {
+        "API status: checking connectivity..."
+    }
+    fun apiStatusOnline(zh: Boolean, httpCode: Int): String = if (zh) {
+        "API 狀態：在線（HTTP $httpCode）"
+    } else {
+        "API status: online (HTTP $httpCode)"
+    }
+    fun apiStatusOfflineHttp(zh: Boolean, httpCode: Int): String = if (zh) {
+        "API 狀態：離線（HTTP $httpCode），請檢查網址、金鑰或網絡"
+    } else {
+        "API status: offline (HTTP $httpCode). Check URL, key, or network."
+    }
+    fun apiStatusOfflineError(zh: Boolean, message: String): String = if (zh) {
+        "API 狀態：離線（$message）"
+    } else {
+        "API status: offline ($message)"
+    }
+    fun toastApiSettingsSaved(zh: Boolean): String = if (zh) "已儲存 API 設定" else "API settings saved"
     fun modelHeader(zh: Boolean): String = if (zh) "模型" else "Model"
     fun aiModelSpinnerDesc(zh: Boolean): String = if (zh) "AI 視覺模型" else "AI vision model"
     fun customModelHint(zh: Boolean): String = if (zh) {
@@ -268,14 +412,40 @@ object UiStrings {
         "Custom model ID (e.g. gemini-3.8-flash)"
     }
 
-    fun languageSectionTitle(zh: Boolean): String = if (zh) "語言" else "LANGUAGE"
-    fun uiLanguageLabel(zh: Boolean): String = if (zh) "介面語言" else "UI Language / 介面語言"
-    fun uiLanguageSpinnerDesc(zh: Boolean): String = if (zh) "應用程式介面語言" else "App interface language"
-    fun speechLanguageLabel(zh: Boolean): String = if (zh) "語音及 AI 回應語言" else "Speech / AI Language"
-    fun speechLanguageSpinnerDesc(zh: Boolean): String = if (zh) "回應語言" else "Response language"
+    fun languageSectionTitle(zh: Boolean): String = if (zh) "語言與文字辨識" else "LANGUAGE & OCR"
+    fun uiLanguageLabel(zh: Boolean): String = if (zh) "語言（介面及語音）" else "Language (UI & Speech)"
+    fun uiLanguageSpinnerDesc(zh: Boolean): String = if (zh) {
+        "應用程式介面及語音語言"
+    } else {
+        "App interface and speech language"
+    }
     fun ocrModelLabel(zh: Boolean): String = if (zh) "文字辨識 (OCR) 模型" else "OCR Model"
     fun ocrModelSpinnerDesc(zh: Boolean): String = if (zh) "文字辨識 OCR 模型" else "Text recognition OCR model"
 
+    fun appearanceSectionTitle(zh: Boolean): String = if (zh) "外觀" else "Appearance"
+    fun themeModeLabel(zh: Boolean): String = if (zh) "主題模式" else "Theme mode"
+    fun themeModeSpinnerDesc(zh: Boolean): String = if (zh) "應用程式主題模式" else "App theme mode"
+    fun themeModeHint(zh: Boolean): String = if (zh) {
+        "自動會跟隨手機的淺色／深色模式設定。"
+    } else {
+        "Auto follows your phone's light/dark mode setting."
+    }
+
+    fun themeModeOptions(zh: Boolean): List<Pair<String, String>> = if (zh) {
+        listOf(
+            "自動（跟隨手機）" to "auto",
+            "淺色" to "light",
+            "深色" to "dark",
+        )
+    } else {
+        listOf(
+            "Auto (follow phone)" to "auto",
+            "Light" to "light",
+            "Dark" to "dark",
+        )
+    }
+
+    fun visionSectionTitle(zh: Boolean): String = if (zh) "視覺與障礙物偵測" else "Vision & Obstacle Detection"
     fun detectionModelSectionTitle(zh: Boolean): String = if (zh) "物件偵測模型" else "DETECTION MODEL"
     fun detectionModelSpinnerDesc(zh: Boolean): String = if (zh) "物件偵測模型" else "Object detection model"
 
@@ -331,7 +501,7 @@ object UiStrings {
         "Automatically listens for wake phrase when connected and pauses while speaking."
     }
 
-    fun accessibilitySectionTitle(zh: Boolean): String = if (zh) "無障礙與音訊" else "ACCESSIBILITY & AUDIO"
+    fun accessibilitySectionTitle(zh: Boolean): String = if (zh) "語音與無障礙" else "Speech & Accessibility"
     fun speechSpeedHeader(zh: Boolean): String = if (zh) "語速" else "SPEECH SPEED"
     fun speechSpeedDesc(zh: Boolean): String = if (zh) {
         "語速（0.8x 至 2.0x）"
@@ -339,6 +509,8 @@ object UiStrings {
         "Speech speed from 0.8x to 2.0x"
     }
 
+    fun voiceGenderTitle(zh: Boolean): String = if (zh) "語音聲音" else "SPEECH VOICE"
+    fun voiceGenderSpinnerDesc(zh: Boolean): String = if (zh) "語音聲音性別" else "Speech voice gender"
     fun verbosityHeader(zh: Boolean): String = if (zh) "回應詳細程度" else "RESPONSE DETAIL"
     fun verbositySpinnerDesc(zh: Boolean): String = if (zh) "回應詳細程度" else "Response verbosity level"
 
@@ -366,7 +538,7 @@ object UiStrings {
         "Audio document framing guide (before Read Text, Banknote, Expiry)"
     }
 
-    fun safetyPowerSectionTitle(zh: Boolean): String = if (zh) "安全與省電" else "SAFETY & POWER"
+    fun safetyPowerSectionTitle(zh: Boolean): String = if (zh) "安全、省電與相機" else "Safety, Power & Camera"
 
     fun swOfflineFallback(zh: Boolean): String = if (zh) {
         "自動離線後備（斷網時改用裝置端偵測及 OCR）"
@@ -422,7 +594,7 @@ object UiStrings {
         "Enter minus 30 to 30 degrees to adjust camera mount tilt relative to the motion sensor"
     }
 
-    fun backendSectionTitle(zh: Boolean): String = if (zh) "後端狀態" else "BACKEND"
+    fun backendSectionTitle(zh: Boolean): String = if (zh) "後端狀態" else "BACKEND STATUS"
     fun saveSettingsButton(zh: Boolean): String = if (zh) "儲存設定" else "Save Settings"
     fun saveSettingsDesc(zh: Boolean): String = if (zh) {
         "儲存所有視障助手設定"
@@ -485,15 +657,15 @@ object UiStrings {
         (if (zh) "自訂" else "Custom") to "Custom",
     )
 
-    fun languageOptions(zh: Boolean): List<Pair<String, String>> = if (zh) {
+    fun voiceGenderOptions(zh: Boolean): List<Pair<String, String>> = if (zh) {
         listOf(
-            "en（英文）" to "en",
-            "yue（廣東話）" to "yue",
+            "女聲" to "female",
+            "男聲" to "male",
         )
     } else {
         listOf(
-            "en (English)" to "en",
-            "yue (Cantonese)" to "yue",
+            "Female" to "female",
+            "Male" to "male",
         )
     }
 

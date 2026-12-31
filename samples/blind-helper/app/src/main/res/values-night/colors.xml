@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Material 3 inspired dark color scheme -->
+    <color name="brand_primary">#A6C8FF</color>
+    <color name="brand_primary_dark">#85B6F5</color>
+    <color name="brand_secondary">#80D5C8</color>
+    <color name="on_primary">#003258</color>
+    <color name="status_bar">#0B1220</color>
+
+    <color name="screen_background">#101418</color>
+    <color name="card_background">#1A1F24</color>
+    <color name="card_stroke">#3B434B</color>
+    <color name="section_header_background">#1E3348</color>
+    <color name="section_header_pressed">#28445E</color>
+    <color name="section_header_stroke">#31506C</color>
+    <color name="section_header_stroke_pressed">#456A8A</color>
+    <color name="log_background">#14191E</color>
+    <color name="log_stroke">#354049</color>
+
+    <color name="text_primary">#E2E6EB</color>
+    <color name="text_secondary">#B9C0C8</color>
+    <color name="text_hint">#9AA3AC</color>
+
+    <color name="button_background">#173A57</color>
+    <color name="button_stroke">#6EA7E0</color>
+    <color name="button_text">#D6E7FF</color>
+
+    <color name="toolbar_background">#0E2438</color>
+    <color name="safety_banner_background">#3A2F17</color>
+    <color name="safety_banner_text">#FFDF9E</color>
+    <color name="test_photo_banner_background">#3A2618</color>
+    <color name="test_photo_banner_text">#FFB68A</color>
+    <color name="test_photo_action_text">#A6C8FF</color>
+    <color name="preview_background">#1B2228</color>
+    <color name="preview_placeholder_text">#B9C0C8</color>
+    <color name="badge_neutral_background">#1B3A2D</color>
+    <color name="badge_neutral_text">#9BE2BC</color>
+
+    <color name="log_default">#D7DEE4</color>
+    <color name="log_timestamp">#90A4AE</color>
+    <color name="log_info">#A6C8FF</color>
+    <color name="log_success">#8BD8A8</color>
+    <color name="log_warning">#FFB95A</color>
+    <color name="log_error">#FFB4AB</color>
+
+    <!-- API status surfaces -->
+    <color name="api_status_neutral_background">#252C33</color>
+    <color name="api_status_neutral_text">#C6CDD5</color>
+    <color name="api_status_checking_background">#143A5A</color>
+    <color name="api_status_checking_text">#D1E4FF</color>
+    <color name="api_status_online_background">#1B3A2D</color>
+    <color name="api_status_online_text">#9BE2BC</color>
+    <color name="api_status_offline_background">#4A1E1D</color>
+    <color name="api_status_offline_text">#FFDAD6</color>
+    <color name="api_status_missing_background">#3E3017</color>
+    <color name="api_status_missing_text">#FFE1A0</color>
+
+    <!-- Bottom pill tab bar -->
+    <color name="tab_bar_background">#1D2329</color>
+    <color name="tab_bar_stroke">#4A535C</color>
+    <color name="tab_selected_background">#1E3A55</color>
+    <color name="tab_selected_text">#D6E7FF</color>
+    <color name="tab_unselected_text">#B9C0C8</color>
+</resources>

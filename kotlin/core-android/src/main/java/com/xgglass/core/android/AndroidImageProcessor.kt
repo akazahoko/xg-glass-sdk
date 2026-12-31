@@ -181,6 +181,12 @@ object AndroidImageProcessor {
                 sumLuma += y
             }
             val meanLuma = (sumLuma / pixels.size).toFloat()
+            var sumSqDev = 0.0
+            for (y in luma) {
+                val d = y - meanLuma
+                sumSqDev += d * d
+            }
+            val lumaStdDev = kotlin.math.sqrt(sumSqDev / luma.size).toFloat()
 
             var gradSum = 0.0
             var gradCount = 0
@@ -196,7 +202,11 @@ object AndroidImageProcessor {
                 }
             }
             val sharpness = if (gradCount > 0) (gradSum / gradCount).toFloat() else 0f
-            classifyCaptureQuality(meanLuma = meanLuma, sharpnessScore = sharpness)
+            classifyCaptureQuality(
+                meanLuma = meanLuma,
+                sharpnessScore = sharpness,
+                lumaStdDev = lumaStdDev,
+            )
         } finally {
             bitmap.recycle()
         }

@@ -101,6 +101,7 @@ enum class CaptureIssue {
     TOO_DARK,
     OVEREXPOSED,
     TOO_BLURRY,
+    NO_CONTENT,
 }
 
 data class CaptureQuality(
@@ -111,10 +112,15 @@ data class CaptureQuality(
     val isAcceptable: Boolean get() = issue == CaptureIssue.OK
 }
 
-fun classifyCaptureQuality(meanLuma: Float, sharpnessScore: Float): CaptureQuality {
+fun classifyCaptureQuality(
+    meanLuma: Float,
+    sharpnessScore: Float,
+    lumaStdDev: Float? = null,
+): CaptureQuality {
     val issue = when {
         meanLuma < 18f -> CaptureIssue.TOO_DARK
         meanLuma > 246f -> CaptureIssue.OVEREXPOSED
+        lumaStdDev != null && lumaStdDev < 1.0f -> CaptureIssue.NO_CONTENT
         sharpnessScore < 5.0f -> CaptureIssue.TOO_BLURRY
         else -> CaptureIssue.OK
     }

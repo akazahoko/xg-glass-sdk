@@ -31,6 +31,7 @@
 
     <!-- Holds developer secrets (encrypted); no user data worth backing up. -->
     <application
+        android:name=".BlindHelperApp"
         android:allowBackup="false"
         android:label="Blind Helper"
         android:supportsRtl="true"
@@ -55,13 +56,18 @@
             android:theme="@style/Theme.XgGlassApp"
             android:exported="false" />
         <activity
-            android:name=".MainActivity"
+            android:name=".CameraAssistActivity"
             android:theme="@style/Theme.XgGlassApp"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+        </activity>
+        <activity
+            android:name=".MainActivity"
+            android:theme="@style/Theme.XgGlassApp"
+            android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />

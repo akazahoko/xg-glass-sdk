@@ -79,16 +79,45 @@ class SettingsManager(private val context: Context) {
 
     fun setUiLanguage(lang: String) {
         val normalized = if (lang.trim().equals("zh", ignoreCase = true)) "zh" else "en"
-        sharedPreferences.edit().putString(UI_LANGUAGE, normalized).apply()
+        val speechLanguage = if (normalized == "zh") "yue" else "en"
+        sharedPreferences.edit()
+            .putString(UI_LANGUAGE, normalized)
+            .putString(LANGUAGE, speechLanguage)
+            .apply()
     }
 
-    fun getLanguage(): String {
-        return sharedPreferences.getString("blind_helper_language", DEFAULT_LANGUAGE)
-            ?: DEFAULT_LANGUAGE
+    fun getThemeMode(): String {
+        val raw = sharedPreferences.getString(THEME_MODE, DEFAULT_THEME_MODE)
+            ?.trim()
+            ?.lowercase(Locale.ROOT)
+        return when (raw) {
+            "light", "dark" -> raw
+            else -> "auto"
+        }
     }
+
+    fun setThemeMode(mode: String) {
+        val normalized = when (mode.trim().lowercase(Locale.ROOT)) {
+            "light" -> "light"
+            "dark" -> "dark"
+            else -> "auto"
+        }
+        sharedPreferences.edit().putString(THEME_MODE, normalized).apply()
+    }
+
+    /**
+     * Speech / AI language is unified with the UI language: Chinese UI uses Cantonese
+     * (Traditional Chinese) speech and English UI uses English speech.
+     */
+    fun getLanguage(): String = if (getUiLanguage() == "zh") "yue" else "en"
 
     fun setLanguage(language: String) {
-        sharedPreferences.edit().putString("blind_helper_language", language).apply()
+        val normalized = if (isChineseLanguage(language)) "zh" else "en"
+        val speechLanguage = if (normalized == "zh") "yue" else "en"
+        sharedPreferences.edit()
+            .putString(UI_LANGUAGE, normalized)
+            .putString(LANGUAGE, speechLanguage)
+            .apply()
     }
 
     fun getOcrModel(): String {
@@ -169,6 +198,18 @@ class SettingsManager(private val context: Context) {
 
     fun setVerbosity(value: String) {
         sharedPreferences.edit().putString(VERBOSITY, value).apply()
+    }
+
+    fun getVoiceGender(): String {
+        val raw = sharedPreferences.getString(VOICE_GENDER, DEFAULT_VOICE_GENDER)
+            ?.trim()
+            ?.lowercase(Locale.ROOT)
+        return if (raw == "male") "male" else "female"
+    }
+
+    fun setVoiceGender(gender: String) {
+        val normalized = if (gender.trim().equals("male", ignoreCase = true)) "male" else "female"
+        sharedPreferences.edit().putString(VOICE_GENDER, normalized).apply()
     }
 
     fun getEarconsEnabled(): Boolean {
@@ -301,6 +342,14 @@ class SettingsManager(private val context: Context) {
         sharedPreferences.edit().putString("rokid_secret", secret).apply()
     }
 
+    private fun isChineseLanguage(language: String): Boolean {
+        val value = language.trim().lowercase(Locale.ROOT)
+        return value in setOf(
+            "yue", "yue-hk", "zh", "zh-hk", "zh-hant", "zh-hant-hk",
+            "cantonese", "cantonese-hk", "粵語", "廣東話", "中文",
+        )
+    }
+
     // ---------------------------------------------------------------------
     // Defaults, mirrored from BlindHelperEntry.userSettings()
     // ---------------------------------------------------------------------
@@ -310,6 +359,7 @@ class SettingsManager(private val context: Context) {
         const val AI_MODEL = "ai_api_model"
         const val AI_KEY = "ai_api_key"
         const val UI_LANGUAGE = "blind_helper_ui_language"
+        const val THEME_MODE = "blind_helper_theme_mode"
         const val LANGUAGE = "blind_helper_language"
         const val OCR_MODEL = "blind_helper_ocr_model"
         const val DETECTION_MODEL = "blind_helper_detection_model"
@@ -319,6 +369,7 @@ class SettingsManager(private val context: Context) {
         const val WAKE_WORD_ENABLED = "blind_helper_wake_word"
         const val SPEECH_RATE = "blind_helper_speech_rate"
         const val VERBOSITY = "blind_helper_verbosity"
+        const val VOICE_GENDER = "blind_helper_voice_gender"
         const val EARCONS_ENABLED = "blind_helper_earcons"
         const val VOLUME_SHORTCUTS = "blind_helper_volume_shortcuts"
         const val OFFLINE_FALLBACK = "blind_helper_offline_fallback"
@@ -335,6 +386,7 @@ class SettingsManager(private val context: Context) {
         const val DEFAULT_MODEL = "gemini-2.5-flash-lite"
         const val DEFAULT_AI_KEY = ""
         const val DEFAULT_UI_LANGUAGE = "en"
+        const val DEFAULT_THEME_MODE = "auto"
         const val DEFAULT_LANGUAGE = "en"
         const val DEFAULT_OCR_MODEL = "hybrid"
         const val DEFAULT_DETECTION_MODEL = "hybrid"
@@ -344,6 +396,7 @@ class SettingsManager(private val context: Context) {
         const val DEFAULT_WAKE_WORD_ENABLED = "false"
         const val DEFAULT_SPEECH_RATE = "1.0"
         const val DEFAULT_VERBOSITY = "normal"
+        const val DEFAULT_VOICE_GENDER = "female"
         const val DEFAULT_EARCONS_ENABLED = "true"
         const val DEFAULT_VOLUME_SHORTCUTS = "true"
         const val DEFAULT_OFFLINE_FALLBACK = "true"
@@ -371,6 +424,7 @@ class SettingsManager(private val context: Context) {
         settings[AI_MODEL] = getModel()
         settings[AI_KEY] = getApiKey()
         settings[UI_LANGUAGE] = getUiLanguage()
+        settings[THEME_MODE] = getThemeMode()
         settings[LANGUAGE] = getLanguage()
         settings[OCR_MODEL] = getOcrModel()
         settings[DETECTION_MODEL] = getDetectionModel()
@@ -380,6 +434,7 @@ class SettingsManager(private val context: Context) {
         settings[WAKE_WORD_ENABLED] = getWakeWordEnabled().toString()
         settings[SPEECH_RATE] = "%.1f".format(Locale.US, getSpeechRate())
         settings[VERBOSITY] = getVerbosity()
+        settings[VOICE_GENDER] = getVoiceGender()
         settings[EARCONS_ENABLED] = getEarconsEnabled().toString()
         settings[VOLUME_SHORTCUTS] = getVolumeShortcutsEnabled().toString()
         settings[OFFLINE_FALLBACK] = getOfflineFallbackEnabled().toString()
@@ -407,11 +462,24 @@ class SettingsManager(private val context: Context) {
                 AI_BASE_URL -> editor.putString(AI_BASE_URL, value)
                 AI_MODEL -> editor.putString(AI_MODEL, value)
                 AI_KEY -> editor.putString(AI_KEY, value)
-                UI_LANGUAGE -> editor.putString(
-                    UI_LANGUAGE,
-                    if (value.trim().equals("zh", ignoreCase = true)) "zh" else "en",
+                UI_LANGUAGE -> {
+                    val normalized = if (value.trim().equals("zh", ignoreCase = true)) "zh" else "en"
+                    editor.putString(UI_LANGUAGE, normalized)
+                    editor.putString(LANGUAGE, if (normalized == "zh") "yue" else "en")
+                }
+                THEME_MODE -> editor.putString(
+                    THEME_MODE,
+                    when (value.trim().lowercase(Locale.ROOT)) {
+                        "light" -> "light"
+                        "dark" -> "dark"
+                        else -> "auto"
+                    },
                 )
-                LANGUAGE -> editor.putString(LANGUAGE, value)
+                LANGUAGE -> {
+                    val normalized = if (isChineseLanguage(value)) "zh" else "en"
+                    editor.putString(UI_LANGUAGE, normalized)
+                    editor.putString(LANGUAGE, if (normalized == "zh") "yue" else "en")
+                }
                 OCR_MODEL -> editor.putString(OCR_MODEL, value)
                 DETECTION_MODEL -> editor.putString(DETECTION_MODEL, value)
                 PERF_MODE -> editor.putString(PERF_MODE, value)
@@ -420,6 +488,10 @@ class SettingsManager(private val context: Context) {
                 WAKE_WORD_ENABLED -> editor.putString(WAKE_WORD_ENABLED, value)
                 SPEECH_RATE -> editor.putString(SPEECH_RATE, value)
                 VERBOSITY -> editor.putString(VERBOSITY, value)
+                VOICE_GENDER -> editor.putString(
+                    VOICE_GENDER,
+                    if (value.trim().equals("male", ignoreCase = true)) "male" else "female",
+                )
                 EARCONS_ENABLED -> editor.putString(EARCONS_ENABLED, value)
                 VOLUME_SHORTCUTS -> editor.putString(VOLUME_SHORTCUTS, value)
                 OFFLINE_FALLBACK -> editor.putString(OFFLINE_FALLBACK, value)

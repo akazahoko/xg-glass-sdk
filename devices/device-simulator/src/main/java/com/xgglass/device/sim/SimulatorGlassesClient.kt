@@ -146,6 +146,8 @@ class SimulatorGlassesClient(
     private var cameraProvider: ProcessCameraProvider? = null
     private var imageCapture: ImageCapture? = null
     private var imageAnalysis: ImageAnalysis? = null
+    private var boundAnalysisWidth: Int? = null
+    private var boundAnalysisHeight: Int? = null
     @Volatile private var usingFrontCamera = false
     private val cameraAnalysisExecutor = Executors.newSingleThreadExecutor()
 
@@ -223,6 +225,8 @@ class SimulatorGlassesClient(
             cameraProvider?.unbindAll()
             imageCapture = null
             imageAnalysis = null
+            boundAnalysisWidth = null
+            boundAnalysisHeight = null
         }
         _state.value = ConnectionState.Disconnected
     }
@@ -322,12 +326,25 @@ class SimulatorGlassesClient(
             return Result.failure(GlassesError.PermissionDenied)
         }
         if (!videoStreamGate.tryAcquire()) {
-            return Result.failure(GlassesError.Busy)
+            // A preview stream may already be active. A new explicit stream request (command,
+            // document framing, obstacle mode, find-object) takes priority; stop the old one.
+            val existing = activeVideoSession
+            if (existing != null) {
+                emitLog("Simulator: preempting active video stream")
+                runCatching { existing.stop() }
+            }
+            if (!videoStreamGate.tryAcquire()) {
+                return Result.failure(GlassesError.Busy)
+            }
         }
 
         return try {
             if (!useVideoSource) {
-                ensureCameraUseCase(jpegQuality = 90)
+                ensureCameraUseCase(
+                    jpegQuality = 90,
+                    requestedWidth = options.preferredWidth,
+                    requestedHeight = options.preferredHeight,
+                )
             }
 
             val effectiveNativeFps = if (useVideoSource) videoNativeFramesPerSecond else 30
@@ -375,7 +392,7 @@ class SimulatorGlassesClient(
                             bmp
                         }
                         reusableBaos.reset()
-                        upright.compress(Bitmap.CompressFormat.JPEG, 60, reusableBaos)
+                        upright.compress(Bitmap.CompressFormat.JPEG, 84, reusableBaos)
                         val bytes = reusableBaos.toByteArray()
                         val w = upright.width
                         val h = upright.height
@@ -518,6 +535,7 @@ class SimulatorGlassesClient(
                 content,
                 source.languageTag,
                 speechRate = options.speechRate ?: 1.0f,
+                voiceGender = source.voiceGender,
             )
                 .map {
                     emitLog("Simulator: playAudio(TTS, lang=${source.languageTag}) => done")
@@ -915,9 +933,21 @@ class SimulatorGlassesClient(
 
     // ── Camera helpers ─────────────────────────────────────────────────
 
-    private suspend fun ensureCameraUseCase(jpegQuality: Int) {
+    private suspend fun ensureCameraUseCase(
+        jpegQuality: Int,
+        requestedWidth: Int? = null,
+        requestedHeight: Int? = null,
+    ) {
         if (_state.value is ConnectionState.Error) return
-        if (imageCapture != null && cameraProvider != null) return
+        val targetWidth = requestedWidth?.coerceAtLeast(1)
+            ?: boundAnalysisWidth
+            ?: 640
+        val targetHeight = requestedHeight?.coerceAtLeast(1)
+            ?: boundAnalysisHeight
+            ?: 480
+        val dimsMismatch = requestedWidth != null &&
+            (boundAnalysisWidth != targetWidth || boundAnalysisHeight != targetHeight)
+        if (imageCapture != null && cameraProvider != null && !dimsMismatch) return
 
         withContext(Dispatchers.Main) {
             val provider = cameraProvider ?: run {
@@ -935,7 +965,7 @@ class SimulatorGlassesClient(
             val resSelector = ResolutionSelector.Builder()
                 .setResolutionStrategy(
                     ResolutionStrategy(
-                        Size(640, 480),
+                        Size(targetWidth, targetHeight),
                         ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
                     )
                 )
@@ -971,9 +1001,14 @@ class SimulatorGlassesClient(
             }
 
             usingFrontCamera = isFront
-            emitLog("Simulator: camera bound (${if (isFront) "FRONT-mirrored" else "BACK"})")
+            emitLog(
+                "Simulator: camera bound (${if (isFront) "FRONT-mirrored" else "BACK"}, " +
+                    "stream target ${targetWidth}x$targetHeight)"
+            )
             imageCapture = ic
             imageAnalysis = boundAnalysis
+            boundAnalysisWidth = targetWidth
+            boundAnalysisHeight = targetHeight
         }
     }
 

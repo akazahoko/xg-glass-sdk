@@ -3,19 +3,19 @@
     <item android:state_pressed="true">
         <shape android:shape="rectangle">
             <solid android:color="@color/section_header_pressed" />
-            <corners android:radius="8dp" />
+            <corners android:radius="12dp" />
             <stroke
                 android:width="1dp"
-                android:color="#BFD4EA" />
+                android:color="@color/section_header_stroke_pressed" />
         </shape>
     </item>
     <item>
         <shape android:shape="rectangle">
             <solid android:color="@color/section_header_background" />
-            <corners android:radius="8dp" />
+            <corners android:radius="12dp" />
             <stroke
                 android:width="1dp"
-                android:color="#CFDCE8" />
+                android:color="@color/section_header_stroke" />
         </shape>
     </item>
 </selector>
