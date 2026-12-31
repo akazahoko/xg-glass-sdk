@@ -35,6 +35,7 @@ import com.xgglass.core.FinderMatch
 import com.xgglass.core.FramingDirection
 import com.xgglass.core.GlassesModel
 import com.xgglass.core.HapticPattern
+import com.xgglass.core.MotionSensorLocation
 import com.xgglass.core.HorizontalZone
 import com.xgglass.core.ImageEncoding
 import com.xgglass.core.ImageScaleMode
@@ -353,8 +354,15 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             UserSettingField(
                 key = KEY_CAMERA_POSITION,
                 label = "Camera Position",
-                hint = "phone_chest or glasses",
-                defaultValue = "phone_chest",
+                hint = "auto, phone_chest, or glasses",
+                defaultValue = "auto",
+                inputType = UserSettingInputType.TEXT,
+            ),
+            UserSettingField(
+                key = KEY_CAMERA_PITCH_OFFSET,
+                label = "Camera Tilt Offset (deg)",
+                hint = "-30 to 30 (mount tilt adjustment relative to IMU)",
+                defaultValue = "0",
                 inputType = UserSettingInputType.TEXT,
             ),
         )
@@ -3074,6 +3082,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         val depthCheckCount = AtomicInteger(0)
         val depthLatencyTotalMs = AtomicLong(0L)
         var lastDepthCheckAtMs: Long = 0L
+        val lastCalibLogAtMsRef = AtomicLong(0L)
         val cloudCheckCount = AtomicInteger(0)
         val cloudLatencyTotalMs = AtomicLong(0L)
         var lastCloudStartedAtMs: Long = 0L
@@ -3217,9 +3226,14 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             }
             if (!movedToRunning) return
 
-            applyCameraGeometrySettings(ctx.settings)
+            applyCameraGeometrySettings(ctx)
             AndroidCameraGeometry.resetCalibrator()
-            AndroidMotionMonitor.start()
+            if (AndroidCameraGeometry.motionSource == MotionSensorLocation.HOST_DEVICE) {
+                AndroidMotionMonitor.start()
+            } else if (config.usePowerSaver) {
+                ctx.log("Power saver disabled: no camera-attached motion sensor (video / tethered glasses)")
+            }
+            ctx.log("Camera geometry: ${AndroidCameraGeometry.describe()}")
             announceObstacleModeStart(ctx, config)
             latestDetections.set(0L to emptyList())
             state.loopStartMs = System.currentTimeMillis()
@@ -3388,6 +3402,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
     ) {
         val loopStart = System.currentTimeMillis()
         val isStill = config.usePowerSaver &&
+            AndroidCameraGeometry.motionSource == MotionSensorLocation.HOST_DEVICE &&
             AndroidMotionMonitor.isStationary() &&
             (loopStart - state.lastLocalAlertAtMsRef.get()) >= 3_000L
         if (isStill != state.wasStationary) {
@@ -3508,10 +3523,11 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         val depth = depthResult.getOrNull() ?: return
         state.depthCheckCount.incrementAndGet()
         state.depthLatencyTotalMs.addAndGet(depth.latencyMs)
-        state.latestDepthRef.set(System.currentTimeMillis() to depth)
+        val nowDepth = System.currentTimeMillis()
+        state.latestDepthRef.set(nowDepth to depth)
+        maybeLogDepthCalib(ctx, state, depth, nowDepth)
         val depthAlert = DepthAnalyzer.toSpatialAlert(depth)
         val stabilizedDepth = stabilizeSpatialAlert(depthAlert, trackingId = null, minFramesOverride = 2)
-        val nowDepth = System.currentTimeMillis()
         val recentObjectAlert = (nowDepth - state.lastLocalAlertAtMsRef.get()) < 1_000L
         if (stabilizedDepth == null || !stabilizedDepth.isUrgent || recentObjectAlert) return
 
@@ -4187,15 +4203,40 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         }
     }
 
-    private fun applyCameraGeometrySettings(settings: Map<String, String>) {
+    private fun maybeLogDepthCalib(
+        ctx: UniversalAppContext,
+        state: ObstacleRunState,
+        depth: DepthEstimate,
+        nowMs: Long,
+    ) {
+        val last = state.lastCalibLogAtMsRef.get()
+        if (nowMs - last < 5_000L) return
+        if (!state.lastCalibLogAtMsRef.compareAndSet(last, nowMs)) return
+        val pitchStr = depth.pitchDownDeg?.let { "%.1f°".format(it) } ?: "?"
+        val centerStr = depth.centerDistanceM?.let { "%.2fm".format(it) } ?: "?"
+        ctx.log("Depth calib: valid=${depth.calibrated}, pitch=$pitchStr, centre=$centerStr, wall=${depth.wallAhead}")
+    }
+
+    private fun applyCameraGeometrySettings(ctx: UniversalAppContext) {
+        val settings = ctx.settings
         val heightCm = (settings[KEY_USER_HEIGHT_CM]?.toIntOrNull() ?: 170).coerceIn(100, 220)
-        val position = when (settings[KEY_CAMERA_POSITION]?.trim()?.lowercase()) {
+        val rawPos = settings[KEY_CAMERA_POSITION]?.trim()?.lowercase()
+        val position = when (rawPos) {
             "glasses" -> CameraPosition.GLASSES
-            else -> CameraPosition.PHONE_CHEST
+            "phone_chest" -> CameraPosition.PHONE_CHEST
+            else -> if (ctx.environment.model == GlassesModel.SIMULATOR) {
+                CameraPosition.PHONE_CHEST
+            } else {
+                CameraPosition.GLASSES
+            }
         }
+        val pitchOffset = (settings[KEY_CAMERA_PITCH_OFFSET]?.toFloatOrNull() ?: 0f)
+            .coerceIn(-30f, 30f)
         AndroidCameraGeometry.overrideGeometry = null
+        AndroidCameraGeometry.motionSource = ctx.client.capabilities.motionSensorLocation
         AndroidCameraGeometry.userHeightCm = heightCm
         AndroidCameraGeometry.position = position
+        AndroidCameraGeometry.pitchOffsetDeg = pitchOffset
     }
 
     private fun stabilizeObstacleItems(
@@ -4430,6 +4471,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         const val KEY_DOC_FRAMING = "blind_helper_doc_framing"
         const val KEY_USER_HEIGHT_CM = "blind_helper_user_height_cm"
         const val KEY_CAMERA_POSITION = "blind_helper_camera_position"
+        const val KEY_CAMERA_PITCH_OFFSET = "blind_helper_camera_pitch_offset"
 
         private val FOLLOW_UP_PREFIX_REGEX =
             Regex("^(?:follow[- ]?up|ask again|追問)[\\s:：,，.。]*", RegexOption.IGNORE_CASE)
@@ -4625,20 +4667,24 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         }
 
         private fun formatShortObstacleDistance(distanceM: Float?, cantonese: Boolean): String? {
-            if (distanceM == null || !distanceM.isFinite()) return null
+            if (distanceM == null || !distanceM.isFinite() || distanceM > 3.25f) return null
             return if (cantonese) {
                 when {
                     distanceM <= 0.85f -> "1米內"
                     distanceM <= 1.25f -> "1米"
                     distanceM <= 1.75f -> "1.5米"
-                    else -> "2米"
+                    distanceM <= 2.25f -> "2米"
+                    distanceM <= 2.75f -> "2.5米"
+                    else -> "3米"
                 }
             } else {
                 when {
                     distanceM <= 0.85f -> "under 1m"
                     distanceM <= 1.25f -> "1m"
                     distanceM <= 1.75f -> "1.5m"
-                    else -> "2m"
+                    distanceM <= 2.25f -> "2m"
+                    distanceM <= 2.75f -> "2.5m"
+                    else -> "3m"
                 }
             }
         }

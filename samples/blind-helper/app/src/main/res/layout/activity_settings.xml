@@ -562,6 +562,25 @@
             android:minHeight="48dp"
             android:contentDescription="Camera wearing or holding position" />
 
+        <TextView
+            android:id="@+id/tvCameraPitchOffsetTitle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="Camera tilt offset (°)"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <EditText
+            android:id="@+id/etCameraPitchOffset"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:minHeight="48dp"
+            android:inputType="numberSigned|numberDecimal"
+            android:hint="0"
+            android:contentDescription="Camera tilt offset in degrees from minus 30 to 30"
+            android:textSize="14sp" />
+
         <!-- Backend indicator: shows which object-detection backend is actually in use -->
         <TextView
             android:id="@+id/tvBackendTitle"

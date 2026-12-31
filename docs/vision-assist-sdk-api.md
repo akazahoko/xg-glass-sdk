@@ -654,3 +654,88 @@ suspend fun <T> runWithRetryPrompt(
     promptOnFailure: (suspend (Throwable, attempt: Int) -> Boolean)? = null,
 ): Result<T>
 ```
+
+---
+
+## 10. Metric Depth Calibration, Tracking & Motion Sensor Source (`kotlin/core` & `kotlin/core-android`)
+
+### `MotionSensorLocation` & `DeviceCapabilities.motionSensorLocation`
+Source: [`Models.kt`](../kotlin/core/src/commonMain/kotlin/com/xgglass/core/Models.kt)
+
+```kotlin
+enum class MotionSensorLocation {
+    /** No camera-attached IMU (video playback, phone-tethered glasses such as Rokid). */
+    NONE,
+    /** App runs rigidly with the camera (live phone back camera, RayNeo/INMO runtime OS). */
+    HOST_DEVICE,
+}
+// Added at the end of DeviceCapabilities:
+// val motionSensorLocation: MotionSensorLocation = MotionSensorLocation.NONE
+```
+
+### `CameraGeometry`, `CameraPosition`, `DepthCalibrator` & `pitchDownFromGravityDeg`
+Source: [`CameraGeometry.kt`](../kotlin/core/src/commonMain/kotlin/com/xgglass/core/CameraGeometry.kt)
+
+```kotlin
+enum class CameraPosition(val heightRatio: Float) { GLASSES(0.93f), PHONE_CHEST(0.76f) }
+
+data class CameraGeometry(
+    val heightM: Float,
+    val vFovDeg: Float,
+    val pitchDownDeg: Float? = null,
+    val pitchSearchHalfWidthDeg: Float = 8f,
+)
+
+const val DEFAULT_PITCH_PRIOR_PHONE_CHEST_DEG = 12f
+const val DEFAULT_PITCH_PRIOR_GLASSES_DEG = 10f
+const val NO_SENSOR_PITCH_HALF_WIDTH_DEG = 12f
+
+fun cameraHeightFor(userHeightCm: Int, position: CameraPosition): Float
+fun pitchDownFromGravityDeg(ax: Float, ay: Float, az: Float): Float?
+
+data class DepthCalibrationResult(
+    val valid: Boolean,
+    val scale: Float = 0f,
+    val shift: Float = 0f,
+    val pitchDownDeg: Float = 0f,
+    val rSquared: Float = 0f,
+    val binsUsed: Int = 0,
+) {
+    fun toMetricDepth(inverseDepth: Float): Float
+}
+
+class DepthCalibrator(emaAlpha: Float = 0.3f) {
+    fun reset()
+    fun calibrate(depthMap: FloatArray, width: Int, height: Int, geometry: CameraGeometry): DepthCalibrationResult
+}
+```
+
+### `AndroidCameraGeometry`
+Source: [`AndroidCameraGeometry.kt`](../kotlin/core-android/src/main/java/com/xgglass/core/android/AndroidCameraGeometry.kt)
+
+Reads back-camera vFOV from `CameraCharacteristics` (fallback `60°` portrait / `40°` landscape), consumes gravity vectors from `AndroidMotionMonitor` (only when `motionSource == HOST_DEVICE`, otherwise uses `12°/10° ± 12°` prior), owns the shared `DepthCalibrator`, and supports `pitchOffsetDeg` (`-30°..30°`) and `describe()`.
+
+### `ObstacleTracker`
+Source: [`ObstacleTracker.kt`](../kotlin/core/src/commonMain/kotlin/com/xgglass/core/ObstacleTracker.kt)
+
+```kotlin
+class ObstacleTracker(
+    iouThreshold: Float = 0.3f,
+    trackExpiryMs: Long = 1_500L,
+    voteWindowMs: Long = 1_500L,
+    emaAlpha: Float = 0.4f,
+    jumpThresholdFrac: Float = 0.40f,
+    tallConfusionMinShare: Float = 0.60f,
+) {
+    fun reset()
+    fun update(items: List<DetectedItem>, nowMs: Long): List<DetectedItem>
+    companion object {
+        fun normalizeTrackLabel(raw: String): String
+        fun roundToHalfMeter(distanceM: Float?): Float?
+    }
+}
+```
+
+### Extended `DepthAnalyzer` & `SpatialMath` Signatures
+- `DepthAnalyzer.analyzeInverseDepth(depthMap, width, height, latencyMs, sensitivity = 1.0f, geometry: CameraGeometry? = null, calibrator: DepthCalibrator? = null): DepthEstimate` — populates `metricGrid` (`32×32` metres), `calibrated`, `calibScale`, `calibShift`, `pitchDownDeg`, and `wallAhead` (`60%` of ROI `x=0.35..0.65, y=0.22..0.60` within `±20%` of median `< 1.5 m * sensitivity`; uncalibrated fallback available).
+- `SpatialMath.estimateDistanceMeters(item, depthEstimate = null, geometry: CameraGeometry? = null): Float?` — fuses ground-contact (`0.50`), box-lower-half metric depth (`0.35`), and FOV-aware pinhole (`0.15`) when calibrated; falls back to legacy sector/pinhole blend otherwise. `SpatialMath.toSpatialAlert()` derives `CLOSE`/`NEAR`/`FAR` from calibrated metres (suppressing `distanceM` when a huge box contradicts far metres).

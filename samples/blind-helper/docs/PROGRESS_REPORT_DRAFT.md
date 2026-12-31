@@ -137,6 +137,22 @@ Literature spans traditional mobility/reading limits (Shin et al. [1], Beudaert 
 
 *Caveat: `x86_64` emulator CPU timings only — re-run `run_obstacle_benchmark.py` on physical `arm64-v8a` phones and capture a custom HKUST campus dataset before final thesis claims.*
 
+**Table 2d. Phase 0 + Phase 1 On-Device Accuracy Evaluation (`emulator-5554`, 398 timestamps / 200 labeled frames)**
+
+| Mode | Metric | Baseline (raw) | After2 (stable) | Delta |
+|---|---|---:|---:|---:|
+| **`high_accuracy` (OV70)** | Path-blocked F1 | 33.1% | **37.9%** | **+4.9 pp** |
+| `high_accuracy` | Path-blocked Precision | 27.3% | **33.3%** | **+6.1 pp** |
+| `high_accuracy` | True Wall Recall (depth `wall`) | 0.0% (0/11) | 9.1% (1/11) | **+9.1 pp** |
+| `high_accuracy` | Side-Surface Hits (wall frames) | 1/11 | **4/11** | **+27.3 pp** |
+| `high_accuracy` | FA Rate (clear) | 37.3% | **29.3%** | **−8.0 pp** |
+| `high_accuracy` | Distance Jitter (med `\|Δd\|`) | 0.167 m | **0.145 m** | **−13%** |
+| `fast_depth` (Lite0) | Path-blocked F1 | 27.5% | 23.9% | −3.7 pp |
+| `fast_depth` | True Wall Recall (depth `wall`) | 0.0% (0/11) | 9.1% (1/11) | **+9.1 pp** |
+| `fast_depth` | Distance Jitter (med `\|Δd\|`) | 0.173 m | **0.051 m** | **−71%** |
+
+*Methodology:* Sequential `MediaExtractor` + `MediaCodec` sampling (200/200 unique 1-second frames) across 3 HKUST campus clips (`L_w5Dc2m5XI`, `oL5bVJVoNMQ`, `x_UO_YQAD_k`), scored against draft ground-truth labels (`obstacle_labels.csv`, `labeler=agent-draft`). Floor-plane calibration (`DepthCalibrator`, `12° ± 12°` prior) achieved **93.8%–98.6%** valid frame rate across all 3 videos. `MotionSensorLocation` ensures gravity pitch and stillness power-saver only activate when the IMU is rigidly attached to the camera (live phone / RayNeo / INMO runtime, not video playback or phone-tethered Rokid). *Note:* transparent glass doors remain challenging (`3.8%` recall on nano 320px), and no real refrigerators appear in these 3 clips.
+
 #### 2.2.4 Objective 4 — Documentation (`CHAU` T1, `FONG` T2, `CHEUNG` T3)
 Drafts complete (`docs/vision-assist-sdk-api.md`, `ocr.md`, `PROGRESS.md`, `TEAM_GUIDE.md`, `PROJECT_SUMMARY.md`, `TEAMMATE_GUIDE_ZH.md`, official Report & A0 Poster). Refactoring & clean-clone walkthrough scheduled for Feb–May 2027.
 

@@ -1707,4 +1707,68 @@ class VisionAssistCoreTest {
         val r4 = distTracker.update(listOf(DetectedItem("person", 0.9f, box, estimatedDistanceM = 4.0f)), 1500L)
         assertTrue(assertNotNull(r4[0].estimatedDistanceM) > 2.5f)
     }
+
+    @Test
+    fun `calibrated spatial alert derives level from metres and guards huge contradicting boxes`() {
+        val calibrated = DepthEstimate(
+            latencyMs = 5L,
+            metricGrid = FloatArray(32 * 32) { 2.0f },
+            calibrated = true,
+            calibScale = 500f,
+            calibShift = 20f,
+            pitchDownDeg = 12f,
+        )
+        // Normal box at explicit 1.0 m -> CLOSE
+        val closeItem = DetectedItem("person", 0.9f, BoundingBoxNorm(0.40f, 0.30f, 0.60f, 0.70f), estimatedDistanceM = 1.0f)
+        val closeAlert = assertNotNull(SpatialMath.toSpatialAlert(closeItem, sensitivity = 1.0f, depthEstimate = calibrated))
+        assertEquals(DistanceLevel.CLOSE, closeAlert.distanceLevel)
+        assertEquals(1.0f, assertNotNull(closeAlert.distanceM), 0.01f)
+
+        // Normal box at explicit 2.0 m -> NEAR
+        val nearItem = closeItem.copy(estimatedDistanceM = 2.0f)
+        val nearAlert = assertNotNull(SpatialMath.toSpatialAlert(nearItem, sensitivity = 1.0f, depthEstimate = calibrated))
+        assertEquals(DistanceLevel.NEAR, nearAlert.distanceLevel)
+
+        // Normal box at explicit 4.0 m -> FAR (filtered out)
+        val farItem = closeItem.copy(estimatedDistanceM = 4.0f)
+        assertNull(SpatialMath.toSpatialAlert(farItem, sensitivity = 1.0f, depthEstimate = calibrated))
+
+        // Huge box (height >= 0.62) contradicting far distance (8.0 m) -> keep CLOSE, null out distanceM
+        val hugeContradiction = DetectedItem("obstacle", 0.8f, BoundingBoxNorm(0.30f, 0.10f, 0.70f, 0.90f), estimatedDistanceM = 8.0f)
+        val hugeAlert = assertNotNull(SpatialMath.toSpatialAlert(hugeContradiction, sensitivity = 1.0f, depthEstimate = calibrated))
+        assertEquals(DistanceLevel.CLOSE, hugeAlert.distanceLevel)
+        assertNull(hugeAlert.distanceM)
+    }
+
+    @Test
+    fun `pitchDownFromGravityDeg and calibrator prior half-width work as expected`() {
+        assertEquals(0f, assertNotNull(pitchDownFromGravityDeg(0f, 9.8f, 0f)), 0.1f)
+        assertEquals(90f, assertNotNull(pitchDownFromGravityDeg(0f, 0f, 9.8f)), 0.1f)
+        assertEquals(45f, assertNotNull(pitchDownFromGravityDeg(0f, 6.93f, 6.93f)), 0.5f)
+        assertNull(pitchDownFromGravityDeg(0f, 0f, 0.2f))
+
+        // Synthetic floor at 15 deg with prior 12 +- 12 deg
+        val w = 64
+        val h = 64
+        val camH = 1.29
+        val pitchRad = 15.0 * kotlin.math.PI / 180.0
+        val tanHalf = kotlin.math.tan(20.0 * kotlin.math.PI / 180.0)
+        val map = FloatArray(w * h)
+        for (y in 0 until h) {
+            val v = (y + 0.5) / h.toDouble()
+            val alpha = kotlin.math.atan((v - 0.5) * 2.0 * tanHalf)
+            val ray = pitchRad + alpha
+            val inv = if (ray > 3.0 * kotlin.math.PI / 180.0) (500.0 / (camH / kotlin.math.tan(ray)) + 20.0).toFloat() else 20f
+            for (x in 0 until w) map[y * w + x] = inv
+        }
+        val geom = CameraGeometry(
+            heightM = camH.toFloat(),
+            vFovDeg = 40f,
+            pitchDownDeg = DEFAULT_PITCH_PRIOR_PHONE_CHEST_DEG,
+            pitchSearchHalfWidthDeg = NO_SENSOR_PITCH_HALF_WIDTH_DEG,
+        )
+        val res = DepthCalibrator().calibrate(map, w, h, geom)
+        assertTrue(res.valid)
+        assertTrue(kotlin.math.abs(res.pitchDownDeg - 15f) <= 2f)
+    }
 }

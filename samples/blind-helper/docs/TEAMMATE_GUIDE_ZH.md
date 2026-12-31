@@ -147,6 +147,38 @@
 
 > *修復 YOLO/OV70 tensor 分類 bug 後，`OV70` 由 0 個警報提升到 **14 個緊急警報 + 18 個側面提示**，而且語意明顯勝過 COCO／ML Kit（能認出 `escalator`、`traffic sign`、`closed door`、`shelf`，唔會將關上嘅門認做雪櫃或火車）。**注意：以上係模擬器 CPU 數字，交最終版報告前要喺真實 ARM64 手機重跑。***
 
+### D. 2026-12-31 避障準確度 Phase 0+1 更新（`after2`）
+- **主要改動：**
+  1. **地面幾何校正深度（`CameraGeometry` + `DepthCalibrator`）：** 用身高（預設 170cm）同地面區域將 MiDaS 相對深度轉為米數，3 條校園片校正成功率達 **93.8%–98.6%**。
+  2. **追蹤穩定與門／雪櫃修正（`ObstacleTracker` + `YoloPostProcessor`）：** 移除寫死嘅門 ×1.25 / 雪櫃 ×0.60 加權，改為合併 `door`/`closed door` → `door` + 1.5 秒投票 + 2 幀距離跳變過濾。
+  3. **距離等級一致化與誠實播報：** `CLOSE`/`NEAR`/`FAR` 改跟校正後米數計算（避免出現 `dist=8.0m` 卻講 `CLOSE`）；語音以 `0.5 m` 四捨五入到最多 `3 m`（`> 3.25 m` 或大框矛盾時唔亂報數字）。
+  4. **眼鏡 IMU 支援矩陣（`DeviceCapabilities.motionSensorLocation`）：**
+
+| 裝置／來源 | 感應器來源 | 重力傾角 & 靜止省電 |
+|---|---|---|
+| **Simulator（即時手機鏡頭）** | `HOST_DEVICE`（手機） | ✅ 啟用 |
+| **Simulator（播放 `.mp4` 影片）** | `NONE` | ❌ 停用（避免用咗桌面手機傾角；改用 `12°±12°` 自動搜尋） |
+| **RayNeo / INMO Runtime（眼鏡本機 OS）** | `HOST_DEVICE`（眼鏡） | ✅ 啟用（可喺設定調較鏡頭傾斜補償 `-30°..30°`） |
+| **Rokid（手機連線）** | `NONE`（CXR 未開放 IMU） | ❌ 停用（自動估算地面傾角 `10°±12°`） |
+
+- **Baseline → After2 成績對比（200 幀 `agent-draft` 標註，詳細見 `benchmarks/results/obstacle_accuracy_baseline_vs_after2.md`）：**
+
+| 模式 | 指標 | Baseline | After2 (stable) | 變化 |
+|---|---|---:|---:|---:|
+| **`high_accuracy` (OV70)** | Path-blocked F1 | 33.1% | **37.9%** | **+4.9 pp** |
+| `high_accuracy` | Precision | 27.3% | **33.3%** | **+6.1 pp** |
+| `high_accuracy` | True Wall Recall | 0.0% (0/11) | 9.1% (1/11) | **+9.1 pp** |
+| `high_accuracy` | 側面牆面命中 | 1/11 | **4/11** | **+27.3 pp** |
+| `high_accuracy` | 誤報率（暢通幀） | 37.3% | **29.3%** | **−8.0 pp** |
+| `fast_depth` (Lite0) | 距離抖動（中位 `\|Δd\|`） | 0.173 m | **0.051 m** | **−71%** |
+
+- **點樣重跑評測：**
+  ```powershell
+  python samples\blind-helper\benchmarks\run_obstacle_eval.py --tag test --device emulator-5554 --modes high_accuracy,fast_depth
+  python samples\blind-helper\benchmarks\score_obstacle_eval.py --compare baseline test
+  ```
+- **隊友下一步：** (1) 抽查 `benchmarks/labels/obstacle_labels.csv`（特別係牆、門同玻璃門幀）；(2) 用拉尺影 5–6 張實測相（例如 `wall_2.0m.jpg`、`door_2.0m.jpg`、`fridge_1.5m.jpg`）傳入 `--inputs` 測真正米數誤差。
+
 ---
 
 ## 6. 隊友必睇檔案地圖
@@ -169,7 +201,7 @@
 
 ### 1 月 13 日（交報告與海報）前
 1. **實機 Android 手機安裝測試：** 安裝 `app-arm64-v8a-debug.apk`，親身試勻全部 **16 個功能**（特別係 ARM64 手指指物放大、真實鏡頭速度與對焦、咪高風喚醒詞、尋物雷達、音量鍵快捷鍵、靜音震動避障）。
-2. **重跑實機 Benchmark + HKUST 校園數據集：** 用 `run_obstacle_benchmark.py` 喺 ARM64 實機重跑，取得真實延遲數字取代模擬器數據；順手喺校園錄製幾條樓梯、扶手電梯、路壆、玻璃門、餐牌、八達通同藥物標籤測試片／相。
+2. **重跑實機 Benchmark + 抽查標註／拉尺實測相：** 用 `run_obstacle_benchmark.py` 同 `run_obstacle_eval.py` 喺 ARM64 實機重跑；抽查 `labels/obstacle_labels.csv`；補影 5–6 張拉尺實測距離相（如 `wall_2.0m.jpg`、`fridge_1.5m.jpg`）測真實誤差，並喺校園收集更多透明玻璃門／樓梯樣本。
 3. **補影 4 張實機截圖（`S1–S4`）放入報告與海報：**
    - `S1`：即時綠色偵測框畫面（`<物件> <信心度>% · <距離>m`）
    - `S2`：2.2× 低視力黑底黃字（`Yellow on Black`）放大畫面

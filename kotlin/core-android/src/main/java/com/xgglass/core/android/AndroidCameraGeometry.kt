@@ -6,12 +6,16 @@ import android.hardware.camera2.CameraManager
 import android.os.SystemClock
 import com.xgglass.core.CameraGeometry
 import com.xgglass.core.CameraPosition
+import com.xgglass.core.DEFAULT_PITCH_PRIOR_GLASSES_DEG
+import com.xgglass.core.DEFAULT_PITCH_PRIOR_PHONE_CHEST_DEG
 import com.xgglass.core.DepthCalibrator
+import com.xgglass.core.MotionSensorLocation
+import com.xgglass.core.NO_SENSOR_PITCH_HALF_WIDTH_DEG
 import com.xgglass.core.cameraHeightFor
+import com.xgglass.core.pitchDownFromGravityDeg
+import java.util.Locale
 import kotlin.math.PI
-import kotlin.math.asin
 import kotlin.math.atan
-import kotlin.math.sqrt
 
 /**
  * Provides runtime [CameraGeometry] (height, vertical FOV, gravity-derived pitch) and owns the
@@ -27,6 +31,12 @@ object AndroidCameraGeometry {
 
     @Volatile
     var position: CameraPosition = CameraPosition.PHONE_CHEST
+
+    @Volatile
+    var motionSource: MotionSensorLocation = MotionSensorLocation.NONE
+
+    @Volatile
+    var pitchOffsetDeg: Float = 0f
 
     @Volatile
     var overrideGeometry: CameraGeometry? = null
@@ -88,11 +98,7 @@ object AndroidCameraGeometry {
             gy = alpha * ay + (1f - alpha) * gy
             gz = alpha * az + (1f - alpha) * gz
         }
-        val norm = sqrt((gx * gx + gy * gy + gz * gz).toDouble()).toFloat()
-        if (norm < 1.0f) return
-        // Back camera: upright (vertical) => gz ~ 0 => 0 deg; flat screen-up => gz ~ +g => +90 deg.
-        val sinVal = (gz / norm).coerceIn(-1f, 1f)
-        val pitchDeg = (asin(sinVal.toDouble()) * 180.0 / PI).toFloat()
+        val pitchDeg = pitchDownFromGravityDeg(gx, gy, gz) ?: return
         lastPitchDownDeg = pitchDeg
         lastPitchAtMs = nowMs
     }
@@ -103,6 +109,11 @@ object AndroidCameraGeometry {
         lastPitchAtMs = 0L
     }
 
+    fun defaultPitchPriorDeg(pos: CameraPosition = position): Float = when (pos) {
+        CameraPosition.GLASSES -> DEFAULT_PITCH_PRIOR_GLASSES_DEG
+        CameraPosition.PHONE_CHEST -> DEFAULT_PITCH_PRIOR_PHONE_CHEST_DEG
+    }
+
     fun current(frameW: Int, frameH: Int, nowMs: Long = SystemClock.elapsedRealtime()): CameraGeometry {
         overrideGeometry?.let { return it }
         val isPortrait = frameH > frameW
@@ -111,13 +122,41 @@ object AndroidCameraGeometry {
         } else {
             sensorShortFovDeg ?: FALLBACK_LANDSCAPE_VFOV_DEG
         }
-        val pitch = lastPitchDownDeg
-            ?.takeIf { (nowMs - lastPitchAtMs) <= GRAVITY_STALE_MS && it in -15f..60f }
-            ?.coerceIn(0f, 60f)
+        val freshSensorPitch = if (motionSource == MotionSensorLocation.HOST_DEVICE) {
+            lastPitchDownDeg
+                ?.takeIf { (nowMs - lastPitchAtMs) <= GRAVITY_STALE_MS && it in -15f..60f }
+        } else {
+            null
+        }
+        val pitch: Float
+        val halfWidth: Float
+        if (freshSensorPitch != null) {
+            pitch = (freshSensorPitch + pitchOffsetDeg.coerceIn(-30f, 30f)).coerceIn(0f, 60f)
+            halfWidth = 8f
+        } else {
+            pitch = (defaultPitchPriorDeg(position) + pitchOffsetDeg.coerceIn(-30f, 30f)).coerceIn(0f, 45f)
+            halfWidth = NO_SENSOR_PITCH_HALF_WIDTH_DEG
+        }
         return CameraGeometry(
             heightM = cameraHeightFor(userHeightCm, position),
             vFovDeg = vFov,
             pitchDownDeg = pitch,
+            pitchSearchHalfWidthDeg = halfWidth,
+        )
+    }
+
+    fun describe(frameW: Int = 640, frameH: Int = 480): String {
+        val g = current(frameW, frameH)
+        return String.format(
+            Locale.US,
+            "source=%s pos=%s h=%.2fm vFov=%.1f° pitch=%.1f°±%.0f° offset=%.1f°",
+            motionSource.name,
+            position.name,
+            g.heightM,
+            g.vFovDeg,
+            g.pitchDownDeg ?: -1f,
+            g.pitchSearchHalfWidthDeg,
+            pitchOffsetDeg,
         )
     }
 }

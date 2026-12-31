@@ -367,9 +367,21 @@ object UiStrings {
     }
 
     fun cameraPositionDesc(zh: Boolean): String = if (zh) {
-        "選擇手機放胸前或配戴智能眼鏡"
+        "選擇自動、手機放胸前或配戴智能眼鏡"
     } else {
-        "Choose phone held at chest or smart glasses"
+        "Choose auto, phone held at chest, or smart glasses"
+    }
+
+    fun cameraPitchOffsetHeader(zh: Boolean): String = if (zh) {
+        "鏡頭傾斜補償（度）"
+    } else {
+        "Camera tilt offset (°)"
+    }
+
+    fun cameraPitchOffsetDesc(zh: Boolean): String = if (zh) {
+        "輸入 -30 至 30 度作為鏡頭安裝傾斜補償"
+    } else {
+        "Enter minus 30 to 30 degrees to adjust camera mount tilt relative to the motion sensor"
     }
 
     fun backendSectionTitle(zh: Boolean): String = if (zh) "後端狀態" else "BACKEND"
@@ -527,11 +539,13 @@ object UiStrings {
 
     fun cameraPositionOptions(zh: Boolean): List<Pair<String, String>> = if (zh) {
         listOf(
+            "自動（模擬器用手機、眼鏡裝置用眼鏡）" to "auto",
             "手機放胸前" to "phone_chest",
             "智能眼鏡" to "glasses",
         )
     } else {
         listOf(
+            "Auto (phone in simulator, glasses on devices)" to "auto",
             "Phone held at chest" to "phone_chest",
             "Smart glasses" to "glasses",
         )

@@ -1,8 +1,10 @@
 package com.xgglass.core
 
 import kotlin.math.PI
+import kotlin.math.asin
 import kotlin.math.atan
 import kotlin.math.max
+import kotlin.math.sqrt
 import kotlin.math.tan
 
 /** Where the camera is worn/held relative to the user's height. */
@@ -19,7 +21,24 @@ data class CameraGeometry(
     val heightM: Float,
     val vFovDeg: Float,
     val pitchDownDeg: Float? = null,
+    val pitchSearchHalfWidthDeg: Float = 8f,
 )
+
+const val DEFAULT_PITCH_PRIOR_PHONE_CHEST_DEG = 12f
+const val DEFAULT_PITCH_PRIOR_GLASSES_DEG = 10f
+const val NO_SENSOR_PITCH_HALF_WIDTH_DEG = 12f
+
+/**
+ * Estimates camera pitch-down angle (degrees) from a gravity/accelerometer vector, assuming
+ * the camera looks along device `-Z` (phone back camera and Android smart glasses).
+ * Returns `null` when magnitude is too small (`< 1 m/s²`).
+ */
+fun pitchDownFromGravityDeg(ax: Float, ay: Float, az: Float): Float? {
+    val norm = sqrt((ax * ax + ay * ay + az * az).toDouble()).toFloat()
+    if (!norm.isFinite() || norm < 1.0f) return null
+    val sinVal = (az / norm).coerceIn(-1f, 1f)
+    return (asin(sinVal.toDouble()) * 180.0 / PI).toFloat()
+}
 
 fun cameraHeightFor(userHeightCm: Int, position: CameraPosition): Float {
     val clampedCm = userHeightCm.coerceIn(100, 220)
@@ -120,13 +139,14 @@ class DepthCalibrator(
         }
 
         val prior = geometry.pitchDownDeg
+        val halfWidth = geometry.pitchSearchHalfWidthDeg.coerceIn(1f, 30f)
         val minPitch = if (prior != null && prior.isFinite()) {
-            (prior - 8f).toInt().coerceIn(0, 60)
+            (prior - halfWidth).toInt().coerceIn(0, 60)
         } else {
             0
         }
         val maxPitch = if (prior != null && prior.isFinite()) {
-            (prior + 8f).toInt().coerceIn(minPitch, 60)
+            (prior + halfWidth).toInt().coerceIn(minPitch, 60)
         } else {
             30
         }

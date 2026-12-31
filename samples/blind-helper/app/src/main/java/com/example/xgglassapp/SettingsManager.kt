@@ -247,12 +247,30 @@ class SettingsManager(private val context: Context) {
     fun getCameraPosition(): String {
         val raw = sharedPreferences.getString(CAMERA_POSITION, DEFAULT_CAMERA_POSITION)
             ?.trim()?.lowercase(Locale.ROOT)
-        return if (raw == "glasses") "glasses" else "phone_chest"
+        return when (raw) {
+            "phone_chest", "glasses" -> raw
+            else -> "auto"
+        }
     }
 
     fun setCameraPosition(position: String) {
-        val normalized = if (position.trim().equals("glasses", ignoreCase = true)) "glasses" else "phone_chest"
+        val normalized = when (position.trim().lowercase(Locale.ROOT)) {
+            "phone_chest" -> "phone_chest"
+            "glasses" -> "glasses"
+            else -> "auto"
+        }
         sharedPreferences.edit().putString(CAMERA_POSITION, normalized).apply()
+    }
+
+    fun getCameraPitchOffsetDeg(): Float {
+        val raw = sharedPreferences.getString(CAMERA_PITCH_OFFSET, DEFAULT_CAMERA_PITCH_OFFSET)
+            ?.trim()?.toFloatOrNull() ?: 0f
+        return if (raw.isFinite()) raw.coerceIn(-30f, 30f) else 0f
+    }
+
+    fun setCameraPitchOffsetDeg(offsetDeg: Float) {
+        val clamped = if (offsetDeg.isFinite()) offsetDeg.coerceIn(-30f, 30f) else 0f
+        sharedPreferences.edit().putString(CAMERA_PITCH_OFFSET, "%.1f".format(Locale.US, clamped)).apply()
     }
 
     // ---------------------------------------------------------------------
@@ -310,6 +328,7 @@ class SettingsManager(private val context: Context) {
         const val DOC_FRAMING = "blind_helper_doc_framing"
         const val USER_HEIGHT_CM = "blind_helper_user_height_cm"
         const val CAMERA_POSITION = "blind_helper_camera_position"
+        const val CAMERA_PITCH_OFFSET = "blind_helper_camera_pitch_offset"
 
         /** Default values - these match [com.example.xgglassapp.logic.BlindHelperEntry.userSettings]. */
         const val DEFAULT_AI_BASE_URL = "https://hkust.azure-api.net/hkust-genai/v1/"
@@ -333,7 +352,8 @@ class SettingsManager(private val context: Context) {
         const val DEFAULT_QUIET_OBSTACLE = "false"
         const val DEFAULT_DOC_FRAMING = "false"
         const val DEFAULT_USER_HEIGHT_CM = "170"
-        const val DEFAULT_CAMERA_POSITION = "phone_chest"
+        const val DEFAULT_CAMERA_POSITION = "auto"
+        const val DEFAULT_CAMERA_PITCH_OFFSET = "0"
     }
 
     // ---------------------------------------------------------------------
@@ -369,6 +389,7 @@ class SettingsManager(private val context: Context) {
         settings[DOC_FRAMING] = getDocFramingEnabled().toString()
         settings[USER_HEIGHT_CM] = getUserHeightCm().toString()
         settings[CAMERA_POSITION] = getCameraPosition()
+        settings[CAMERA_PITCH_OFFSET] = "%.1f".format(Locale.US, getCameraPitchOffsetDeg())
 
         settings["selected_device"] = getSelectedDevice()
         settings["ray_neo_ip"] = getRayNeoIp()
@@ -409,10 +430,17 @@ class SettingsManager(private val context: Context) {
                 USER_HEIGHT_CM -> value.trim().toIntOrNull()?.let {
                     editor.putString(USER_HEIGHT_CM, it.coerceIn(100, 220).toString())
                 }
-                CAMERA_POSITION -> editor.putString(
-                    CAMERA_POSITION,
-                    if (value.trim().equals("glasses", ignoreCase = true)) "glasses" else "phone_chest",
-                )
+                CAMERA_POSITION -> {
+                    val norm = when (value.trim().lowercase(Locale.ROOT)) {
+                        "phone_chest" -> "phone_chest"
+                        "glasses" -> "glasses"
+                        else -> "auto"
+                    }
+                    editor.putString(CAMERA_POSITION, norm)
+                }
+                CAMERA_PITCH_OFFSET -> value.trim().toFloatOrNull()?.takeIf { it.isFinite() }?.let {
+                    editor.putString(CAMERA_PITCH_OFFSET, "%.1f".format(Locale.US, it.coerceIn(-30f, 30f)))
+                }
                 "selected_device" -> editor.putString("selected_device", value)
                 "ray_neo_ip" -> editor.putString("ray_neo_ip", value)
                 "rokid_secret" -> editor.putString("rokid_secret", value)

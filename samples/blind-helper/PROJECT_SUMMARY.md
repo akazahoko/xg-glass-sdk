@@ -72,7 +72,8 @@
 - **`HandPointerMath.kt`:** Pure-Kotlin 21-point hand-landmark pointing-gesture detector (projects target past fingertip along `PIP → TIP`, rejects fists/open palms) and target crop snapping (`toTargetCropBox()`).
 - **`DetectionResult.kt`:** `DetectionModel` (`YOLO`, `YOLO_OPEN_VOCAB`, `FAST_LITE`, `BALANCED_LITE2`, `MLKIT`, `VISION_AI`, `HYBRID`), `DetectionOptions` (includes `confidenceThreshold = 0.35f`), `DetectionResult`.
 - **`VisionModels.kt`:** `BoundingBoxNorm`, `DetectedItem`, `DetectorBackend`, `DirectionSector` (`LEFT`, `FRONT_LEFT`, `FRONT`, `FRONT_RIGHT`, `RIGHT`), `DepthEstimate` (extended with `blockingZone`, `blockingClockHour`, `blockingDirection`, `sectorDistancesM`, `isFlatCloseSurface`, `rawCenterScore`, `hasDropOffAhead = false`, `dropOffConfidence = 0f`, plus Phase 1 metric fields `metricGrid: FloatArray? = null`, `calibrated = false`, `calibScale`, `calibShift`, `pitchDownDeg`, `wallAhead = false`), `HapticPattern`.
-- **`CameraGeometry.kt`:** Pure-Kotlin `CameraPosition` (`GLASSES` ×0.93, `PHONE_CHEST` ×0.76), `CameraGeometry(heightM, vFovDeg, pitchDownDeg)`, `cameraHeightFor()`, `DepthCalibrationResult`, and stateful `DepthCalibrator` (floor ROI `x=0.30..0.70, y=0.62..0.97` in 12 row bins, least-squares `inv = s*(1/d) + t`, pitch search `prior±8°` or `0..30°`, valid if `s>0`, `R²>=0.6`, `>=6` bins, EMA `α=0.3`).
+- **`CameraGeometry.kt`:** Pure-Kotlin `CameraPosition` (`GLASSES` ×0.93, `PHONE_CHEST` ×0.76), `CameraGeometry(heightM, vFovDeg, pitchDownDeg, pitchSearchHalfWidthDeg)`, `cameraHeightFor()`, `pitchDownFromGravityDeg()`, default priors (`12°` phone chest, `10°` glasses, `±12°` no-sensor half-width), `DepthCalibrationResult`, and stateful `DepthCalibrator` (floor ROI `x=0.30..0.70, y=0.62..0.97` in 12 row bins, least-squares `inv = s*(1/d) + t`, valid if `s>0`, `R²>=0.6`, `>=6` bins, EMA `α=0.3`).
+- **`Models.kt`:** `DeviceCapabilities.canTriggerHaptics = false`, `motionSensorLocation: MotionSensorLocation = MotionSensorLocation.NONE` (`HOST_DEVICE` on live Simulator, RayNeo runtime, INMO runtime; `NONE` on video playback and phone-tethered Rokid).
 - **`ObstacleTracker.kt`:** Pure-Kotlin greedy IoU `>=0.3` tracker (1.5 s expiry), confidence-weighted label voter (`door`/`closed door` → `door`, tall-rectangle confusion group `<0.6` share → `"obstacle"`), and distance EMA (`α=0.4`) with 2-frame gate on `>40%` jumps + `roundToHalfMeter()`.
 - **`ObstaclePolicy.kt`:** Pure-Kotlin obstacle alert policy shared by on-device filtering and cloud fallback parsing: `ObstacleCategory` (`HAZARD`, `BLOCKING`, `NON_BLOCKING`), `FilteredObstacle`, `CloudObstacleParsed`, `evaluateForObstacleAlert(item, sensitivity)` (filters to collision/trip hazards and large path-blocking obstacles; uncertain/low-confidence/`close_surface`/`object` labels become `"obstacle"`), `sectorAlertBox(direction, isDropOff)`, `inferDirectionFromText()`, and `parseCloudObstacleResponse(rawText)` (pure-Kotlin `JsonObjectScanner` supporting `[ymin,xmin,ymax,xmax]` in `0..1000` or `0..1` + fenced JSON + plain-text fallback, zero `org.json` dependency).
 - **`ApproachTracker.kt`:** Pure-Kotlin **`ApproachRisk`** (`label`, `direction`, `distanceM`, `closingSpeedMps`, `ttcSeconds`, `pan`, `isImminent`) and **`ApproachTracker`** (`minDeltaTimeMs = 200L`, `maxSampleAgeMs = 1_600L`, corridor-only TTC with `minSpeed = 0.95f` and `2.8 s` cooldown in `BlindHelperEntry`, `update(items, nowMs, sensitivity)`, `clear()`). Holds baselines across high-FPS frames (`dtMs >= 200ms` or receding distance) for 30 FPS-safe TTC estimation.
@@ -96,7 +97,7 @@
 - **`AndroidSpatialAudioPlayer.kt`:** Non-blocking stereo directional `"bib-bib"` radar beacon plus **`playEarcon(type)`** using shared `playStereoPcm()` (`AudioTrack`, `USAGE_ASSISTANCE_SONIFICATION`, mixes alongside TTS) with a separate `isEarconPlaying` guard and clean `AudioTrack` stop/release.
 - **`AndroidLiteObjectDetector.kt`:** Memory-mapped XNNPACK (2–4 threads) EfficientDet INT8 switching cleanly between `efficientdet_lite0_int8.tflite` (`320×320`) and `efficientdet_lite2_int8.tflite` (`448×448`, `detectLite2()`), reusable scaled `Bitmap`/`Canvas` & output `ByteBuffer`s, fast EXIF APP1 skip, `allocateTensors()`, `inSampleSize`, hardened `scores` vs `classes` via tensor names / value ranges / fractional checks.
 - **`AndroidDepthEstimator.kt`:** Memory-mapped XNNPACK 2-thread MiDaS-small TFLite (`256×256`, ImageNet norm, NHWC/NCHW + dynamic output shapes, reusable scaled `Bitmap`/`Canvas`, fast EXIF APP1 skip, `inSampleSize`), passing `AndroidCameraGeometry.current(w, h)` and `AndroidCameraGeometry.calibrator` into `DepthAnalyzer.analyzeInverseDepth()`.
-- **`AndroidCameraGeometry.kt`:** Reads back-camera vFOV from `CameraCharacteristics` (fallback `60°` portrait / `40°` landscape), holds `userHeightCm` (`170` default), `position` (`PHONE_CHEST` default), gravity-derived pitch from `AndroidMotionMonitor`, and the shared `DepthCalibrator`.
+- **`AndroidCameraGeometry.kt`:** Reads back-camera vFOV from `CameraCharacteristics` (fallback `60°` portrait / `40°` landscape), holds `motionSource`, `userHeightCm` (`170` default), `position` (`PHONE_CHEST`/`GLASSES`, default `auto` in app), `pitchOffsetDeg` (`-30°..30°`), gravity-derived pitch via `pitchDownFromGravityDeg()` (only when `motionSource == HOST_DEVICE`, else `12°/10° ± 12°` prior), `describe()`, and the shared `DepthCalibrator`.
 - **`AndroidObjectDetector.kt`:** ML Kit fallback (`SINGLE_IMAGE_MODE`, EXIF rotation + upright box normalization); `init()`/`close()` manage ML Kit, YOLO, Lite, and Depth together.
 - **`AndroidDetectionEngine.kt`:** Dispatches `YOLO`, `YOLO_OPEN_VOCAB` (falls back to `YOLO` → `MLKIT`), `BALANCED_LITE2` (falls back to `FAST_LITE` → `YOLO`), `FAST_LITE`, `MLKIT`, `VISION_AI` (streamlined 5-way plain directions prompt, `<= 6 words`), and `HYBRID` (YOLO-first with ML Kit fallback).
 - **`AndroidMultilingualTts.kt`:** HK Cantonese (`yue-hk-x-yud-local` / `yue-HK`) & `en-US` WAV synthesis + direct `speakDirectly(..., speechRate)` (cached voice selection + speech-rate tracking to avoid redundant binder IPC, `zh-TW`/`zh` fallback when HK Cantonese voice data isn't installed); overrides `onStop()`, releases `activeDone` instantly on `stop()` so the TTS mutex never stalls, and stops speech cleanly on coroutine cancellation (`NonCancellable`).
@@ -236,23 +237,26 @@
 
 ### D. Phase 0 + Phase 1 On-Device Accuracy Evaluation (2026-12-31, `emulator-5554`, 398 timestamps / 200 unique labeled frames)
 - **Scripts:** `samples/blind-helper/benchmarks/run_obstacle_eval.py` + `score_obstacle_eval.py` | **Labels:** `labels/obstacle_labels.csv` (200 rows, `labeler=agent-draft`)
-- **Report:** `samples/blind-helper/benchmarks/results/obstacle_accuracy_baseline_vs_after.md`
-- **Floor calibration valid rate (`after`):** `L_w5Dc2m5XI` **95.3%** (121/127), `oL5bVJVoNMQ` **93.8%** (120/128), `x_UO_YQAD_k` **98.6%** (141/143).
+- **Report:** `samples/blind-helper/benchmarks/results/obstacle_accuracy_baseline_vs_after2.md` *(also `baseline_vs_after.md`)*
+- **Floor calibration valid rate (`after2`, `12° ± 12°` prior):** `L_w5Dc2m5XI` **95.3%** (121/127), `oL5bVJVoNMQ` **93.8%** (120/128), `x_UO_YQAD_k` **98.6%** (141/143).
 
-| Mode | Metric | Baseline (raw) | After (raw) | After (stable) | Delta (base → stable) |
+| Mode | Metric | Baseline (raw) | After (raw) | After2 (stable) | Delta (base → after2) |
 |---|---|---:|---:|---:|---:|
-| `fast_depth` | Path-blocked F1 | 27.5% | 28.6% | 28.6% | +1.0 pp |
-| `fast_depth` | Wall Recall | 36.4% (4/11) | 54.5% (6/11) | 54.5% (6/11) | **+18.2 pp** |
-| `fast_depth` | FA Rate (clear) | 29.3% | 34.7% | 34.7% | +5.3 pp |
-| `fast_depth` | Distance Jitter (med `|Δd|`) | 0.173 m | 0.131 m | **0.062 m** | **-0.110 m (-64%)** |
-| `fast_depth` | Det / Depth Latency | 54.4 / 136.5 ms | 59.6 / 146.2 ms | 59.6 / 146.2 ms | +5.2 / +9.7 ms |
-| `high_accuracy` | Path-blocked F1 | 33.1% | 34.5% | 34.5% | +1.5 pp |
-| `high_accuracy` | Wall Recall | 0.0% (0/11) | 18.2% (2/11) | 18.2% (2/11) | **+18.2 pp** |
-| `high_accuracy` | FA Rate (clear) | 37.3% | 43.3% | 43.3% | +6.0 pp |
-| `high_accuracy` | Distance Jitter (med `|Δd|`) | 0.167 m | 0.282 m | **0.128 m** | **-0.039 m (-23%)** |
-| `high_accuracy` | Det / Depth Latency | 150.4 / 139.0 ms | 167.2 / 149.4 ms | 167.2 / 149.4 ms | +16.8 / +10.4 ms |
+| `high_accuracy` | Path-blocked F1 | 33.1% | 34.5% | **37.9%** | **+4.9 pp** |
+| `high_accuracy` | Path-blocked Precision | 27.3% | 27.0% | **33.3%** | **+6.1 pp** |
+| `high_accuracy` | True Wall Recall (depth `wall`) | 0.0% (0/11) | 18.2% (2/11) | 9.1% (1/11) | **+9.1 pp** |
+| `high_accuracy` | Side-Surface Hits (wall frames) | 1/11 | — | **4/11** | **+27.3 pp** |
+| `high_accuracy` | FA Rate (clear) | 37.3% | 43.3% | **29.3%** | **−8.0 pp** |
+| `high_accuracy` | Distance Jitter (med `|Δd|`) | 0.167 m | 0.282 m | **0.145 m** | **−0.022 m (−13%)** |
+| `high_accuracy` | Det / Depth Latency | 150.4 / 139.0 ms | 167.2 / 149.4 ms | 162.5 / 146.0 ms | +12.1 / +7.1 ms |
+| `fast_depth` | Path-blocked F1 | 27.5% | 28.6% | 23.9% | −3.7 pp |
+| `fast_depth` | True Wall Recall (depth `wall`) | 0.0% (0/11) | 18.2% (2/11) | 9.1% (1/11) | **+9.1 pp** |
+| `fast_depth` | Side-Surface Hits (wall frames) | 1/11 | — | **4/11** | **+27.3 pp** |
+| `fast_depth` | FA Rate (clear) | 29.3% | 34.7% | 30.7% | +1.3 pp |
+| `fast_depth` | Distance Jitter (med `|Δd|`) | 0.173 m | 0.131 m | **0.051 m** | **−0.122 m (−71%)** |
+| `fast_depth` | Det / Depth Latency | 54.4 / 136.5 ms | 59.6 / 146.2 ms | 58.9 / 144.8 ms | +4.4 / +8.3 ms |
 
-- **Notes:** Person recall stayed **87.2%** (`high_accuracy`) / **79.5%** (`fast_depth`). No real refrigerators appear in the 3 campus videos (door→fridge confusion `0.0%`; fridge FP `0.0%` on `high_accuracy`, `1.5%` on `fast_depth`). On `oL5bVJVoNMQ`, un-prioritized pitch search hit the `30°` rail in narrow corridors, contributing to `close_surface` false alarms — next step is phone gravity-pitch validation and tape-measured photo checks.
+- **Notes:** Person recall stayed **87.2%** (`high_accuracy`) / **79.5%** (`fast_depth`). Door recall stayed `3.8%` / `0.0%` (mostly transparent glass doors). No real refrigerators appear in the 3 campus videos. `MotionSensorLocation` now gates both gravity pitch and stillness power-saver so video playback and tethered Rokid never use an unattached phone accelerometer. `SpatialMath.toSpatialAlert()` derives `CLOSE/NEAR/FAR` from calibrated metres (suppressing distance on huge contradicting boxes), and `formatShortObstacleDistance()` rounds honestly to `0.5 m` up to `3 m` (omitting `> 3.25 m`).
 
 ---
 

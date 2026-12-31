@@ -39,6 +39,7 @@ import com.xgglass.core.DisplayOptions
 import com.xgglass.core.GlassesError
 import com.xgglass.core.GlassesEvent
 import com.xgglass.core.GlassesModel
+import com.xgglass.core.MotionSensorLocation
 import com.xgglass.core.ImageScaleMode
 import com.xgglass.core.MicrophoneOptions
 import com.xgglass.core.MicrophoneSession
@@ -101,6 +102,7 @@ class RayNeoRuntimeGlassesClient(
         supportsTapEvents = false,
         supportsBatteryEvents = true,
         supportsStreamingTextUpdates = false,
+        motionSensorLocation = MotionSensorLocation.HOST_DEVICE,
     ),
     eventBufferOverflow = BufferOverflow.SUSPEND,
 ) {

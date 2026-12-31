@@ -81,6 +81,7 @@ class RokidGlassesClient(
         canPlayAudioBytes = true,
         supportsTapEvents = false,
         supportsStreamingTextUpdates = true,
+        // glasses IMU not exposed via CXR; pitch auto-estimated
     ),
 ) {
 

@@ -69,7 +69,21 @@ data class DeviceCapabilities(
 
     /** True when repeated [DisplayMode.APPEND] or forced updates are suitable for streamed text. */
     val supportsStreamingTextUpdates: Boolean = false,
+
+    /** Where the motion/IMU sensor rigidly attached to the camera lives. */
+    val motionSensorLocation: MotionSensorLocation = MotionSensorLocation.NONE,
 )
+
+/**
+ * Declares whether the host Android device's accelerometer/gravity sensor shares a rigid frame
+ * with the camera providing frames to the app.
+ */
+enum class MotionSensorLocation {
+    /** No camera-attached IMU is available (e.g. video playback, phone-tethered glasses). */
+    NONE,
+    /** The app runs on the same device as the camera (phone back camera, or on-glasses OS). */
+    HOST_DEVICE,
+}
 
 enum class PhotoQuality {
     LOWEST,

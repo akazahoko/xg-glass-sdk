@@ -334,3 +334,9 @@ All phases below are implemented, built under JDK 21, and smoke-tested on `emula
   - **Distance Jitter (med `|Δd|`):** `fast_depth` `0.173 m → 0.062 m` (-64%); `high_accuracy` `0.167 m → 0.128 m` (-23%).
   - **Live smoke test:** 70.7 s Obstacle Mode run on `emulator-5554` (`~3.8 FPS`, `avg 239 ms`), clean `Hybrid obstacle summary`, zero crashes/`SIGSEGV`.
 - Next: spot-check draft labels, test on a real arm64 phone (with gravity pitch + tape-measured photos like `wall_2.0m.jpg`), and tighten un-prioritized pitch search in narrow corridors (`oL5bVJVoNMQ` hit the 30° rail).
+
+### 2026-12-31 (2) — Glasses-Ready Motion Source & Metric Distance Consistency (`after2`)
+- Added `MotionSensorLocation` (`NONE`, `HOST_DEVICE`) to `DeviceCapabilities`: live Simulator / RayNeo runtime / INMO runtime report `HOST_DEVICE`; video playback and phone-tethered Rokid report `NONE`.
+- Gated gravity pitch and stillness power-saver on `HOST_DEVICE` (no more fake `0°` emulator/desk tilt or flip-flopping power-saver on video playback); falls back to `12° ± 12°` (phone chest) / `10° ± 12°` (glasses) priors with user-tunable `camera_position` (`auto`/`phone_chest`/`glasses`) and `camera_pitch_offset` (`-30°..30°`).
+- Updated `SpatialMath.toSpatialAlert()` to derive `CLOSE`/`NEAR`/`FAR` from calibrated metres (suppressing distance when a huge box contradicts far metres) and updated `formatShortObstacleDistance()` to round honestly to `0.5 m` up to `3 m` (omitting `> 3.25 m`).
+- Relaxed calibrated wall rule to `60%` within `±20%`, split `True Wall Recall` vs `Wall/Obstacle Recall` + `Side-Surface Hits` in `score_obstacle_eval.py`, and re-ran `--tag after2` (`high_accuracy`: Path F1 **`37.9%` (+4.9 pp)**, Prec **`33.3%` (+6.1 pp)**, FA clear **`29.3%` (−8.0 pp)**, True Wall `9.1%` + Side-Surf `4/11`; `fast_depth`: Jitter **`0.051 m` (−71%)**).

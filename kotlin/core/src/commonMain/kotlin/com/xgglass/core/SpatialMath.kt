@@ -205,11 +205,29 @@ object SpatialMath {
         val height = (item.box.bottom - item.box.top).coerceAtLeast(0f)
         // Ignore high non-walking items (ceiling lights, wall screens, high signs)
         if (item.box.bottom < 0.42f && area < 0.25f) return null
-        val distanceLevel = if (area >= 0.28f * factor || height >= 0.62f * factor) {
+        val boxDistanceLevel = if (area >= 0.28f * factor || height >= 0.62f * factor) {
             DistanceLevel.CLOSE
         } else if (area >= 0.16f * factor || height >= 0.45f * factor) {
             DistanceLevel.NEAR
         } else DistanceLevel.FAR
+        var outDistanceM = estimateDistanceMeters(item, depthEstimate)
+        val sens = sensitivity.coerceIn(0.5f, 2.0f)
+        val distanceLevel = if (depthEstimate?.calibrated == true && outDistanceM != null) {
+            val d = outDistanceM
+            if (height >= 0.62f && d > 2.5f) {
+                // Huge box contradicting far metric distance: distance is unreliable, suppress number.
+                outDistanceM = null
+                boxDistanceLevel
+            } else {
+                when {
+                    d <= 1.2f * sens -> DistanceLevel.CLOSE
+                    d <= 2.5f * sens -> DistanceLevel.NEAR
+                    else -> DistanceLevel.FAR
+                }
+            }
+        } else {
+            boxDistanceLevel
+        }
         val overlapsCenter = item.box.left < 0.62f && item.box.right > 0.38f
         val urgent = (zone == HorizontalZone.CENTER && distanceLevel != DistanceLevel.FAR) ||
             (overlapsCenter && (area >= 0.22f * factor || height >= 0.52f * factor)) ||
@@ -222,7 +240,7 @@ object SpatialMath {
             zone = zone,
             azimuthDeg = azimuth,
             distanceLevel = distanceLevel,
-            distanceM = estimateDistanceMeters(item, depthEstimate),
+            distanceM = outDistanceM,
             pan = pan,
             isUrgent = urgent,
             clockHour = clockHour,

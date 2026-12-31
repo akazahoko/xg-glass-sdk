@@ -234,5 +234,13 @@ class BlindHelperLogicTest {
         assertEquals("Obstacle front", BlindHelperEntry.formatSpatialWarning(uncertainObstacle, cantonese = false))
         assertEquals("正前有障礙物，1米內", BlindHelperEntry.formatSpatialWarning(closeObstacle, cantonese = true))
         assertEquals("Obstacle front, under 1m", BlindHelperEntry.formatSpatialWarning(closeObstacle, cantonese = false))
+
+        val midClose = closeObstacle.copy(distanceM = 2.4f)
+        assertEquals("正前有障礙物，2.5米", BlindHelperEntry.formatSpatialWarning(midClose, cantonese = true))
+        assertEquals("Obstacle front, 2.5m", BlindHelperEntry.formatSpatialWarning(midClose, cantonese = false))
+
+        val tooFar = closeObstacle.copy(distanceM = 8.0f)
+        assertEquals("正前有障礙物", BlindHelperEntry.formatSpatialWarning(tooFar, cantonese = true))
+        assertEquals("Obstacle front", BlindHelperEntry.formatSpatialWarning(tooFar, cantonese = false))
     }
 }

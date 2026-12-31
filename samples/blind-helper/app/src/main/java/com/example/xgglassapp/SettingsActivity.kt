@@ -88,6 +88,8 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var etUserHeight: EditText
     private lateinit var tvCameraPositionTitle: TextView
     private lateinit var spCameraPosition: Spinner
+    private lateinit var tvCameraPitchOffsetTitle: TextView
+    private lateinit var etCameraPitchOffset: EditText
 
     // Backend & save
     private lateinit var tvBackendTitle: TextView
@@ -108,7 +110,7 @@ class SettingsActivity : AppCompatActivity() {
     private var selectedPerfModeRaw: String = "balanced"
     private var selectedEnlargeFilterRaw: String = "sharpen"
     private var selectedVerbosityRaw: String = "normal"
-    private var selectedCameraPositionRaw: String = "phone_chest"
+    private var selectedCameraPositionRaw: String = "auto"
 
     // Guards against re-entrant AdapterView callbacks while rebuilding adapters for a language switch
     private var isApplyingLanguage: Boolean = false
@@ -209,6 +211,8 @@ class SettingsActivity : AppCompatActivity() {
             etUserHeight = findViewById(R.id.etUserHeight)
             tvCameraPositionTitle = findViewById(R.id.tvCameraPositionTitle)
             spCameraPosition = findViewById(R.id.spCameraPosition)
+            tvCameraPitchOffsetTitle = findViewById(R.id.tvCameraPitchOffsetTitle)
+            etCameraPitchOffset = findViewById(R.id.etCameraPitchOffset)
             tvBackendTitle = findViewById(R.id.tvBackendTitle)
             tvBackend = findViewById(R.id.tvBackend)
             tvBackendHint = findViewById(R.id.tvBackendHint)
@@ -273,6 +277,7 @@ class SettingsActivity : AppCompatActivity() {
             selectedVerbosityRaw = settingsManager.getVerbosity().trim().lowercase()
             selectedCameraPositionRaw = settingsManager.getCameraPosition().trim().lowercase()
             etUserHeight.setText(settingsManager.getUserHeightCm().toString())
+            etCameraPitchOffset.setText(settingsManager.getCameraPitchOffsetDeg().toString())
 
             // Set up UI language spinner (previews UI language immediately without persisting until Save)
             setupSpinner(spUiLanguage, selectedUiLanguageRaw, UiStrings.uiLanguageOptions())
@@ -482,6 +487,8 @@ class SettingsActivity : AppCompatActivity() {
             etUserHeight.contentDescription = UiStrings.userHeightDesc(zh)
             tvCameraPositionTitle.text = UiStrings.cameraPositionHeader(zh)
             spCameraPosition.contentDescription = UiStrings.cameraPositionDesc(zh)
+            tvCameraPitchOffsetTitle.text = UiStrings.cameraPitchOffsetHeader(zh)
+            etCameraPitchOffset.contentDescription = UiStrings.cameraPitchOffsetDesc(zh)
 
             tvBackendTitle.text = UiStrings.backendSectionTitle(zh)
             tvSettingsSafetyDisclaimer.text = UiStrings.safetyDisclaimer(zh)
@@ -576,6 +583,10 @@ class SettingsActivity : AppCompatActivity() {
                 settingsManager.setUserHeightCm(parsedHeight)
             }
             settingsManager.setCameraPosition(selectedCameraPositionRaw)
+            val parsedPitchOffset = etCameraPitchOffset.text?.toString()?.trim()?.toFloatOrNull()
+            if (parsedPitchOffset != null && parsedPitchOffset.isFinite()) {
+                settingsManager.setCameraPitchOffsetDeg(parsedPitchOffset)
+            }
 
             runCatching {
                 renderDetectionBackend(tvBackend, tvBackendHint, selectedDetectionModelRaw, zh)

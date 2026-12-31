@@ -14,11 +14,13 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.util.Log
 import com.xgglass.core.CameraGeometry
+import com.xgglass.core.DEFAULT_PITCH_PRIOR_PHONE_CHEST_DEG
 import com.xgglass.core.DepthAnalyzer
 import com.xgglass.core.DepthEstimate
 import com.xgglass.core.DetectedItem
 import com.xgglass.core.DetectionModel
 import com.xgglass.core.DetectionOptions
+import com.xgglass.core.NO_SENSOR_PITCH_HALF_WIDTH_DEG
 import com.xgglass.core.ObstaclePolicy
 import com.xgglass.core.ObstacleTracker
 import com.xgglass.core.SpatialAlert
@@ -223,7 +225,8 @@ object ObstacleEvalRunner {
             val evalGeometry = CameraGeometry(
                 heightM = 1.29f,
                 vFovDeg = if (isLandscape) 40f else 65f,
-                pitchDownDeg = null,
+                pitchDownDeg = DEFAULT_PITCH_PRIOR_PHONE_CHEST_DEG,
+                pitchSearchHalfWidthDeg = NO_SENSOR_PITCH_HALF_WIDTH_DEG,
             )
             AndroidCameraGeometry.overrideGeometry = evalGeometry
             val totalSteps = if (durationMs > 0L) (((durationMs - 1L) / SAMPLE_STEP_MS).toInt() + 1) else 0
@@ -422,7 +425,8 @@ object ObstacleEvalRunner {
         val evalGeometry = CameraGeometry(
             heightM = 1.29f,
             vFovDeg = if (isPortrait) 65f else 40f,
-            pitchDownDeg = null,
+            pitchDownDeg = DEFAULT_PITCH_PRIOR_PHONE_CHEST_DEG,
+            pitchSearchHalfWidthDeg = NO_SENSOR_PITCH_HALF_WIDTH_DEG,
         )
         AndroidCameraGeometry.overrideGeometry = evalGeometry
         AndroidCameraGeometry.resetCalibrator()

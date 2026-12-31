@@ -180,13 +180,13 @@ object DepthAnalyzer {
                 wallVals.sort()
                 val med = wallVals[wallVals.size / 2]
                 if (med < wallThresholdM) {
-                    val lo = med * 0.85f
-                    val hi = med * 1.15f
+                    val lo = med * 0.80f
+                    val hi = med * 1.20f
                     var within = 0
                     for (m in wallVals) {
                         if (m in lo..hi) within += 1
                     }
-                    within.toFloat() / wallVals.size.toFloat() >= 0.70f
+                    within.toFloat() / wallVals.size.toFloat() >= 0.60f
                 } else {
                     false
                 }

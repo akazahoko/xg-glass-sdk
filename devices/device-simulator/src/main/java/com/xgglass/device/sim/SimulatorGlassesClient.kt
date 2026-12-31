@@ -36,6 +36,7 @@ import com.xgglass.core.GlassesEvent
 import com.xgglass.core.GlassesError
 import com.xgglass.core.GlassesModel
 import com.xgglass.core.HapticPattern
+import com.xgglass.core.MotionSensorLocation
 import com.xgglass.core.MicrophoneOptions
 import com.xgglass.core.MicrophoneSession
 import com.xgglass.core.OcrOptions
@@ -119,6 +120,7 @@ class SimulatorGlassesClient(
         supportsLongPressEvents = true,
         supportsBatteryEvents = true,
         supportsStreamingTextUpdates = false,
+        motionSensorLocation = if (videoPath == null) MotionSensorLocation.HOST_DEVICE else MotionSensorLocation.NONE,
     ),
 ) {
 

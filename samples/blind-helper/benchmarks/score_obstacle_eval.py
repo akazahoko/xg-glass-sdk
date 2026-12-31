@@ -180,6 +180,8 @@ def compute_metrics(
     videos = by_mode.get(mode, {})
     tp = fp = fn = tn = 0
     wall_total = wall_hit = 0
+    true_wall_hit = 0
+    side_surface_hit = 0
     wall_fa_total = wall_fa_hit = 0
 
     cls_total = {c: 0 for c in TARGET_CLASSES}
@@ -220,11 +222,21 @@ def compute_metrics(
         }
         frontal_alert_raw = {al["label"] for al in frontal_alerts if al["direction"] in FRONTAL_DIRS}
         wall_hit_flag = any(lbl in WALL_ALERT_LABELS for lbl in (frontal_alert_labels | frontal_alert_raw))
+        depth_obj = fr.get("depth") or {}
+        depth_alert = depth_obj.get("depthAlert") or {}
+        da_label = (depth_alert.get("label") or "").strip().lower()
+        da_dir = (depth_alert.get("direction") or "").strip().upper()
+        true_wall_flag = da_label in ("wall", "wall_or_door") and da_dir in FRONTAL_DIRS
+        side_surface_flag = da_label in ("close_surface", "wall", "wall_or_door") and da_dir in ("LEFT", "RIGHT")
 
         if row["wall_ahead"]:
             wall_total += 1
             if wall_hit_flag:
                 wall_hit += 1
+            if true_wall_flag:
+                true_wall_hit += 1
+            if side_surface_flag:
+                side_surface_hit += 1
         if not row["path_blocked"]:
             wall_fa_total += 1
             if pred_blocked:
@@ -332,6 +344,9 @@ def compute_metrics(
         "wall_total": wall_total,
         "wall_hit": wall_hit,
         "wall_recall": (wall_hit / wall_total) if wall_total > 0 else None,
+        "true_wall_hit": true_wall_hit,
+        "true_wall_recall": (true_wall_hit / wall_total) if wall_total > 0 else None,
+        "side_surface_hit": side_surface_hit,
         "fa_total": wall_fa_total,
         "fa_hit": wall_fa_hit,
         "fa_rate": (wall_fa_hit / wall_fa_total) if wall_fa_total > 0 else None,
@@ -400,14 +415,16 @@ def render_single_report(tag: str, metrics_list: List[dict], photo_errs: Dict[st
         "",
         "## Summary Metrics",
         "",
-        "| Mode | Stream | Joined | Path Prec | Path Rec | Path F1 | Wall Rec | FA Rate (clear) | Dist Bucket Acc | Jitter (med |Δd|) | Det (ms) | Depth (ms) |",
-        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        "| Mode | Stream | Joined | Path Prec | Path Rec | Path F1 | True Wall Rec | Wall/Obs Rec | Side-Surf Hits | FA Rate (clear) | Dist Bucket Acc | Jitter (med |Δd|) | Det (ms) | Depth (ms) |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for m in metrics_list:
         stream = "stable" if m["use_stable"] else "raw"
         lines.append(
             f"| `{m['mode']}` | {stream} | {m['joined']} | {fmt_pct(m['precision'])} | {fmt_pct(m['recall'])} | "
-            f"{fmt_pct(m['f1'])} | {fmt_pct(m['wall_recall'])} ({m['wall_hit']}/{m['wall_total']}) | "
+            f"{fmt_pct(m['f1'])} | {fmt_pct(m['true_wall_recall'])} ({m['true_wall_hit']}/{m['wall_total']}) | "
+            f"{fmt_pct(m['wall_recall'])} ({m['wall_hit']}/{m['wall_total']}) | "
+            f"{m['side_surface_hit']}/{m['wall_total']} | "
             f"{fmt_pct(m['fa_rate'])} ({m['fa_hit']}/{m['fa_total']}) | "
             f"{fmt_pct(m['bucket_acc'])} ({m['bucket_match']}/{m['bucket_total']}) | "
             f"{fmt_num(m['jitter_median'], ' m')} (n={m['jitter_n']}) | "
@@ -471,7 +488,9 @@ def render_compare_report(base_tag: str, after_tag: str, base_metrics: Dict[str,
             ("Path-blocked F1", b["f1"], a["f1"], "pct"),
             ("Path-blocked Precision", b["precision"], a["precision"], "pct"),
             ("Path-blocked Recall", b["recall"], a["recall"], "pct"),
-            ("Wall Recall", b["wall_recall"], a["wall_recall"], "pct"),
+            ("True Wall Recall", b["true_wall_recall"], a["true_wall_recall"], "pct"),
+            ("Wall/Obstacle Recall", b["wall_recall"], a["wall_recall"], "pct"),
+            ("Side-Surface Hits (wall frames)", b["side_surface_hit"] / max(1, b["wall_total"]), a["side_surface_hit"] / max(1, a["wall_total"]), "pct"),
             ("False-Alarm Rate (clear)", b["fa_rate"], a["fa_rate"], "pct"),
             ("Door Recall", b["cls_recall"]["door"], a["cls_recall"]["door"], "pct"),
             ("Fridge Recall", b["cls_recall"]["refrigerator"], a["cls_recall"]["refrigerator"], "pct"),
