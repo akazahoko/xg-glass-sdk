@@ -1,7 +1,7 @@
 # Vision-Assist SDK API Reference
 
 > **Scope:** Shared vision-assist modules in `kotlin/core` (`com.xgglass.core`) and `kotlin/core-android` (`com.xgglass.core.android`).  
-> **Synced to:** `HEAD = 2e96dd7` (2026-12-28) · Proposal Objective 4, Task 4.1  
+> **Updated:** 2027-01-01 (adds section 11 shared helpers extracted from Blind Helper; formerly in `vision-assist-sdk-new-functions.md`)
 > **Security note:** Never hardcode or commit API keys; load `aiApiKey` from runtime settings.
 
 ---
@@ -775,3 +775,141 @@ class ObstacleTracker(
 ### Extended `DepthAnalyzer` & `SpatialMath` Signatures
 - `DepthAnalyzer.analyzeInverseDepth(depthMap, width, height, latencyMs, sensitivity = 1.0f, geometry: CameraGeometry? = null, calibrator: DepthCalibrator? = null): DepthEstimate` — populates `metricGrid` (`32×32` metres), `calibrated`, `calibScale`, `calibShift`, `pitchDownDeg`, and `wallAhead` (`60%` of ROI `x=0.35..0.65, y=0.22..0.60` within `±20%` of median `< 1.5 m * sensitivity`; uncalibrated fallback available).
 - `SpatialMath.estimateDistanceMeters(item, depthEstimate = null, geometry: CameraGeometry? = null): Float?` — fuses ground-contact (`0.50`), box-lower-half metric depth (`0.35`), and FOV-aware pinhole (`0.15`) when calibrated; falls back to legacy sector/pinhole blend otherwise. `SpatialMath.toSpatialAlert()` derives `CLOSE`/`NEAR`/`FAR` from calibrated metres (suppressing `distanceM` when a huge box contradicts far metres).
+
+---
+
+## 11. Shared Helper APIs (2027-01-01)
+
+These helpers were extracted from the Blind Helper sample so other apps can reuse them.
+Previously documented separately in `vision-assist-sdk-new-functions.md`.
+
+### `AssistLanguage` (`kotlin/core`)
+Source: [`AssistLanguage.kt`](../kotlin/core/src/commonMain/kotlin/com/xgglass/core/AssistLanguage.kt)
+
+Normalizes model/speech language tokens (raw `yue`/`en`, locale codes, or Chinese labels) into
+one branch and platform tag. Replaces the sample app's former `LanguageHelper`.
+
+```kotlin
+object AssistLanguage {
+    fun isCantonese(modelLanguage: String?): Boolean
+    fun isEnglish(modelLanguage: String?): Boolean
+    fun recognitionLanguageTag(modelLanguage: String?): String // "yue-Hant-HK" or "en-US"
+    fun ttsLanguageTag(modelLanguage: String?): String         // "yue-HK" or "en-US"
+    fun ocrLanguageHint(modelLanguage: String?): String        // "yue" or "en"
+}
+```
+
+Cantonese tokens: `yue`, `yue-hk`, `zh`, `zh-hk`, `zh-hant`, `zh-hant-hk`, `cantonese`,
+`cantonese-hk`, `粵語`, `廣東話`, `中文`. English tokens: `en`, `en-us`, `en-gb`, `en-au`,
+`en-za`, `en-ca`, `english`. Case/whitespace-insensitive; `null`/unknown defaults to English.
+
+### `ObstacleNarration` (`kotlin/core`)
+Source: [`ObstacleNarration.kt`](../kotlin/core/src/commonMain/kotlin/com/xgglass/core/ObstacleNarration.kt)
+
+Pure-Kotlin EN / Hong Kong Cantonese obstacle speech and ranking helpers.
+
+```kotlin
+object ObstacleNarration {
+    fun directionPhrase(direction: DirectionSector, cantonese: Boolean): String
+    fun localizedObstacleNoun(label: String, cantonese: Boolean): String
+    fun formatShortObstacleDistance(distanceM: Float?, cantonese: Boolean): String?
+    fun formatApproxDistance(distanceM: Float?, cantonese: Boolean): String?
+    fun formatSpatialWarning(alert: SpatialAlert, cantonese: Boolean): String
+    fun isGenericObstacleLabel(label: String): Boolean
+    fun obstaclePriorityWeight(label: String): Float
+    fun shouldSuppressFridgeFalsePositive(item: DetectedItem): Boolean
+    fun formatSensitivity(value: Float): String
+}
+```
+
+- `formatShortObstacleDistance`: half-metre spoken rounding up to `3.25 m`; `null` above that.
+- `formatApproxDistance`: approximate Find Object distance up to `3.5 m`.
+- `formatSpatialWarning`: e.g. `"正前有門，1米"` / `"Door front, 1m"`; distance only for `CLOSE`
+  or `distanceM <= 1.5 m`; `drop_off` maps to `"正前有落差"` / `"Drop-off ahead"`.
+- `obstaclePriorityWeight`: `1.6f` for doors/stairs/escalators/curbs/drop-offs/pillars/walls,
+  `0.45f` for refrigerators, `1.0f` otherwise.
+- `shouldSuppressFridgeFalsePositive`: filters low-confidence (`< 0.62`) tall doorway-like
+  `refrigerator` detections.
+- `formatSensitivity`: clamps to `0.5..2.0` with a US decimal dot.
+
+### `DetectionModelSelector` (`kotlin/core`)
+Source: [`DetectionResult.kt`](../kotlin/core/src/commonMain/kotlin/com/xgglass/core/DetectionResult.kt)
+
+```kotlin
+object DetectionModelSelector {
+    fun selectLocal(
+        fallbackOfflineActive: Boolean,
+        selectedDetectionModel: DetectionModel,
+        perfMode: String,
+    ): DetectionModel
+}
+```
+
+`fallbackOfflineActive -> BALANCED_LITE2`; explicit `MLKIT`/`YOLO` win; otherwise
+`fast_depth -> FAST_LITE`, `high_accuracy -> YOLO_OPEN_VOCAB`, default `BALANCED_LITE2`.
+
+### `IntentParser.extractFollowUpPrompt` (`kotlin/core`)
+Source: [`IntentModels.kt`](../kotlin/core/src/commonMain/kotlin/com/xgglass/core/IntentModels.kt)
+
+```kotlin
+fun extractFollowUpPrompt(targetObject: String?, rawQuestion: String): String
+```
+
+Prefers a non-blank target and strips bare `follow up` / `ask again` / `追問` prefixes and
+surrounding punctuation.
+
+### `BoundingBoxNorm.iou` (`kotlin/core`)
+Source: [`VisionModels.kt`](../kotlin/core/src/commonMain/kotlin/com/xgglass/core/VisionModels.kt)
+
+```kotlin
+fun BoundingBoxNorm.iou(other: BoundingBoxNorm): Float
+```
+
+Standard IoU of two normalized boxes, shared by `ObstacleTracker` and apps pinning/deduplicating
+boxes across frames.
+
+### `SpatialMath.panForDirection` (`kotlin/core`)
+Source: [`SpatialMath.kt`](../kotlin/core/src/commonMain/kotlin/com/xgglass/core/SpatialMath.kt)
+
+```kotlin
+fun panForDirection(direction: DirectionSector): Float
+```
+
+Stereo pan `-0.8` / `-0.4` / `0` / `0.4` / `0.8` for `LEFT` / `FRONT_LEFT` / `FRONT` /
+`FRONT_RIGHT` / `RIGHT`. `toSpatialAlert()` now reuses `toClockHour()` internally.
+
+### `AndroidImageProcessor.decodeSampledBitmap` (`kotlin/core-android`)
+Source: [`AndroidImageProcessor.kt`](../kotlin/core-android/src/main/java/com/xgglass/core/android/AndroidImageProcessor.kt)
+
+```kotlin
+suspend fun decodeSampledBitmap(
+    bytes: ByteArray,
+    maxDim: Int = 1080,
+    mutable: Boolean = false,
+): Bitmap?
+```
+
+Bounds-first sampled decode on `Dispatchers.Default`; doubles `inSampleSize` until both
+dimensions are `<= maxDim`; returns `null` for empty/invalid data. Replaces duplicated activity
+helpers and the unused `AndroidImagePreprocessor.decodeScaledBitmap`.
+
+### `AndroidDetectionOverlay.drawDetectionBoxes` (`kotlin/core-android`)
+Source: [`AndroidDetectionOverlay.kt`](../kotlin/core-android/src/main/java/com/xgglass/core/android/AndroidDetectionOverlay.kt)
+
+```kotlin
+object AndroidDetectionOverlay {
+    fun drawDetectionBoxes(source: Bitmap, items: List<DetectedItem>): Bitmap
+}
+```
+
+Draws shared green boxes and `<label> <confidence>% · <distance>m` pills on a preview bitmap;
+copies to `ARGB_8888` if needed. Caller owns the returned bitmap.
+
+### Migration Notes
+
+- `samples/blind-helper/.../LanguageHelper.kt` removed — use `AssistLanguage`.
+- Per-activity decode/overlay copies removed — use `AndroidImageProcessor` +
+  `AndroidDetectionOverlay`.
+- `checkCrosswalkCommand` / `checkCurrencyCommand` / `checkExpiryCommand` share
+  `runHighDetailVisionTool`; `read_text` reuses the shared offline OCR fallback.
+- Dead badge/section/string helpers removed from `Indicator.kt`, `MainActivity.kt`, `UiStrings.kt`.

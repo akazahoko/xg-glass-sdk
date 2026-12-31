@@ -11,6 +11,21 @@ data class BoundingBoxNorm(
     }
 }
 
+/** Intersection-over-union of two normalized bounding boxes. */
+fun BoundingBoxNorm.iou(other: BoundingBoxNorm): Float {
+    val interLeft = maxOf(left, other.left)
+    val interTop = maxOf(top, other.top)
+    val interRight = minOf(right, other.right)
+    val interBottom = minOf(bottom, other.bottom)
+    val interArea = (interRight - interLeft).coerceAtLeast(0f) *
+        (interBottom - interTop).coerceAtLeast(0f)
+    if (interArea <= 0f) return 0f
+    val areaA = (right - left).coerceAtLeast(0f) * (bottom - top).coerceAtLeast(0f)
+    val areaB = (other.right - other.left).coerceAtLeast(0f) * (other.bottom - other.top).coerceAtLeast(0f)
+    val union = areaA + areaB - interArea
+    return if (union > 0f) interArea / union else 0f
+}
+
 enum class DetectorBackend {
     MLKIT_DEFAULT,
     YOLO_TFLITE,

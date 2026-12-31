@@ -3,9 +3,12 @@ package com.example.xgglassapp.logic
 import com.xgglass.core.BoundingBoxNorm
 import com.xgglass.core.DetectedItem
 import com.xgglass.core.DetectionModel
+import com.xgglass.core.DetectionModelSelector
 import com.xgglass.core.DirectionSector
 import com.xgglass.core.DistanceLevel
 import com.xgglass.core.HorizontalZone
+import com.xgglass.core.IntentParser
+import com.xgglass.core.ObstacleNarration
 import com.xgglass.core.SpatialAlert
 import java.util.Locale
 import org.junit.Assert.assertEquals
@@ -28,9 +31,9 @@ class BlindHelperLogicTest {
         val prevLocale = Locale.getDefault()
         try {
             Locale.setDefault(Locale.GERMANY)
-            assertEquals("1.5", BlindHelperEntry.formatSensitivity(1.5f))
-            assertEquals("0.5", BlindHelperEntry.formatSensitivity(0.1f))
-            assertEquals("2.0", BlindHelperEntry.formatSensitivity(3.2f))
+            assertEquals("1.5", ObstacleNarration.formatSensitivity(1.5f))
+            assertEquals("0.5", ObstacleNarration.formatSensitivity(0.1f))
+            assertEquals("2.0", ObstacleNarration.formatSensitivity(3.2f))
         } finally {
             Locale.setDefault(prevLocale)
         }
@@ -40,7 +43,7 @@ class BlindHelperLogicTest {
     fun `selectLocalBackendModel preserves YOLO and honors fallback and perf modes`() {
         assertEquals(
             DetectionModel.YOLO,
-            BlindHelperEntry.selectLocalBackendModel(
+            DetectionModelSelector.selectLocal(
                 fallbackOfflineActive = false,
                 selectedDetectionModel = DetectionModel.YOLO,
                 perfMode = "balanced",
@@ -48,7 +51,7 @@ class BlindHelperLogicTest {
         )
         assertEquals(
             DetectionModel.YOLO,
-            BlindHelperEntry.selectLocalBackendModel(
+            DetectionModelSelector.selectLocal(
                 fallbackOfflineActive = false,
                 selectedDetectionModel = DetectionModel.YOLO,
                 perfMode = "fast_depth",
@@ -56,7 +59,7 @@ class BlindHelperLogicTest {
         )
         assertEquals(
             DetectionModel.MLKIT,
-            BlindHelperEntry.selectLocalBackendModel(
+            DetectionModelSelector.selectLocal(
                 fallbackOfflineActive = false,
                 selectedDetectionModel = DetectionModel.MLKIT,
                 perfMode = "high_accuracy",
@@ -64,7 +67,7 @@ class BlindHelperLogicTest {
         )
         assertEquals(
             DetectionModel.BALANCED_LITE2,
-            BlindHelperEntry.selectLocalBackendModel(
+            DetectionModelSelector.selectLocal(
                 fallbackOfflineActive = true,
                 selectedDetectionModel = DetectionModel.YOLO,
                 perfMode = "fast_depth",
@@ -72,7 +75,7 @@ class BlindHelperLogicTest {
         )
         assertEquals(
             DetectionModel.FAST_LITE,
-            BlindHelperEntry.selectLocalBackendModel(
+            DetectionModelSelector.selectLocal(
                 fallbackOfflineActive = false,
                 selectedDetectionModel = DetectionModel.HYBRID,
                 perfMode = "fast_depth",
@@ -80,7 +83,7 @@ class BlindHelperLogicTest {
         )
         assertEquals(
             DetectionModel.YOLO_OPEN_VOCAB,
-            BlindHelperEntry.selectLocalBackendModel(
+            DetectionModelSelector.selectLocal(
                 fallbackOfflineActive = false,
                 selectedDetectionModel = DetectionModel.HYBRID,
                 perfMode = "high_accuracy",
@@ -88,7 +91,7 @@ class BlindHelperLogicTest {
         )
         assertEquals(
             DetectionModel.BALANCED_LITE2,
-            BlindHelperEntry.selectLocalBackendModel(
+            DetectionModelSelector.selectLocal(
                 fallbackOfflineActive = false,
                 selectedDetectionModel = DetectionModel.HYBRID,
                 perfMode = "balanced",
@@ -98,20 +101,20 @@ class BlindHelperLogicTest {
 
     @Test
     fun `extractFollowUpPrompt strips bare prefix and preserves real questions`() {
-        assertEquals("", BlindHelperEntry.extractFollowUpPrompt(null, "follow up"))
-        assertEquals("", BlindHelperEntry.extractFollowUpPrompt(null, "Follow-up:"))
-        assertEquals("", BlindHelperEntry.extractFollowUpPrompt(null, "追問："))
+        assertEquals("", IntentParser.extractFollowUpPrompt(null, "follow up"))
+        assertEquals("", IntentParser.extractFollowUpPrompt(null, "Follow-up:"))
+        assertEquals("", IntentParser.extractFollowUpPrompt(null, "追問："))
         assertEquals(
             "what color is it",
-            BlindHelperEntry.extractFollowUpPrompt(null, "follow up: what color is it?"),
+            IntentParser.extractFollowUpPrompt(null, "follow up: what color is it?"),
         )
         assertEquals(
             "有冇過期",
-            BlindHelperEntry.extractFollowUpPrompt(null, "追問：有冇過期？"),
+            IntentParser.extractFollowUpPrompt(null, "追問：有冇過期？"),
         )
         assertEquals(
             "the price",
-            BlindHelperEntry.extractFollowUpPrompt("the price", "follow up the price"),
+            IntentParser.extractFollowUpPrompt("the price", "follow up the price"),
         )
     }
 
@@ -126,22 +129,22 @@ class BlindHelperLogicTest {
 
     @Test
     fun `obstaclePriorityWeight prioritizes doors and hazards over refrigerator`() {
-        val doorWeight = BlindHelperEntry.obstaclePriorityWeight("door")
-        val fridgeWeight = BlindHelperEntry.obstaclePriorityWeight("refrigerator")
+        val doorWeight = ObstacleNarration.obstaclePriorityWeight("door")
+        val fridgeWeight = ObstacleNarration.obstaclePriorityWeight("refrigerator")
         assertTrue("Expected door weight > refrigerator weight", doorWeight > fridgeWeight)
         assertEquals(1.6f, doorWeight, 0.001f)
-        assertEquals(1.6f, BlindHelperEntry.obstaclePriorityWeight("closed door"), 0.001f)
-        assertEquals(1.6f, BlindHelperEntry.obstaclePriorityWeight("glass door"), 0.001f)
-        assertEquals(1.6f, BlindHelperEntry.obstaclePriorityWeight("stairs"), 0.001f)
-        assertEquals(1.6f, BlindHelperEntry.obstaclePriorityWeight("escalator"), 0.001f)
-        assertEquals(1.6f, BlindHelperEntry.obstaclePriorityWeight("curb"), 0.001f)
-        assertEquals(1.6f, BlindHelperEntry.obstaclePriorityWeight("drop_off"), 0.001f)
-        assertEquals(1.6f, BlindHelperEntry.obstaclePriorityWeight("pillar"), 0.001f)
-        assertEquals(1.6f, BlindHelperEntry.obstaclePriorityWeight("wall"), 0.001f)
-        assertEquals(1.6f, BlindHelperEntry.obstaclePriorityWeight("wall_or_door"), 0.001f)
+        assertEquals(1.6f, ObstacleNarration.obstaclePriorityWeight("closed door"), 0.001f)
+        assertEquals(1.6f, ObstacleNarration.obstaclePriorityWeight("glass door"), 0.001f)
+        assertEquals(1.6f, ObstacleNarration.obstaclePriorityWeight("stairs"), 0.001f)
+        assertEquals(1.6f, ObstacleNarration.obstaclePriorityWeight("escalator"), 0.001f)
+        assertEquals(1.6f, ObstacleNarration.obstaclePriorityWeight("curb"), 0.001f)
+        assertEquals(1.6f, ObstacleNarration.obstaclePriorityWeight("drop_off"), 0.001f)
+        assertEquals(1.6f, ObstacleNarration.obstaclePriorityWeight("pillar"), 0.001f)
+        assertEquals(1.6f, ObstacleNarration.obstaclePriorityWeight("wall"), 0.001f)
+        assertEquals(1.6f, ObstacleNarration.obstaclePriorityWeight("wall_or_door"), 0.001f)
         assertEquals(0.45f, fridgeWeight, 0.001f)
-        assertEquals(1.0f, BlindHelperEntry.obstaclePriorityWeight("person"), 0.001f)
-        assertEquals(1.0f, BlindHelperEntry.obstaclePriorityWeight("chair"), 0.001f)
+        assertEquals(1.0f, ObstacleNarration.obstaclePriorityWeight("person"), 0.001f)
+        assertEquals(1.0f, ObstacleNarration.obstaclePriorityWeight("chair"), 0.001f)
     }
 
     @Test
@@ -164,11 +167,11 @@ class BlindHelperLogicTest {
         )
         val tallLowConfDoor = tallLowConfFridge.copy(label = "door")
 
-        assertTrue(BlindHelperEntry.shouldSuppressFridgeFalsePositive(tallLowConfFridge))
-        assertFalse(BlindHelperEntry.shouldSuppressFridgeFalsePositive(highConfFridge))
-        assertFalse(BlindHelperEntry.shouldSuppressFridgeFalsePositive(wideLowConfFridge))
-        assertFalse(BlindHelperEntry.shouldSuppressFridgeFalsePositive(shortLowConfFridge))
-        assertFalse(BlindHelperEntry.shouldSuppressFridgeFalsePositive(tallLowConfDoor))
+        assertTrue(ObstacleNarration.shouldSuppressFridgeFalsePositive(tallLowConfFridge))
+        assertFalse(ObstacleNarration.shouldSuppressFridgeFalsePositive(highConfFridge))
+        assertFalse(ObstacleNarration.shouldSuppressFridgeFalsePositive(wideLowConfFridge))
+        assertFalse(ObstacleNarration.shouldSuppressFridgeFalsePositive(shortLowConfFridge))
+        assertFalse(ObstacleNarration.shouldSuppressFridgeFalsePositive(tallLowConfDoor))
     }
 
     @Test
@@ -199,14 +202,14 @@ class BlindHelperLogicTest {
         )
         val dropOff = closeDoor.copy(label = "drop_off")
 
-        assertEquals("左前有人", BlindHelperEntry.formatSpatialWarning(farPerson, cantonese = true))
-        assertEquals("Person front left", BlindHelperEntry.formatSpatialWarning(farPerson, cantonese = false))
-        assertEquals("正前有門，1米", BlindHelperEntry.formatSpatialWarning(closeDoor, cantonese = true))
-        assertEquals("Door front, 1m", BlindHelperEntry.formatSpatialWarning(closeDoor, cantonese = false))
-        assertEquals("正前有門，1.5米", BlindHelperEntry.formatSpatialWarning(nearButWithin1_5m, cantonese = true))
-        assertEquals("Door front, 1.5m", BlindHelperEntry.formatSpatialWarning(nearButWithin1_5m, cantonese = false))
-        assertEquals("正前有落差", BlindHelperEntry.formatSpatialWarning(dropOff, cantonese = true))
-        assertEquals("Drop-off ahead", BlindHelperEntry.formatSpatialWarning(dropOff, cantonese = false))
+        assertEquals("左前有人", ObstacleNarration.formatSpatialWarning(farPerson, cantonese = true))
+        assertEquals("Person front left", ObstacleNarration.formatSpatialWarning(farPerson, cantonese = false))
+        assertEquals("正前有門，1米", ObstacleNarration.formatSpatialWarning(closeDoor, cantonese = true))
+        assertEquals("Door front, 1m", ObstacleNarration.formatSpatialWarning(closeDoor, cantonese = false))
+        assertEquals("正前有門，1.5米", ObstacleNarration.formatSpatialWarning(nearButWithin1_5m, cantonese = true))
+        assertEquals("Door front, 1.5m", ObstacleNarration.formatSpatialWarning(nearButWithin1_5m, cantonese = false))
+        assertEquals("正前有落差", ObstacleNarration.formatSpatialWarning(dropOff, cantonese = true))
+        assertEquals("Drop-off ahead", ObstacleNarration.formatSpatialWarning(dropOff, cantonese = false))
     }
 
     @Test
@@ -228,19 +231,19 @@ class BlindHelperLogicTest {
             distanceM = 0.8f,
         )
 
-        assertEquals("正前有障礙物", BlindHelperEntry.formatSpatialWarning(closeSurface, cantonese = true))
-        assertEquals("Obstacle front", BlindHelperEntry.formatSpatialWarning(closeSurface, cantonese = false))
-        assertEquals("正前有障礙物", BlindHelperEntry.formatSpatialWarning(uncertainObstacle, cantonese = true))
-        assertEquals("Obstacle front", BlindHelperEntry.formatSpatialWarning(uncertainObstacle, cantonese = false))
-        assertEquals("正前有障礙物，1米內", BlindHelperEntry.formatSpatialWarning(closeObstacle, cantonese = true))
-        assertEquals("Obstacle front, under 1m", BlindHelperEntry.formatSpatialWarning(closeObstacle, cantonese = false))
+        assertEquals("正前有障礙物", ObstacleNarration.formatSpatialWarning(closeSurface, cantonese = true))
+        assertEquals("Obstacle front", ObstacleNarration.formatSpatialWarning(closeSurface, cantonese = false))
+        assertEquals("正前有障礙物", ObstacleNarration.formatSpatialWarning(uncertainObstacle, cantonese = true))
+        assertEquals("Obstacle front", ObstacleNarration.formatSpatialWarning(uncertainObstacle, cantonese = false))
+        assertEquals("正前有障礙物，1米內", ObstacleNarration.formatSpatialWarning(closeObstacle, cantonese = true))
+        assertEquals("Obstacle front, under 1m", ObstacleNarration.formatSpatialWarning(closeObstacle, cantonese = false))
 
         val midClose = closeObstacle.copy(distanceM = 2.4f)
-        assertEquals("正前有障礙物，2.5米", BlindHelperEntry.formatSpatialWarning(midClose, cantonese = true))
-        assertEquals("Obstacle front, 2.5m", BlindHelperEntry.formatSpatialWarning(midClose, cantonese = false))
+        assertEquals("正前有障礙物，2.5米", ObstacleNarration.formatSpatialWarning(midClose, cantonese = true))
+        assertEquals("Obstacle front, 2.5m", ObstacleNarration.formatSpatialWarning(midClose, cantonese = false))
 
         val tooFar = closeObstacle.copy(distanceM = 8.0f)
-        assertEquals("正前有障礙物", BlindHelperEntry.formatSpatialWarning(tooFar, cantonese = true))
-        assertEquals("Obstacle front", BlindHelperEntry.formatSpatialWarning(tooFar, cantonese = false))
+        assertEquals("正前有障礙物", ObstacleNarration.formatSpatialWarning(tooFar, cantonese = true))
+        assertEquals("Obstacle front", ObstacleNarration.formatSpatialWarning(tooFar, cantonese = false))
     }
 }

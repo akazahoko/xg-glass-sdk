@@ -36,6 +36,15 @@ object SpatialMath {
         DirectionSector.RIGHT -> 2
     }
 
+    /** Stereo pan (-0.8..0.8) for a coarse direction sector. */
+    fun panForDirection(direction: DirectionSector): Float = when (direction) {
+        DirectionSector.LEFT -> -0.8f
+        DirectionSector.FRONT_LEFT -> -0.4f
+        DirectionSector.FRONT -> 0f
+        DirectionSector.FRONT_RIGHT -> 0.4f
+        DirectionSector.RIGHT -> 0.8f
+    }
+
     private fun typicalHeightMeters(label: String): Float = when (label.trim().lowercase()) {
         "person" -> 1.65f
         "door", "closed door", "glass door", "elevator", "wardrobe", "refrigerator" -> 2.0f
@@ -187,13 +196,7 @@ object SpatialMath {
     ): SpatialAlert? {
         val centerX = (item.box.left + item.box.right) / 2f
         val direction = toDirection(centerX)
-        val clockHour = when (direction) {
-            DirectionSector.LEFT -> 10
-            DirectionSector.FRONT_LEFT -> 11
-            DirectionSector.FRONT -> 12
-            DirectionSector.FRONT_RIGHT -> 1
-            DirectionSector.RIGHT -> 2
-        }
+        val clockHour = toClockHour(centerX)
         val zone = when (direction) {
             DirectionSector.LEFT, DirectionSector.FRONT_LEFT -> HorizontalZone.LEFT
             DirectionSector.FRONT -> HorizontalZone.CENTER

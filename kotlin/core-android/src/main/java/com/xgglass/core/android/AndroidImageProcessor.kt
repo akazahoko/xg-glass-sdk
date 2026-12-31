@@ -30,12 +30,7 @@ object AndroidImageProcessor {
             ?: return@withContext null
         try {
             val rotationDeg = readExifRotationDegrees(jpegBytes)
-            val upright = if (rotationDeg != 0) {
-                val matrix = Matrix().apply { postRotate(rotationDeg.toFloat()) }
-                Bitmap.createBitmap(original, 0, 0, original.width, original.height, matrix, true)
-            } else {
-                original
-            }
+            val upright = rotateUpright(original, rotationDeg)
             try {
                 val box = options.box
                 val cropW: Int
@@ -212,6 +207,34 @@ object AndroidImageProcessor {
         }
     }
 
+    /**
+     * Decodes an encoded JPEG/PNG downsampled so neither dimension exceeds [maxDim].
+     * Set [mutable] when the caller will draw onto the bitmap (e.g. detections overlay).
+     */
+    suspend fun decodeSampledBitmap(
+        bytes: ByteArray,
+        maxDim: Int = 1080,
+        mutable: Boolean = false,
+    ): Bitmap? = withContext(Dispatchers.Default) {
+        if (bytes.isEmpty() || maxDim <= 0) return@withContext null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
+        var sample = 1
+        while (bounds.outWidth / sample > maxDim || bounds.outHeight / sample > maxDim) {
+            sample *= 2
+        }
+        BitmapFactory.decodeByteArray(
+            bytes,
+            0,
+            bytes.size,
+            BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inMutable = mutable
+            },
+        )
+    }
+
     suspend fun identifyCenterColor(jpegBytes: ByteArray): ColorResult? = withContext(Dispatchers.Default) {
         if (jpegBytes.isEmpty()) return@withContext null
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -229,12 +252,7 @@ object AndroidImageProcessor {
         ) ?: return@withContext null
         try {
             val rotationDeg = readExifRotationDegrees(jpegBytes)
-            val upright = if (rotationDeg != 0) {
-                val matrix = Matrix().apply { postRotate(rotationDeg.toFloat()) }
-                Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
-            } else {
-                decoded
-            }
+            val upright = rotateUpright(decoded, rotationDeg)
             try {
                 val w = upright.width
                 val h = upright.height
@@ -256,12 +274,7 @@ object AndroidImageProcessor {
             ?: return@withContext jpegBytes
         try {
             val rotationDeg = readExifRotationDegrees(jpegBytes)
-            val upright = if (rotationDeg != 0) {
-                val matrix = Matrix().apply { postRotate(rotationDeg.toFloat()) }
-                Bitmap.createBitmap(original, 0, 0, original.width, original.height, matrix, true)
-            } else {
-                original
-            }
+            val upright = rotateUpright(original, rotationDeg)
             try {
                 val cropW = (upright.width * 0.55f).toInt().coerceIn(1, upright.width)
                 val cropH = (upright.height * 0.55f).toInt().coerceIn(1, upright.height)
@@ -299,6 +312,14 @@ object AndroidImageProcessor {
             original.recycle()
         }
     }
+
+    private fun rotateUpright(source: Bitmap, rotationDeg: Int): Bitmap =
+        if (rotationDeg != 0) {
+            val matrix = Matrix().apply { postRotate(rotationDeg.toFloat()) }
+            Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+        } else {
+            source
+        }
 
     internal fun readExifRotationDegrees(jpegBytes: ByteArray): Int {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return 0

@@ -8,11 +8,6 @@ import android.content.Intent
 import android.content.res.ColorStateList
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.Bundle
 import android.text.SpannableStringBuilder
@@ -49,14 +44,15 @@ import com.xgglass.appcontract.HostKind
 import com.xgglass.appcontract.UniversalAppContext
 import com.xgglass.appcontract.UniversalCommand
 import com.xgglass.core.ConnectionState
-import com.xgglass.core.DetectedItem
 import com.xgglass.core.DisplayImageOptions
 import com.xgglass.core.GlassesClient
 import com.xgglass.core.GlassesEvent
 import com.xgglass.core.GlassesModel
 import com.xgglass.core.HapticPattern
 import com.xgglass.core.ImageScaleMode
+import com.xgglass.core.android.AndroidDetectionOverlay
 import com.xgglass.core.android.AndroidHaptics
+import com.xgglass.core.android.AndroidImageProcessor
 import com.xgglass.core.android.AndroidMotionMonitor
 import com.xgglass.core.android.AndroidMultilingualTts
 import com.xgglass.core.android.AndroidObjectDetector
@@ -128,7 +124,6 @@ class MainActivity : AppCompatActivity() {
     private val lastPreviewAtMs = AtomicLong(0L)
     private val previewGeneration = AtomicLong(0L)
     private val logRing = ArrayDeque<LogEntry>(80)
-    private val expandedSections = mutableMapOf<String, Boolean>()
     private var obstacleToggleButton: Button? = null
     private var selectedCommandCategory: String = "quick"
 
@@ -196,7 +191,7 @@ class MainActivity : AppCompatActivity() {
                     val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
                         ?: return@withContext null
                     if (bytes.isEmpty()) return@withContext Pair(bytes, null)
-                    val bitmap = decodeSampledBitmap(bytes, maxDim = 1080, mutable = false)
+                    val bitmap = AndroidImageProcessor.decodeSampledBitmap(bytes, maxDim = 1080, mutable = false)
                         ?: return@withContext Pair(bytes, null)
                     if (previewGeneration.get() == gen) {
                         TestPhotoStore.setBytes(bytes)
@@ -920,25 +915,6 @@ class MainActivity : AppCompatActivity() {
         addActionGrid(llUtilityCommands, actions)
     }
 
-    private fun addCollapsibleCommandGroup(key: String, commands: List<UniversalCommand>, zh: Boolean) {
-        val title = UiStrings.commandGroupTitle(key, zh)
-        val expanded = expandedSections[key] ?: false
-        val body = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            visibility = if (expanded) View.VISIBLE else View.GONE
-        }
-        val header = createSectionHeader(title, commands.size, expanded, zh)
-        header.setOnClickListener {
-            val nowExpanded = body.visibility != View.VISIBLE
-            body.visibility = if (nowExpanded) View.VISIBLE else View.GONE
-            expandedSections[key] = nowExpanded
-            updateSectionHeader(header, title, commands.size, nowExpanded, zh)
-        }
-        addCommandGrid(body, commands, zh = zh)
-        llCommands.addView(header)
-        llCommands.addView(body)
-    }
-
     private fun addCommandGrid(
         container: LinearLayout,
         commands: List<UniversalCommand>,
@@ -1005,36 +981,6 @@ class MainActivity : AppCompatActivity() {
         return button
     }
 
-    private fun createSectionHeader(title: String, count: Int, expanded: Boolean, zh: Boolean): Button {
-        val header = Button(this).apply {
-            isAllCaps = false
-            gravity = Gravity.START or Gravity.CENTER_VERTICAL
-            textSize = 14f
-            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
-            background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_section_header)
-            minHeight = dp(48)
-            setPadding(dp(12), 0, dp(12), 0)
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = dp(8) }
-        }
-        updateSectionHeader(header, title, count, expanded, zh)
-        return header
-    }
-
-    private fun updateSectionHeader(
-        header: Button,
-        title: String,
-        count: Int,
-        expanded: Boolean,
-        zh: Boolean,
-    ) {
-        val arrow = if (expanded) "▾" else "▸"
-        header.text = "$arrow $title · $count"
-        header.contentDescription = UiStrings.sectionHeaderContentDesc(title, count, expanded, zh)
-    }
-
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     private fun runCommand(command: UniversalCommand) {
@@ -1099,10 +1045,10 @@ class MainActivity : AppCompatActivity() {
                 val gen = previewGeneration.get()
                 scope.launch {
                     val bitmap = withContext(Dispatchers.IO) {
-                        val decoded = decodeSampledBitmap(image.jpegBytes, maxDim = 540, mutable = true)
+                        val decoded = AndroidImageProcessor.decodeSampledBitmap(image.jpegBytes, maxDim = 540, mutable = true)
                         val (detTs, detItems) = entry.latestDetections.get()
                         if (decoded != null && detItems.isNotEmpty() && (System.currentTimeMillis() - detTs) <= 2_600L) {
-                            drawDetectionBoxes(decoded, detItems)
+                            AndroidDetectionOverlay.drawDetectionBoxes(decoded, detItems)
                         } else {
                             decoded
                         }
@@ -1119,86 +1065,6 @@ class MainActivity : AppCompatActivity() {
         },
         settings = settingsManager?.getAllSettings() ?: emptyMap(),
     )
-
-    private fun drawDetectionBoxes(source: Bitmap, items: List<DetectedItem>): Bitmap {
-        val mutable = if (source.isMutable) source else source.copy(Bitmap.Config.ARGB_8888, true)
-        val w = mutable.width.toFloat()
-        val h = mutable.height.toFloat()
-        if (w <= 0f || h <= 0f) return mutable
-
-        val canvas = Canvas(mutable)
-        val strokeW = (minOf(w, h) * 0.008f).coerceIn(3f, 8f)
-        val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            color = Color.parseColor("#00E676")
-            strokeWidth = strokeW
-        }
-        val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-            color = Color.argb(205, 27, 94, 32)
-        }
-        val textSizePx = (minOf(w, h) * 0.038f).coerceIn(14f, 28f)
-        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            textSize = textSizePx
-            typeface = Typeface.DEFAULT_BOLD
-        }
-        val padH = textSizePx * 0.35f
-        val padV = textSizePx * 0.22f
-        val fm = textPaint.fontMetrics
-        val textH = fm.descent - fm.ascent
-
-        for (item in items) {
-            val left = (item.box.left * w).coerceIn(0f, w)
-            val top = (item.box.top * h).coerceIn(0f, h)
-            val right = (item.box.right * w).coerceIn(left, w)
-            val bottom = (item.box.bottom * h).coerceIn(top, h)
-            if (right - left < 2f || bottom - top < 2f) continue
-
-            canvas.drawRect(left, top, right, bottom, boxPaint)
-
-            val confPct = (item.confidence * 100f).toInt().coerceIn(0, 100)
-            val distSuffix = item.estimatedDistanceM
-                ?.takeIf { it.isFinite() && it in 0.2f..5.0f }
-                ?.let { " · ${"%.1f".format(Locale.US, it)}m" }
-                ?: ""
-            val labelText = "${item.label} $confPct%$distSuffix"
-            val pillW = textPaint.measureText(labelText) + padH * 2f
-            val pillH = textH + padV * 2f
-            val pillLeft = left.coerceIn(0f, (w - pillW).coerceAtLeast(0f))
-            val pillTop = if (top >= pillH) top - pillH else top.coerceIn(0f, (h - pillH).coerceAtLeast(0f))
-            val pillRect = RectF(pillLeft, pillTop, (pillLeft + pillW).coerceAtMost(w), (pillTop + pillH).coerceAtMost(h))
-            canvas.drawRoundRect(pillRect, 4f, 4f, pillPaint)
-            canvas.drawText(labelText, pillRect.left + padH, pillRect.top + padV - fm.ascent, textPaint)
-        }
-        return mutable
-    }
-
-    private fun decodeSampledBitmap(
-        bytes: ByteArray,
-        maxDim: Int = 1080,
-        mutable: Boolean = false,
-    ): Bitmap? {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-        var sample = 1
-        while (bounds.outWidth / (sample * 2) >= maxDim && bounds.outHeight / (sample * 2) >= maxDim) {
-            sample *= 2
-        }
-        while (maxOf(bounds.outWidth / sample, bounds.outHeight / sample) > maxDim * 2) {
-            sample *= 2
-        }
-        return BitmapFactory.decodeByteArray(
-            bytes,
-            0,
-            bytes.size,
-            BitmapFactory.Options().apply {
-                inSampleSize = sample
-                inMutable = mutable
-            },
-        )
-    }
 
     private fun showPreview(bitmap: Bitmap, isTestPhoto: Boolean) {
         hasPreviewImage = true

@@ -309,6 +309,19 @@ object IntentParser {
             text.contains("答錯") ||
             text.contains("再睇")
 
+    /**
+     * Extracts the follow-up question text, preferring an explicit [targetObject] and
+     * stripping bare "follow up" / "追問" prefixes.
+     */
+    fun extractFollowUpPrompt(targetObject: String?, rawQuestion: String): String {
+        val candidate = targetObject?.trim()?.takeIf { it.isNotEmpty() }
+            ?: rawQuestion.trim().replace(FOLLOW_UP_PREFIX_REGEX, "")
+        return candidate.trim(' ', ':', '：', ',', '，', '.', '。', '?', '？')
+    }
+
+    private val FOLLOW_UP_PREFIX_REGEX =
+        Regex("^(?:follow[- ]?up|ask again|追問)[\\s:：,，.。]*", RegexOption.IGNORE_CASE)
+
     fun isPointingQuery(query: String?): Boolean {
         val q = query?.trim()?.lowercase().orEmpty()
         if (q.isEmpty()) return false

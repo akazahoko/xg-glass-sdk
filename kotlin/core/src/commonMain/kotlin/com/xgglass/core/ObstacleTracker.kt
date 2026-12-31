@@ -1,8 +1,6 @@
 package com.xgglass.core
 
 import kotlin.math.abs
-import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.round
 
 /**
@@ -57,7 +55,7 @@ class ObstacleTracker(
         val pairs = ArrayList<Triple<Int, Int, Float>>()
         for (i in items.indices) {
             for (t in tracks.indices) {
-                val overlap = boxIou(items[i].box, tracks[t].box)
+                val overlap = items[i].box.iou(tracks[t].box)
                 if (overlap >= iouThreshold) {
                     pairs.add(Triple(i, t, overlap))
                 }
@@ -181,19 +179,6 @@ class ObstacleTracker(
         fun roundToHalfMeter(distanceM: Float?): Float? {
             if (distanceM == null || !distanceM.isFinite() || distanceM <= 0f) return null
             return (round(distanceM * 2f) / 2f).coerceAtLeast(0.5f)
-        }
-
-        private fun boxIou(a: BoundingBoxNorm, b: BoundingBoxNorm): Float {
-            val il = max(a.left, b.left)
-            val it = max(a.top, b.top)
-            val ir = min(a.right, b.right)
-            val ib = min(a.bottom, b.bottom)
-            val inter = max(0f, ir - il) * max(0f, ib - it)
-            if (inter <= 0f) return 0f
-            val areaA = max(0f, a.right - a.left) * max(0f, a.bottom - a.top)
-            val areaB = max(0f, b.right - b.left) * max(0f, b.bottom - b.top)
-            val denom = areaA + areaB - inter
-            return if (denom > 0f) inter / denom else 0f
         }
     }
 }

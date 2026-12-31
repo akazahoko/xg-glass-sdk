@@ -8,9 +8,9 @@ import com.xgglass.appcontract.UserSettingField
 import com.xgglass.appcontract.UserSettingInputType
 import com.xgglass.core.ApproachRisk
 import com.xgglass.core.ApproachTracker
+import com.xgglass.core.AssistLanguage
 import com.xgglass.core.AssistMode
 import com.xgglass.core.AudioSource
-import com.xgglass.core.BoundingBoxNorm
 import com.xgglass.core.CaptureIssue
 import com.xgglass.core.CaptureOptions
 import com.xgglass.core.CaptureQuality
@@ -22,6 +22,7 @@ import com.xgglass.core.CameraPosition
 import com.xgglass.core.DepthEstimate
 import com.xgglass.core.DetectedItem
 import com.xgglass.core.DetectionModel
+import com.xgglass.core.DetectionModelSelector
 import com.xgglass.core.DetectionOptions
 import com.xgglass.core.DirectionSector
 import com.xgglass.core.DisplayImage
@@ -45,6 +46,7 @@ import com.xgglass.core.IntentParser
 import com.xgglass.core.LowVisionFilter
 import com.xgglass.core.ObjectFinderMath
 import com.xgglass.core.ObstacleCategory
+import com.xgglass.core.ObstacleNarration
 import com.xgglass.core.ObstaclePolicy
 import com.xgglass.core.ObstacleTracker
 import com.xgglass.core.OcrModel
@@ -60,6 +62,7 @@ import com.xgglass.core.VideoStreamOptions
 import com.xgglass.core.VideoStreamSession
 import com.xgglass.core.WakeWordConfig
 import com.xgglass.core.WakeWordListeningMode
+import com.xgglass.core.iou
 import com.xgglass.core.parseLowVisionFilter
 import com.xgglass.core.parseResponseVerbosity
 import com.xgglass.core.android.AndroidCameraGeometry
@@ -74,7 +77,6 @@ import com.xgglass.core.android.AndroidSpatialAudioPlayer
 import com.xgglass.core.android.AndroidSpeechRecognizer
 import com.xgglass.core.android.AndroidWakeWordListener
 import com.xgglass.core.android.VisionAiClient
-import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -191,7 +193,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
 
     fun startWakeWord(ctx: UniversalAppContext) {
         val runScope = ctx.scope ?: CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val langTag = LanguageHelper.recognitionLanguage(modelLanguage(ctx.settings))
+        val langTag = AssistLanguage.recognitionLanguageTag(modelLanguage(ctx.settings))
         AndroidWakeWordListener.start(
             scope = runScope,
             config = WakeWordConfig(
@@ -402,9 +404,6 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         )
     }
 
-    fun isObstacleModeRunning(): Boolean =
-        obstacleState == ObstacleModeState.RUNNING
-
     fun isFindObjectRunning(): Boolean = findObjectStarting.get() || findObjectJob?.isActive == true
 
     private fun acquireDetectorSession() {
@@ -485,7 +484,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
 
     suspend fun announceConnected(ctx: UniversalAppContext) {
         playEarconAsync(ctx, EarconType.READY)
-        val cantonese = LanguageHelper.isCantoneseModelLanguage(modelLanguage(ctx.settings))
+        val cantonese = AssistLanguage.isCantonese(modelLanguage(ctx.settings))
         val msg = if (cantonese) {
             "Blind Helper 已連線，準備好。"
         } else {
@@ -566,7 +565,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
     suspend fun onTap(ctx: UniversalAppContext, count: Int): Result<Unit> {
         if (isFindObjectRunning()) {
             stopFindObject()
-            val cantonese = LanguageHelper.isCantoneseModelLanguage(modelLanguage(ctx.settings))
+            val cantonese = AssistLanguage.isCantonese(modelLanguage(ctx.settings))
             announce(ctx, if (cantonese) "已停止搜尋。" else "Stopped searching.")
             return Result.success(Unit)
         }
@@ -682,7 +681,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         text: String,
         speechRate: Float = 1.0f,
     ) {
-        val ttsTag = LanguageHelper.ttsLanguageTag(modelLanguage(ctx.settings))
+        val ttsTag = AssistLanguage.ttsLanguageTag(modelLanguage(ctx.settings))
         val ttsGender = voiceGender(ctx.settings)
         val effectiveRate = (baseSpeechRate(ctx.settings) * speechRate).coerceIn(0.8f, 2.0f)
         ctx.log("AI output: $text")
@@ -804,7 +803,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         override suspend fun run(ctx: UniversalAppContext): Result<Unit> {
             val language = modelLanguage(ctx.settings)
             val hasApiKey = AIApiSettings.apiKey(ctx.settings).isNotBlank()
-            val cantonese = LanguageHelper.isCantoneseModelLanguage(language)
+            val cantonese = AssistLanguage.isCantonese(language)
             val message = if (cantonese) {
                 if (hasApiKey) {
                     "歡迎使用 Blind Helper。語音功能同 AI 設定已經準備好。"
@@ -889,7 +888,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 )
             }
         }
-        val cantonese = LanguageHelper.isCantoneseModelLanguage(modelLanguage(ctx.settings))
+        val cantonese = AssistLanguage.isCantonese(modelLanguage(ctx.settings))
         val maxAttempts = 2 // one automatic retry
         var bestImage: CapturedImage? = null
         var bestQuality: CaptureQuality? = null
@@ -1142,7 +1141,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
     private suspend fun handleCaptureError(ctx: UniversalAppContext, tag: String, error: Throwable): Result<Unit> {
         playEarconAsync(ctx, EarconType.ERROR)
         ctx.log("$tag: failed: ${error.message ?: error::class.simpleName}")
-        val cantonese = LanguageHelper.isCantoneseModelLanguage(modelLanguage(ctx.settings))
+        val cantonese = AssistLanguage.isCantonese(modelLanguage(ctx.settings))
         val issue = (error as? CaptureQualityException)?.issue
         announce(ctx, captureFinalFailureText(issue, cantonese))
         return Result.failure(error)
@@ -1167,7 +1166,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
 
             val kb = (image.jpegBytes.size + 1023) / 1024
             val language = modelLanguage(ctx.settings)
-            val cantonese = LanguageHelper.isCantoneseModelLanguage(language)
+            val cantonese = AssistLanguage.isCantonese(language)
             val useOfflineFallback = offlineFallbackEnabled(ctx.settings)
             val config = buildAiConfig(ctx.settings)
             if (config.apiKey.isBlank()) {
@@ -1285,7 +1284,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         cantonese: Boolean,
         includeOcr: Boolean,
     ): String? {
-        val languageHint = LanguageHelper.ocrLanguageHint(modelLanguage(ctx.settings))
+        val languageHint = AssistLanguage.ocrLanguageHint(modelLanguage(ctx.settings))
         acquireDetectorSession()
         val detResult = try {
             ctx.client.detectorExtraction(
@@ -1308,8 +1307,8 @@ class BlindHelperEntry : UniversalAppEntrySimple {
 
         val objectParts = topItems.map { item ->
             val cx = (item.box.left + item.box.right) * 0.5f
-            val dir = directionPhrase(SpatialMath.toDirection(cx), cantonese)
-            val noun = localizedObstacleNoun(item.label, cantonese)
+            val dir = ObstacleNarration.directionPhrase(SpatialMath.toDirection(cx), cantonese)
+            val noun = ObstacleNarration.localizedObstacleNoun(item.label, cantonese)
             if (cantonese) "${dir}有$noun" else "$noun $dir"
         }
 
@@ -1370,7 +1369,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             }
 
             val language = modelLanguage(ctx.settings)
-            val cantonese = LanguageHelper.isCantoneseModelLanguage(language)
+            val cantonese = AssistLanguage.isCantonese(language)
             ctx.log("read_text: capturing photo")
             val image = captureGuidedDocumentPhoto(ctx, cantonese).getOrElse { error ->
                 return handleCaptureError(ctx, "read_text", error)
@@ -1387,7 +1386,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 aiBaseUrl = config.baseUrl,
                 aiModel = config.model,
                 aiApiKey = config.apiKey,
-                languageHint = LanguageHelper.ocrLanguageHint(language),
+                languageHint = AssistLanguage.ocrLanguageHint(language),
                 maxSummaryChars = 150,
             )
 
@@ -1440,21 +1439,14 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                     if (useOfflineFallback &&
                         (selectedOcrModel == OcrModel.VISION_AI || selectedOcrModel == OcrModel.HYBRID)
                     ) {
-                        ctx.log("read_text: retrying offline with MLKIT_CHINESE")
-                        val fallbackOcr = ctx.client.ocrExtract(
-                            image.jpegBytes,
-                            ocrOptions.copy(model = OcrModel.MLKIT_CHINESE),
-                        ).getOrNull()
-                        if (fallbackOcr != null && fallbackOcr.text.isNotBlank()) {
-                            val fallbackMsg = if (cantonese) {
-                                "離線讀字：${fallbackOcr.text}"
-                            } else {
-                                "Offline OCR: ${fallbackOcr.text}"
-                            }
-                            ctx.log("read_text: offline OCR succeeded (${fallbackOcr.text.length} chars)")
-                            recordConversation(image.jpegBytes, "read text", fallbackOcr.text)
-                            recordSpoken(fallbackMsg)
-                            announce(ctx, fallbackMsg)
+                        if (runOfflineOcrFallback(
+                                ctx = ctx,
+                                jpegBytes = image.jpegBytes,
+                                cantonese = cantonese,
+                                tag = "read_text",
+                                conversationPrompt = "read text",
+                            )
+                        ) {
                             return@fold Result.success(Unit)
                         }
                     }
@@ -1501,7 +1493,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         ctx.onCapturedImage?.invoke(image)
 
         val language = modelLanguage(ctx.settings)
-        val cantonese = LanguageHelper.isCantoneseModelLanguage(language)
+        val cantonese = AssistLanguage.isCantonese(language)
         val config = buildAiConfig(ctx.settings)
         val query = targetObject?.trim()?.takeIf { it.isNotEmpty() }
         val isPointing = IntentParser.isPointingQuery(query)
@@ -1516,7 +1508,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 AndroidObjectLocator.locatePointedTarget(
                     jpegBytes = image.jpegBytes,
                     aiConfig = cloudConfig,
-                    languageHint = LanguageHelper.ocrLanguageHint(language),
+                    languageHint = AssistLanguage.ocrLanguageHint(language),
                     allowCloudFallback = cloudConfig != null,
                     preferCloud = true,
                 ).onFailure { err ->
@@ -1529,7 +1521,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                     jpegBytes = image.jpegBytes,
                     targetQuery = query,
                     aiConfig = cloudConfig,
-                    languageHint = LanguageHelper.ocrLanguageHint(language),
+                    languageHint = AssistLanguage.ocrLanguageHint(language),
                 ).onFailure { err ->
                     ctx.log("enlarge_view: locator warning: ${err.message ?: err::class.simpleName}")
                 }.getOrNull()
@@ -1669,7 +1661,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         override val title: String = "Retry / Retake"
 
         override suspend fun run(ctx: UniversalAppContext): Result<Unit> {
-            val cantonese = LanguageHelper.isCantoneseModelLanguage(modelLanguage(ctx.settings))
+            val cantonese = AssistLanguage.isCantonese(modelLanguage(ctx.settings))
             val action = lastAction
             if (action == null) {
                 val msg = if (cantonese) {
@@ -1702,7 +1694,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         override val title: String = "Repeat Last Answer"
 
         override suspend fun run(ctx: UniversalAppContext): Result<Unit> {
-            val cantonese = LanguageHelper.isCantoneseModelLanguage(modelLanguage(ctx.settings))
+            val cantonese = AssistLanguage.isCantonese(modelLanguage(ctx.settings))
             val last = lastSpokenResponse.get()
             if (last.isNullOrBlank()) {
                 val msg = if (cantonese) {
@@ -1725,7 +1717,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         colorName: String?,
         cantonese: Boolean,
     ): String? {
-        val languageHint = LanguageHelper.ocrLanguageHint(modelLanguage(ctx.settings))
+        val languageHint = AssistLanguage.ocrLanguageHint(modelLanguage(ctx.settings))
         acquireDetectorSession()
         val detItems = try {
             ctx.client.detectorExtraction(
@@ -1746,7 +1738,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             val centerBonus = 1f - ((kotlin.math.abs(cx - 0.5f) + kotlin.math.abs(cy - 0.5f)) * 0.5f)
             area * centerBonus
         }
-        val noun = topItem?.let { localizedObstacleNoun(it.label, cantonese) }
+        val noun = topItem?.let { ObstacleNarration.localizedObstacleNoun(it.label, cantonese) }
         return when {
             colorName != null && noun != null ->
                 if (cantonese) "離線模式：$colorName$noun。" else "Offline mode: $colorName ${noun.lowercase()}."
@@ -1776,7 +1768,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             ctx.onCapturedImage?.invoke(image)
 
             val language = modelLanguage(ctx.settings)
-            val cantonese = LanguageHelper.isCantoneseModelLanguage(language)
+            val cantonese = AssistLanguage.isCantonese(language)
             val useOfflineFallback = offlineFallbackEnabled(ctx.settings)
             val croppedBytes = AndroidImageProcessor.cropCenterForItem(image.jpegBytes)
             val color = AndroidImageProcessor.identifyCenterColor(croppedBytes)
@@ -1866,7 +1858,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         override val title: String = "Toggle Wake Word"
 
         override suspend fun run(ctx: UniversalAppContext): Result<Unit> {
-            val cantonese = LanguageHelper.isCantoneseModelLanguage(modelLanguage(ctx.settings))
+            val cantonese = AssistLanguage.isCantonese(modelLanguage(ctx.settings))
             val nowEnabled = if (AndroidWakeWordListener.isRunning()) {
                 AndroidWakeWordListener.stop()
                 false
@@ -1899,9 +1891,9 @@ class BlindHelperEntry : UniversalAppEntrySimple {
 
         override suspend fun run(ctx: UniversalAppContext): Result<Unit> {
             val language = modelLanguage(ctx.settings)
-            val cantonese = LanguageHelper.isCantoneseModelLanguage(language)
+            val cantonese = AssistLanguage.isCantonese(language)
             val prompt = if (cantonese) "請講。" else "Listening."
-            val langTag = LanguageHelper.recognitionLanguage(language)
+            val langTag = AssistLanguage.recognitionLanguageTag(language)
             listeningForVoice = true
             val sttResult = try {
                 announce(ctx, prompt)
@@ -1936,8 +1928,8 @@ class BlindHelperEntry : UniversalAppEntrySimple {
 
     private suspend fun handleVoiceQuery(ctx: UniversalAppContext, question: String): Result<Unit> {
         val language = modelLanguage(ctx.settings)
-        val cantonese = LanguageHelper.isCantoneseModelLanguage(language)
-        val langTag = LanguageHelper.recognitionLanguage(language)
+        val cantonese = AssistLanguage.isCantonese(language)
+        val langTag = AssistLanguage.recognitionLanguageTag(language)
         val parsedIntent = IntentParser.parse(question, langTag)
         ctx.log(
             "ask_voice: intent=${parsedIntent.mode}, target=${parsedIntent.targetObject ?: "-"}, sensitivity=${parsedIntent.sensitivity ?: "-"}"
@@ -1957,7 +1949,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             AssistMode.REPEAT_LAST -> repeatLastCommand().run(ctx)
             AssistMode.HELP -> speakVoiceHelp(ctx)
             AssistMode.FOLLOW_UP -> {
-                val followUpQuestion = extractFollowUpPrompt(parsedIntent.targetObject, question)
+                val followUpQuestion = IntentParser.extractFollowUpPrompt(parsedIntent.targetObject, question)
                 if (followUpQuestion.isEmpty()) {
                     val prompt = if (cantonese) {
                         "你想追問咩問題？"
@@ -1993,7 +1985,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             AssistMode.SET_SENSITIVITY -> {
                 val newVal = (parsedIntent.sensitivity ?: 1.0f).coerceIn(0.5f, 2.0f)
                 runtimeSensitivityOverride.set(newVal)
-                val formatted = formatSensitivity(newVal)
+                val formatted = ObstacleNarration.formatSensitivity(newVal)
                 onSettingUpdated?.invoke(KEY_OBSTACLE_SENSITIVITY, formatted)
                 val msg = if (cantonese) {
                     "障礙靈敏度已調校至 $formatted 倍。"
@@ -2008,7 +2000,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
     }
 
     private suspend fun speakVoiceHelp(ctx: UniversalAppContext): Result<Unit> {
-        val cantonese = LanguageHelper.isCantoneseModelLanguage(modelLanguage(ctx.settings))
+        val cantonese = AssistLanguage.isCantonese(modelLanguage(ctx.settings))
         val msg = if (cantonese) {
             "單擊描述畫面，雙擊讀字，長按開關障礙偵測。音量掣上鍵語音提問，下鍵描述畫面。你可以講「你好眼鏡」喚醒，或者講：轉去障礙物模式、讀字、搵物件、咩色、追問、靜音模式、重讀。"
         } else {
@@ -2021,7 +2013,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
     private suspend fun runFollowUpQa(ctx: UniversalAppContext, question: String): Result<Unit> {
         val trimmedQuestion = question.trim()
         if (trimmedQuestion.isEmpty()) {
-            val cantonese = LanguageHelper.isCantoneseModelLanguage(modelLanguage(ctx.settings))
+            val cantonese = AssistLanguage.isCantonese(modelLanguage(ctx.settings))
             val prompt = if (cantonese) {
                 "你想追問咩問題？"
             } else {
@@ -2040,7 +2032,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
 
         lastAction = LastAction.FollowUpQa(trimmedQuestion)
         val language = modelLanguage(ctx.settings)
-        val cantonese = LanguageHelper.isCantoneseModelLanguage(language)
+        val cantonese = AssistLanguage.isCantonese(language)
         val config = buildAiConfig(ctx.settings)
         if (config.apiKey.isBlank()) {
             val demoMsg = if (cantonese) {
@@ -2099,7 +2091,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
     private suspend fun runAskQa(ctx: UniversalAppContext, question: String): Result<Unit> {
         lastAction = LastAction.AskQa(question)
         val language = modelLanguage(ctx.settings)
-        val cantonese = LanguageHelper.isCantoneseModelLanguage(language)
+        val cantonese = AssistLanguage.isCantonese(language)
         val useOfflineFallback = offlineFallbackEnabled(ctx.settings)
 
         if (!ctx.client.capabilities.canCapturePhoto) {
@@ -2239,7 +2231,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         if (!initialTarget.isNullOrBlank()) {
             return Result.success(initialTarget.trim())
         }
-        val langTag = LanguageHelper.recognitionLanguage(language)
+        val langTag = AssistLanguage.recognitionLanguageTag(language)
         listeningForVoice = true
         val sttResult = try {
             announce(ctx, if (cantonese) "你想搵咩？" else "What should I look for?")
@@ -2282,7 +2274,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         initialTarget: String?,
     ): Result<Unit> {
         val language = modelLanguage(ctx.settings)
-        val cantonese = LanguageHelper.isCantoneseModelLanguage(language)
+        val cantonese = AssistLanguage.isCantonese(language)
 
         if (findObjectJob?.isActive == true) {
             stopFindObjectAndWait()
@@ -2320,7 +2312,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 canStream = canStream,
                 canPhoto = canPhoto,
                 aiConfig = aiConfig,
-                languageHint = LanguageHelper.ocrLanguageHint(language),
+                languageHint = AssistLanguage.ocrLanguageHint(language),
                 aiOnline = aiConfig.apiKey.isNotBlank() && aiConfig.baseUrl.isNotBlank(),
             )
             val runScope = ctx.scope ?: CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -2750,7 +2742,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         if (lastCoach == 0L || now - lastCoach >= 2_400L) {
             state.lastCoachAtMs.set(now)
             state.lastGuidanceRef.set(match.guidance)
-            val distStr = formatApproxDistance(match.estimatedDistanceM, config.cantonese)
+            val distStr = ObstacleNarration.formatApproxDistance(match.estimatedDistanceM, config.cantonese)
             val distSuffix = if (distStr != null) {
                 if (config.cantonese) "，約$distStr" else ", about $distStr"
             } else {
@@ -2836,13 +2828,14 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         jpegBytes: ByteArray,
         cantonese: Boolean,
         tag: String,
+        conversationPrompt: String = tag,
     ): Boolean {
         ctx.log("$tag: retrying offline with MLKIT_CHINESE")
         val fallbackOcr = ctx.client.ocrExtract(
             jpegBytes,
             OcrOptions(
                 model = OcrModel.MLKIT_CHINESE,
-                languageHint = LanguageHelper.ocrLanguageHint(modelLanguage(ctx.settings)),
+                languageHint = AssistLanguage.ocrLanguageHint(modelLanguage(ctx.settings)),
                 maxSummaryChars = 150,
             ),
         ).getOrNull()
@@ -2853,7 +2846,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 "Offline OCR: ${fallbackOcr.text}"
             }
             ctx.log("$tag: offline OCR succeeded (${fallbackOcr.text.length} chars)")
-            recordConversation(jpegBytes, tag, fallbackOcr.text)
+            recordConversation(jpegBytes, conversationPrompt, fallbackOcr.text)
             recordSpoken(fallbackMsg)
             announce(ctx, fallbackMsg)
             return true
@@ -2861,108 +2854,168 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         return false
     }
 
+    private enum class HighDetailOfflineFallback { NONE, SCENE, OCR }
+
+    private data class HighDetailToolSpec(
+        val tag: String,
+        val action: LastAction,
+        val useDocumentFraming: Boolean,
+        val safetyReminder: String? = null,
+        val demoMessage: (cantonese: Boolean, kb: Int) -> String,
+        val systemPrompt: (cantonese: Boolean) -> String,
+        val userPrompt: (cantonese: Boolean, lengthRule: String) -> String,
+        val conversationPrompt: String,
+        val offlineFallback: HighDetailOfflineFallback,
+        val errorMessage: (cantonese: Boolean) -> String,
+    )
+
+    /**
+     * Shared capture + high-detail Vision AI + offline fallback pipeline for the standalone
+     * daily-life tools (crosswalk, banknote/price, expiry/medicine).
+     */
+    private suspend fun runHighDetailVisionTool(
+        ctx: UniversalAppContext,
+        spec: HighDetailToolSpec,
+    ): Result<Unit> {
+        lastAction = spec.action
+        if (!ctx.client.capabilities.canCapturePhoto) {
+            return Result.failure(
+                IllegalStateException("${spec.tag}: selected device cannot capture photos")
+            )
+        }
+
+        val language = modelLanguage(ctx.settings)
+        val cantonese = AssistLanguage.isCantonese(language)
+        ctx.log("${spec.tag}: capturing photo")
+        val captureResult = if (spec.useDocumentFraming) {
+            captureGuidedDocumentPhoto(ctx, cantonese)
+        } else {
+            captureOrTestPhoto(ctx)
+        }
+        val image = captureResult.getOrElse { error ->
+            return handleCaptureError(ctx, spec.tag, error)
+        }
+        playEarconAsync(ctx, EarconType.CAPTURE)
+        ctx.onCapturedImage?.invoke(image)
+
+        val kb = (image.jpegBytes.size + 1023) / 1024
+        val useOfflineFallback = offlineFallbackEnabled(ctx.settings)
+        val config = buildAiConfig(ctx.settings)
+        if (config.apiKey.isBlank()) {
+            announce(ctx, spec.demoMessage(cantonese, kb))
+            return Result.success(Unit)
+        }
+
+        val verbosity = parseResponseVerbosity(ctx.settings[KEY_VERBOSITY])
+        val lengthRule = verbosityGuidance(verbosity, cantonese)
+        playEarconAsync(ctx, EarconType.THINKING)
+        ctx.log("${spec.tag}: calling AI...")
+        val result = VisionAiClient.analyzeImage(
+            config = config,
+            jpegBytes = image.jpegBytes,
+            systemPrompt = spec.systemPrompt(cantonese),
+            userPrompt = spec.userPrompt(cantonese, lengthRule),
+            maxTokens = 1024,
+            detail = "high",
+        )
+        return result.fold(
+            onSuccess = { res ->
+                ctx.log(
+                    "${spec.tag}: AI ${res.latencyMs} ms (${res.resolvedModel}, ${res.compressedBytes / 1024} KB)"
+                )
+                val responseText = spec.safetyReminder?.let { reminder ->
+                    val trimmed = res.text.trim()
+                    if (trimmed.contains(reminder)) trimmed else "$trimmed $reminder"
+                } ?: res.text
+                recordConversation(image.jpegBytes, spec.conversationPrompt, responseText)
+                recordSpoken(responseText)
+                announce(ctx, responseText)
+                Result.success(Unit)
+            },
+            onFailure = { error ->
+                ctx.log("${spec.tag}: AI failed: ${error.message ?: error::class.simpleName}")
+                if (useOfflineFallback) {
+                    when (spec.offlineFallback) {
+                        HighDetailOfflineFallback.SCENE -> {
+                            val offlineSummary = runOfflineSceneFallback(
+                                ctx = ctx,
+                                jpegBytes = image.jpegBytes,
+                                cantonese = cantonese,
+                                includeOcr = false,
+                            )
+                            if (offlineSummary != null) {
+                                ctx.log("${spec.tag}: offline fallback succeeded")
+                                val fallbackMsg = spec.safetyReminder?.let { "$offlineSummary $it" }
+                                    ?: offlineSummary
+                                recordSpoken(fallbackMsg)
+                                announce(ctx, fallbackMsg)
+                                return@fold Result.success(Unit)
+                            }
+                        }
+                        HighDetailOfflineFallback.OCR -> {
+                            if (runOfflineOcrFallback(ctx, image.jpegBytes, cantonese, spec.tag)) {
+                                return@fold Result.success(Unit)
+                            }
+                        }
+                        HighDetailOfflineFallback.NONE -> Unit
+                    }
+                }
+                playEarconAsync(ctx, EarconType.ERROR)
+                announce(ctx, spec.errorMessage(cantonese))
+                Result.failure(error)
+            },
+        )
+    }
+
     private fun checkCrosswalkCommand(): UniversalCommand = object : UniversalCommand {
         override val id: String = "check_crosswalk"
         override val title: String = "Traffic Light / Crosswalk"
 
         override suspend fun run(ctx: UniversalAppContext): Result<Unit> {
-            lastAction = LastAction.CheckCrosswalk
-            if (!ctx.client.capabilities.canCapturePhoto) {
-                return Result.failure(IllegalStateException("check_crosswalk: selected device cannot capture photos"))
-            }
-
-            ctx.log("check_crosswalk: capturing photo")
-            val image = captureOrTestPhoto(ctx).getOrElse { error ->
-                return handleCaptureError(ctx, "check_crosswalk", error)
-            }
-            playEarconAsync(ctx, EarconType.CAPTURE)
-            ctx.onCapturedImage?.invoke(image)
-
-            val kb = (image.jpegBytes.size + 1023) / 1024
-            val language = modelLanguage(ctx.settings)
-            val cantonese = LanguageHelper.isCantoneseModelLanguage(language)
-            val useOfflineFallback = offlineFallbackEnabled(ctx.settings)
-            val safetyReminder = if (cantonese) {
-                "過馬路前請務必聆聽交通聲響並小心確認。"
-            } else {
-                "Always listen for traffic before crossing."
-            }
-            val config = buildAiConfig(ctx.settings)
-            if (config.apiKey.isBlank()) {
-                val demoMessage = if (cantonese) {
-                    "已經影咗相（${kb} KB）。示範模式：請喺設定輸入 API 金鑰以啟用紅綠燈檢查。$safetyReminder"
-                } else {
-                    "Photo captured (${kb} KB). Demo mode: add an API key in AI Settings to enable crosswalk checks. $safetyReminder"
-                }
-                announce(ctx, demoMessage)
-                return Result.success(Unit)
-            }
-
-            val verbosity = parseResponseVerbosity(ctx.settings[KEY_VERBOSITY])
-            val lengthRule = verbosityGuidance(verbosity, cantonese)
-            val systemPrompt = if (cantonese) {
-                "你係一對智能眼鏡入面嘅香港過馬路安全助手。請用自然香港廣東話（繁體中文）簡潔清晰咁回答，唔好用任何 markdown 符號，以安全為最高原則。如果睇唔清楚燈號，一定要照直講睇唔清，絕對唔好估。"
-            } else {
-                "You are a Hong Kong pedestrian crossing safety assistant inside smart glasses for a blind user. Be concise, clear, and safety-first. Do not use markdown symbols. If any signal is unclear or occluded, state that clearly and NEVER guess."
-            }
-            val userPrompt = if (cantonese) {
-                "檢查香港行人過路燈（紅公仔、綠公仔、閃動綠公仔）、斑馬線或行人過路處，以及有冇駛近嘅車輛。$lengthRule"
-            } else {
-                "Check the Hong Kong pedestrian signal (red man, green man, or flashing green man), any zebra or pedestrian crossing, and any oncoming vehicles. $lengthRule"
-            }
-
-            playEarconAsync(ctx, EarconType.THINKING)
-            ctx.log("check_crosswalk: calling AI...")
-            val result = VisionAiClient.analyzeImage(
-                config = config,
-                jpegBytes = image.jpegBytes,
-                systemPrompt = systemPrompt,
-                userPrompt = userPrompt,
-                maxTokens = 1024,
-                detail = "high",
-            )
-            return result.fold(
-                onSuccess = { res ->
-                    ctx.log(
-                        "check_crosswalk: AI ${res.latencyMs} ms (${res.resolvedModel}, ${res.compressedBytes / 1024} KB)"
-                    )
-                    val trimmed = res.text.trim()
-                    val combined = if (trimmed.contains(safetyReminder)) {
-                        trimmed
+            val safetyReminderEn = "Always listen for traffic before crossing."
+            val safetyReminderYue = "過馬路前請務必聆聽交通聲響並小心確認。"
+            return runHighDetailVisionTool(
+                ctx,
+                HighDetailToolSpec(
+                    tag = "check_crosswalk",
+                    action = LastAction.CheckCrosswalk,
+                    useDocumentFraming = false,
+                    safetyReminder = if (AssistLanguage.isCantonese(modelLanguage(ctx.settings))) {
+                        safetyReminderYue
                     } else {
-                        "$trimmed $safetyReminder"
-                    }
-                    recordConversation(image.jpegBytes, "check crosswalk", combined)
-                    recordSpoken(combined)
-                    announce(ctx, combined)
-                    Result.success(Unit)
-                },
-                onFailure = { error ->
-                    ctx.log("check_crosswalk: AI failed: ${error.message ?: error::class.simpleName}")
-                    if (useOfflineFallback) {
-                        val offlineSummary = runOfflineSceneFallback(
-                            ctx = ctx,
-                            jpegBytes = image.jpegBytes,
-                            cantonese = cantonese,
-                            includeOcr = false,
-                        )
-                        if (offlineSummary != null) {
-                            ctx.log("check_crosswalk: offline fallback succeeded")
-                            val fallbackMsg = "$offlineSummary $safetyReminder"
-                            recordSpoken(fallbackMsg)
-                            announce(ctx, fallbackMsg)
-                            return@fold Result.success(Unit)
+                        safetyReminderEn
+                    },
+                    demoMessage = { cantonese, kb ->
+                        if (cantonese) {
+                            "已經影咗相（${kb} KB）。示範模式：請喺設定輸入 API 金鑰以啟用紅綠燈檢查。$safetyReminderYue"
+                        } else {
+                            "Photo captured (${kb} KB). Demo mode: add an API key in AI Settings to enable crosswalk checks. $safetyReminderEn"
                         }
-                    }
-                    playEarconAsync(ctx, EarconType.ERROR)
-                    val errText = if (cantonese) {
-                        "唔好意思，紅綠燈檢查失敗，請檢查網絡或者 API 設定。$safetyReminder"
-                    } else {
-                        "Sorry, crosswalk check failed. Please check your internet or API settings. $safetyReminder"
-                    }
-                    announce(ctx, errText)
-                    Result.failure(error)
-                },
+                    },
+                    systemPrompt = { cantonese ->
+                        if (cantonese) {
+                            "你係一對智能眼鏡入面嘅香港過馬路安全助手。請用自然香港廣東話（繁體中文）簡潔清晰咁回答，唔好用任何 markdown 符號，以安全為最高原則。如果睇唔清楚燈號，一定要照直講睇唔清，絕對唔好估。"
+                        } else {
+                            "You are a Hong Kong pedestrian crossing safety assistant inside smart glasses for a blind user. Be concise, clear, and safety-first. Do not use markdown symbols. If any signal is unclear or occluded, state that clearly and NEVER guess."
+                        }
+                    },
+                    userPrompt = { cantonese, lengthRule ->
+                        if (cantonese) {
+                            "檢查香港行人過路燈（紅公仔、綠公仔、閃動綠公仔）、斑馬線或行人過路處，以及有冇駛近嘅車輛。$lengthRule"
+                        } else {
+                            "Check the Hong Kong pedestrian signal (red man, green man, or flashing green man), any zebra or pedestrian crossing, and any oncoming vehicles. $lengthRule"
+                        }
+                    },
+                    conversationPrompt = "check crosswalk",
+                    offlineFallback = HighDetailOfflineFallback.SCENE,
+                    errorMessage = { cantonese ->
+                        if (cantonese) {
+                            "唔好意思，紅綠燈檢查失敗，請檢查網絡或者 API 設定。$safetyReminderYue"
+                        } else {
+                            "Sorry, crosswalk check failed. Please check your internet or API settings. $safetyReminderEn"
+                        }
+                    },
+                ),
             )
         }
     }
@@ -2971,170 +3024,88 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         override val id: String = "check_currency"
         override val title: String = "Banknote / Price Tag"
 
-        override suspend fun run(ctx: UniversalAppContext): Result<Unit> {
-            lastAction = LastAction.CheckCurrency
-            if (!ctx.client.capabilities.canCapturePhoto) {
-                return Result.failure(IllegalStateException("check_currency: selected device cannot capture photos"))
-            }
-
-            val language = modelLanguage(ctx.settings)
-            val cantonese = LanguageHelper.isCantoneseModelLanguage(language)
-            ctx.log("check_currency: capturing photo")
-            val image = captureGuidedDocumentPhoto(ctx, cantonese).getOrElse { error ->
-                return handleCaptureError(ctx, "check_currency", error)
-            }
-            playEarconAsync(ctx, EarconType.CAPTURE)
-            ctx.onCapturedImage?.invoke(image)
-
-            val kb = (image.jpegBytes.size + 1023) / 1024
-            val useOfflineFallback = offlineFallbackEnabled(ctx.settings)
-            val config = buildAiConfig(ctx.settings)
-            if (config.apiKey.isBlank()) {
-                val demoMessage = if (cantonese) {
-                    "已經影咗相（${kb} KB）。示範模式：請喺設定輸入 API 金鑰以啟用銀紙及價錢辨識。"
-                } else {
-                    "Photo captured (${kb} KB). Demo mode: add an API key in AI Settings to enable banknote and price checks."
-                }
-                announce(ctx, demoMessage)
-                return Result.success(Unit)
-            }
-
-            val verbosity = parseResponseVerbosity(ctx.settings[KEY_VERBOSITY])
-            val lengthRule = verbosityGuidance(verbosity, cantonese)
-            val systemPrompt = if (cantonese) {
-                "你係一對智能眼鏡入面嘅視障輔助助手。請用自然香港廣東話（繁體中文）辨識香港紙幣、八達通機餘額螢幕及貨架/餐牌價錢牌，唔好用任何 markdown 符號。如果任何數字模糊或者反光睇唔清，一定要話睇唔清，絕對唔好估。"
-            } else {
-                "You are an assistive guide inside smart glasses for a blind user. Identify Hong Kong banknotes, Octopus reader balance screens, and shelf or menu price tags accurately. Do not use markdown symbols. If any digit is blurry, partial, or glared out, say it is unreadable and NEVER guess."
-            }
-            val userPrompt = if (cantonese) {
-                "讀出畫面入面嘅港幣紙幣面額（$10、$20、$50、$100、$500、$1,000）、八達通機餘額螢幕數字，或者貨架同餐牌上嘅價錢。睇唔清嘅數字絕對唔好估。$lengthRule"
-            } else {
-                "Read any HKD banknote denomination ($10, $20, $50, $100, $500, $1,000), Octopus reader balance screen, or shelf/menu price tag in this image. Never guess unreadable digits. $lengthRule"
-            }
-
-            playEarconAsync(ctx, EarconType.THINKING)
-            ctx.log("check_currency: calling AI...")
-            val result = VisionAiClient.analyzeImage(
-                config = config,
-                jpegBytes = image.jpegBytes,
-                systemPrompt = systemPrompt,
-                userPrompt = userPrompt,
-                maxTokens = 1024,
-                detail = "high",
-            )
-            return result.fold(
-                onSuccess = { res ->
-                    ctx.log(
-                        "check_currency: AI ${res.latencyMs} ms (${res.resolvedModel}, ${res.compressedBytes / 1024} KB)"
-                    )
-                    recordConversation(image.jpegBytes, "read banknote or price", res.text)
-                    recordSpoken(res.text)
-                    announce(ctx, res.text)
-                    Result.success(Unit)
-                },
-                onFailure = { error ->
-                    ctx.log("check_currency: AI failed: ${error.message ?: error::class.simpleName}")
-                    if (useOfflineFallback &&
-                        runOfflineOcrFallback(ctx, image.jpegBytes, cantonese, "check_currency")
-                    ) {
-                        return@fold Result.success(Unit)
+        override suspend fun run(ctx: UniversalAppContext): Result<Unit> = runHighDetailVisionTool(
+            ctx,
+            HighDetailToolSpec(
+                tag = "check_currency",
+                action = LastAction.CheckCurrency,
+                useDocumentFraming = true,
+                demoMessage = { cantonese, kb ->
+                    if (cantonese) {
+                        "已經影咗相（${kb} KB）。示範模式：請喺設定輸入 API 金鑰以啟用銀紙及價錢辨識。"
+                    } else {
+                        "Photo captured (${kb} KB). Demo mode: add an API key in AI Settings to enable banknote and price checks."
                     }
-                    playEarconAsync(ctx, EarconType.ERROR)
-                    val errText = if (cantonese) {
+                },
+                systemPrompt = { cantonese ->
+                    if (cantonese) {
+                        "你係一對智能眼鏡入面嘅視障輔助助手。請用自然香港廣東話（繁體中文）辨識香港紙幣、八達通機餘額螢幕及貨架/餐牌價錢牌，唔好用任何 markdown 符號。如果任何數字模糊或者反光睇唔清，一定要話睇唔清，絕對唔好估。"
+                    } else {
+                        "You are an assistive guide inside smart glasses for a blind user. Identify Hong Kong banknotes, Octopus reader balance screens, and shelf or menu price tags accurately. Do not use markdown symbols. If any digit is blurry, partial, or glared out, say it is unreadable and NEVER guess."
+                    }
+                },
+                userPrompt = { cantonese, lengthRule ->
+                    if (cantonese) {
+                        "讀出畫面入面嘅港幣紙幣面額（$10、$20、$50、$100、$500、$1,000）、八達通機餘額螢幕數字，或者貨架同餐牌上嘅價錢。睇唔清嘅數字絕對唔好估。$lengthRule"
+                    } else {
+                        "Read any HKD banknote denomination ($10, $20, $50, $100, $500, $1,000), Octopus reader balance screen, or shelf/menu price tag in this image. Never guess unreadable digits. $lengthRule"
+                    }
+                },
+                conversationPrompt = "read banknote or price",
+                offlineFallback = HighDetailOfflineFallback.OCR,
+                errorMessage = { cantonese ->
+                    if (cantonese) {
                         "唔好意思，銀紙及價錢辨識失敗，請檢查網絡或者 API 設定。"
                     } else {
                         "Sorry, banknote and price check failed. Please check your internet or API settings."
                     }
-                    announce(ctx, errText)
-                    Result.failure(error)
                 },
-            )
-        }
+            ),
+        )
     }
 
     private fun checkExpiryCommand(): UniversalCommand = object : UniversalCommand {
         override val id: String = "check_expiry"
         override val title: String = "Expiry / Medicine Label"
 
-        override suspend fun run(ctx: UniversalAppContext): Result<Unit> {
-            lastAction = LastAction.CheckExpiry
-            if (!ctx.client.capabilities.canCapturePhoto) {
-                return Result.failure(IllegalStateException("check_expiry: selected device cannot capture photos"))
-            }
-
-            val language = modelLanguage(ctx.settings)
-            val cantonese = LanguageHelper.isCantoneseModelLanguage(language)
-            ctx.log("check_expiry: capturing photo")
-            val image = captureGuidedDocumentPhoto(ctx, cantonese).getOrElse { error ->
-                return handleCaptureError(ctx, "check_expiry", error)
-            }
-            playEarconAsync(ctx, EarconType.CAPTURE)
-            ctx.onCapturedImage?.invoke(image)
-
-            val kb = (image.jpegBytes.size + 1023) / 1024
-            val useOfflineFallback = offlineFallbackEnabled(ctx.settings)
-            val config = buildAiConfig(ctx.settings)
-            if (config.apiKey.isBlank()) {
-                val demoMessage = if (cantonese) {
-                    "已經影咗相（${kb} KB）。示範模式：請喺設定輸入 API 金鑰以啟用到期日及藥樽標籤檢查。"
-                } else {
-                    "Photo captured (${kb} KB). Demo mode: add an API key in AI Settings to enable expiry and medicine label checks."
-                }
-                announce(ctx, demoMessage)
-                return Result.success(Unit)
-            }
-
-            val verbosity = parseResponseVerbosity(ctx.settings[KEY_VERBOSITY])
-            val lengthRule = verbosityGuidance(verbosity, cantonese)
-            val systemPrompt = if (cantonese) {
-                "你係一對智能眼鏡入面嘅視障輔助助手。請用自然香港廣東話（繁體中文）讀出產品名稱、到期日同藥物服法指示，唔好用任何 markdown 符號。如果任何文字或日期模糊睇唔清，一定要照直講睇唔清，絕對唔好估，以用藥同食品安全為先。"
-            } else {
-                "You are an assistive guide inside smart glasses for a blind user. Read product names, expiry dates, and medicine dosage instructions accurately. Do not use markdown symbols. If any text or date is blurry or partially obscured, say it is unreadable and NEVER guess."
-            }
-            val userPrompt = if (cantonese) {
-                "搵出並讀出 EXP、Best Before、Use By、此日期前最佳、此日期或之前食用嘅日期、產品名稱，同埋任何藥物劑量或服法指示。睇唔清嘅文字絕對唔好估。$lengthRule"
-            } else {
-                "Find and read any EXP, Best Before, Use By, 此日期前最佳, or 此日期或之前食用 date, the product name, and any medicine dosage instructions. Never guess unreadable text. $lengthRule"
-            }
-
-            playEarconAsync(ctx, EarconType.THINKING)
-            ctx.log("check_expiry: calling AI...")
-            val result = VisionAiClient.analyzeImage(
-                config = config,
-                jpegBytes = image.jpegBytes,
-                systemPrompt = systemPrompt,
-                userPrompt = userPrompt,
-                maxTokens = 1024,
-                detail = "high",
-            )
-            return result.fold(
-                onSuccess = { res ->
-                    ctx.log(
-                        "check_expiry: AI ${res.latencyMs} ms (${res.resolvedModel}, ${res.compressedBytes / 1024} KB)"
-                    )
-                    recordConversation(image.jpegBytes, "read expiry or medicine label", res.text)
-                    recordSpoken(res.text)
-                    announce(ctx, res.text)
-                    Result.success(Unit)
-                },
-                onFailure = { error ->
-                    ctx.log("check_expiry: AI failed: ${error.message ?: error::class.simpleName}")
-                    if (useOfflineFallback &&
-                        runOfflineOcrFallback(ctx, image.jpegBytes, cantonese, "check_expiry")
-                    ) {
-                        return@fold Result.success(Unit)
+        override suspend fun run(ctx: UniversalAppContext): Result<Unit> = runHighDetailVisionTool(
+            ctx,
+            HighDetailToolSpec(
+                tag = "check_expiry",
+                action = LastAction.CheckExpiry,
+                useDocumentFraming = true,
+                demoMessage = { cantonese, kb ->
+                    if (cantonese) {
+                        "已經影咗相（${kb} KB）。示範模式：請喺設定輸入 API 金鑰以啟用到期日及藥樽標籤檢查。"
+                    } else {
+                        "Photo captured (${kb} KB). Demo mode: add an API key in AI Settings to enable expiry and medicine label checks."
                     }
-                    playEarconAsync(ctx, EarconType.ERROR)
-                    val errText = if (cantonese) {
+                },
+                systemPrompt = { cantonese ->
+                    if (cantonese) {
+                        "你係一對智能眼鏡入面嘅視障輔助助手。請用自然香港廣東話（繁體中文）讀出產品名稱、到期日同藥物服法指示，唔好用任何 markdown 符號。如果任何文字或日期模糊睇唔清，一定要照直講睇唔清，絕對唔好估，以用藥同食品安全為先。"
+                    } else {
+                        "You are an assistive guide inside smart glasses for a blind user. Read product names, expiry dates, and medicine dosage instructions accurately. Do not use markdown symbols. If any text or date is blurry or partially obscured, say it is unreadable and NEVER guess."
+                    }
+                },
+                userPrompt = { cantonese, lengthRule ->
+                    if (cantonese) {
+                        "搵出並讀出 EXP、Best Before、Use By、此日期前最佳、此日期或之前食用嘅日期、產品名稱，同埋任何藥物劑量或服法指示。睇唔清嘅文字絕對唔好估。$lengthRule"
+                    } else {
+                        "Find and read any EXP, Best Before, Use By, 此日期前最佳, or 此日期或之前食用 date, the product name, and any medicine dosage instructions. Never guess unreadable text. $lengthRule"
+                    }
+                },
+                conversationPrompt = "read expiry or medicine label",
+                offlineFallback = HighDetailOfflineFallback.OCR,
+                errorMessage = { cantonese ->
+                    if (cantonese) {
                         "唔好意思，到期日及標籤辨識失敗，請檢查網絡或者 API 設定。"
                     } else {
                         "Sorry, expiry and medicine label check failed. Please check your internet or API settings."
                     }
-                    announce(ctx, errText)
-                    Result.failure(error)
                 },
-            )
-        }
+            ),
+        )
     }
 
     private data class ObstacleRunConfig(
@@ -3206,7 +3177,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
 
     private fun buildObstacleRunConfig(ctx: UniversalAppContext): ObstacleRunConfig {
         val language = modelLanguage(ctx.settings)
-        val cantonese = LanguageHelper.isCantoneseModelLanguage(language)
+        val cantonese = AssistLanguage.isCantonese(language)
         val aiConfig = buildAiConfig(ctx.settings)
         val obstacleOptions = buildObstacleOptions(ctx.settings)
         val selectedDetectionModel = obstacleOptions.model
@@ -3760,7 +3731,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         val message = if (!depth.isFlatCloseSurface && isCloseSurface) {
             if (config.cantonese) "正前有障礙物" else "Obstacle front"
         } else {
-            formatSpatialWarning(stabilizedDepth, config.cantonese)
+            ObstacleNarration.formatSpatialWarning(stabilizedDepth, config.cantonese)
         }
         val currDist = stabilizedDepth.distanceM
         val distLog = currDist?.let { "%.1fm".format(it) } ?: "?"
@@ -3785,7 +3756,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             state.lastLocalDistRef.set(currDist)
             state.lastLocalAlertAtMsRef.set(nowDepth)
             state.lastLocalAlertDirRef.set(stabilizedDepth.direction)
-            state.lastLocalAlertGenericRef.set(isGenericObstacleLabel(stabilizedDepth.label))
+            state.lastLocalAlertGenericRef.set(ObstacleNarration.isGenericObstacleLabel(stabilizedDepth.label))
             state.hadObstacleOrJustStartedRef.set(true)
             pinObstacleAlertBox(ctx, state, depthItem, frameBytes)
             jobScope.launch {
@@ -3813,7 +3784,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             state.lastLocalDistRef.set(currDist)
             state.lastLocalAlertAtMsRef.set(nowDepth)
             state.lastLocalAlertDirRef.set(stabilizedDepth.direction)
-            state.lastLocalAlertGenericRef.set(isGenericObstacleLabel(stabilizedDepth.label))
+            state.lastLocalAlertGenericRef.set(ObstacleNarration.isGenericObstacleLabel(stabilizedDepth.label))
             state.hadObstacleOrJustStartedRef.set(true)
             pinObstacleAlertBox(ctx, state, depthItem, frameBytes)
             triggerObstacleHaptic(ctx, urgentDouble = urgentHaptic)
@@ -3952,7 +3923,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             pinObstacleAlertBox(ctx, state, cloudItem, frameBytes)
             jobScope.launch {
                 AndroidSpatialAudioPlayer.playDirectionalBeep(
-                    pan = directionToPan(parsed.direction),
+                    pan = SpatialMath.panForDirection(parsed.direction),
                     urgent = true,
                 )
             }
@@ -4047,7 +4018,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         val pinnedLabel = pinnedItem.label.trim().lowercase()
         val hasDuplicate = liveItems.any { live ->
             live.label.trim().lowercase() == pinnedLabel ||
-                boxIoU(live.box, pinnedItem.box) >= 0.35f
+                live.box.iou(pinnedItem.box) >= 0.35f
         }
         return if (hasDuplicate) liveItems else liveItems + pinnedItem
     }
@@ -4072,7 +4043,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             )
             return LocalObstacleStepResult()
         }
-        val localBackendModel = selectLocalBackendModel(
+        val localBackendModel = DetectionModelSelector.selectLocal(
             fallbackOfflineActive = fallbackOfflineActive,
             selectedDetectionModel = config.selectedDetectionModel,
             perfMode = config.perfMode,
@@ -4081,7 +4052,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             frameBytes,
             config.obstacleOptions.copy(
                 model = localBackendModel,
-                languageHint = LanguageHelper.ocrLanguageHint(config.language),
+                languageHint = AssistLanguage.ocrLanguageHint(config.language),
             ),
         )
         localResult.onFailure { err ->
@@ -4187,7 +4158,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             ?: filteredObstacles.firstOrNull { it.item.label.equals(approachRisk.label, ignoreCase = true) }
         val pinLabel = when {
             matchedObstacle?.isUncertain == true -> "obstacle"
-            isGenericObstacleLabel(approachRisk.label) -> "obstacle"
+            ObstacleNarration.isGenericObstacleLabel(approachRisk.label) -> "obstacle"
             else -> matchedObstacle?.spokenLabel ?: approachRisk.label
         }
         val approachItem = (matchedObstacle?.item ?: DetectedItem(
@@ -4196,9 +4167,9 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             box = ObstaclePolicy.sectorAlertBox(approachRisk.direction, isDropOff = false),
             estimatedDistanceM = approachRisk.distanceM,
         )).copy(label = pinLabel)
-        val isGeneric = matchedObstacle?.isUncertain == true || isGenericObstacleLabel(pinLabel)
-        val dir = directionPhrase(approachRisk.direction, config.cantonese)
-        val noun = localizedObstacleNoun(pinLabel, config.cantonese)
+        val isGeneric = matchedObstacle?.isUncertain == true || ObstacleNarration.isGenericObstacleLabel(pinLabel)
+        val dir = ObstacleNarration.directionPhrase(approachRisk.direction, config.cantonese)
+        val noun = ObstacleNarration.localizedObstacleNoun(pinLabel, config.cantonese)
         val approachMsg = if (config.cantonese) {
             "${dir}有${noun}靠近"
         } else {
@@ -4280,7 +4251,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             .maxByOrNull { (fo, alert) ->
                 val area = (fo.item.box.right - fo.item.box.left) * (fo.item.box.bottom - fo.item.box.top)
                 val zoneWeight = if (alert.zone == HorizontalZone.CENTER) 2.0f else 1.0f
-                val priorityWeight = obstaclePriorityWeight(fo.item.label)
+                val priorityWeight = ObstacleNarration.obstaclePriorityWeight(fo.item.label)
                 zoneWeight * priorityWeight * area
             }
         val stabilized = stabilizeSpatialAlert(
@@ -4288,7 +4259,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             topSpatial?.first?.item?.trackingId,
         )
         if (!approachAlertFired && stabilized != null) {
-            val message = formatSpatialWarning(stabilized, config.cantonese)
+            val message = ObstacleNarration.formatSpatialWarning(stabilized, config.cantonese)
             val now = System.currentTimeMillis()
             val alertKey = "${stabilized.label.lowercase()}-${stabilized.direction.name}"
             val currDist = stabilized.distanceM
@@ -4304,7 +4275,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 val distLog = currDist?.let { "%.1fm".format(it) } ?: "?"
                 val isDropOff = stabilized.label.equals("drop_off", ignoreCase = true)
                 val urgentHaptic = stabilized.distanceLevel == DistanceLevel.CLOSE || isDropOff
-                val isGeneric = topObstacle?.isUncertain == true || isGenericObstacleLabel(stabilized.label)
+                val isGeneric = topObstacle?.isUncertain == true || ObstacleNarration.isGenericObstacleLabel(stabilized.label)
                 val pinnedItem = (topObstacle?.item ?: DetectedItem(
                     label = stabilized.label,
                     confidence = 0.85f,
@@ -4458,7 +4429,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         val frameH = if (bounds.outHeight > 0) bounds.outHeight else 480
         val geometry = AndroidCameraGeometry.current(frameW, frameH)
         val measured = rawItems
-            .filterNot { shouldSuppressFridgeFalsePositive(it) }
+            .filterNot { ObstacleNarration.shouldSuppressFridgeFalsePositive(it) }
             .map { item ->
                 item.copy(
                     estimatedDistanceM = SpatialMath.estimateDistanceMeters(item, freshDepth, geometry),
@@ -4540,7 +4511,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             val avgCloudMs = if (cloudCheckCount > 0) cloudLatencyTotalMs / cloudCheckCount else 0L
             val sourceMode = if (session != null) "stream" else "photo-fallback"
             ctx.log(
-                "Hybrid obstacle summary (${elapsedSecTenths}s, $sourceMode, perf=${config.perfMode}, sens=${formatSensitivity(obstacleSensitivity)}x): " +
+                "Hybrid obstacle summary (${elapsedSecTenths}s, $sourceMode, perf=${config.perfMode}, sens=${ObstacleNarration.formatSensitivity(obstacleSensitivity)}x): " +
                     "Local=$localCheckCount checks (~${localFpsTenths} FPS, avg ${avgLocalMs} ms, $localUrgentCount urgent), " +
                     "Depth=$depthCheckCount checks (avg ${avgDepthMs} ms), " +
                     "Cloud=$cloudCheckCount checks (avg ${avgCloudMs} ms)"
@@ -4554,7 +4525,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
 
         override suspend fun run(ctx: UniversalAppContext): Result<Unit> {
             val language = modelLanguage(ctx.settings)
-            val cantonese = LanguageHelper.isCantoneseModelLanguage(language)
+            val cantonese = AssistLanguage.isCantonese(language)
             val jobToStop: Job? = obstacleStateMutex.withLock {
                 val job = obstacleJob
                 if (obstacleState == ObstacleModeState.IDLE ||
@@ -4634,27 +4605,6 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         }
     }
 
-    private fun formatApproxDistance(distanceM: Float?, cantonese: Boolean): String? {
-        if (distanceM == null || !distanceM.isFinite() || distanceM > 3.5f) return null
-        return if (cantonese) {
-            when {
-                distanceM <= 0.85f -> "1米內"
-                distanceM <= 1.25f -> "1米"
-                distanceM <= 1.75f -> "1.5米"
-                distanceM <= 2.4f -> "2米"
-                else -> "3米"
-            }
-        } else {
-            when {
-                distanceM <= 0.85f -> "under 1 meter"
-                distanceM <= 1.25f -> "1 meter"
-                distanceM <= 1.75f -> "1.5 meters"
-                distanceM <= 2.4f -> "2 meters"
-                else -> "3 meters"
-            }
-        }
-    }
-
     companion object {
         const val KEY_LANGUAGE = "blind_helper_language"
         const val KEY_UI_LANGUAGE = "blind_helper_ui_language"
@@ -4678,286 +4628,5 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         const val KEY_CAMERA_POSITION = "blind_helper_camera_position"
         const val KEY_CAMERA_PITCH_OFFSET = "blind_helper_camera_pitch_offset"
 
-        private val FOLLOW_UP_PREFIX_REGEX =
-            Regex("^(?:follow[- ]?up|ask again|追問)[\\s:：,，.。]*", RegexOption.IGNORE_CASE)
-
-        private fun directionPhrase(direction: DirectionSector, cantonese: Boolean): String = if (cantonese) {
-            when (direction) {
-                DirectionSector.LEFT -> "左邊"
-                DirectionSector.FRONT_LEFT -> "左前"
-                DirectionSector.FRONT -> "正前"
-                DirectionSector.FRONT_RIGHT -> "右前"
-                DirectionSector.RIGHT -> "右邊"
-            }
-        } else {
-            when (direction) {
-                DirectionSector.LEFT -> "left"
-                DirectionSector.FRONT_LEFT -> "front left"
-                DirectionSector.FRONT -> "front"
-                DirectionSector.FRONT_RIGHT -> "front right"
-                DirectionSector.RIGHT -> "right"
-            }
-        }
-
-        private fun localizedObstacleNoun(label: String, cantonese: Boolean): String = if (cantonese) {
-            when (label.lowercase()) {
-                "plant", "potted plant" -> "盆栽"
-                "person" -> "人"
-                "bicycle", "bike" -> "單車"
-                "motorcycle" -> "電單車"
-                "car", "vehicle", "bus", "truck", "taxi", "van" -> "車"
-                "chair" -> "椅"
-                "stool" -> "凳"
-                "couch" -> "梳化"
-                "bed" -> "床"
-                "bench" -> "長凳"
-                "table", "dining table" -> "檯"
-                "desk" -> "書檯"
-                "bag", "backpack", "handbag" -> "袋"
-                "luggage", "suitcase" -> "行李"
-                "tv", "laptop" -> "電腦"
-                "monitor", "computer monitor" -> "電腦螢幕"
-                "dog" -> "狗"
-                "cat" -> "貓"
-                "umbrella" -> "雨遮"
-                "refrigerator" -> "雪櫃"
-                "fire hydrant" -> "消防栓"
-                "stop sign" -> "停車牌"
-                "traffic light" -> "交通燈"
-                "wall" -> "牆"
-                "wall_or_door" -> "牆或門"
-                "close_surface", "obstacle" -> "障礙物"
-                "door", "closed door" -> "門"
-                "glass door" -> "玻璃門"
-                "elevator" -> "升降機"
-                "stairs" -> "樓梯"
-                "escalator" -> "扶手電梯"
-                "curb" -> "路緣"
-                "railing" -> "欄杆"
-                "pillar" -> "柱"
-                "pole" -> "柱"
-                "bollard" -> "防撞柱"
-                "turnstile" -> "閘機"
-                "gate" -> "大閘"
-                "fence" -> "圍欄"
-                "barrier" -> "路障"
-                "traffic cone" -> "雪糕筒"
-                "wet floor sign" -> "小心地滑牌"
-                "shelf" -> "架"
-                "cabinet" -> "櫃"
-                "wardrobe" -> "衣櫃"
-                "counter" -> "櫃檯"
-                "trash can" -> "垃圾桶"
-                "cart", "shopping cart", "luggage cart" -> "手推車"
-                "wheelchair" -> "輪椅"
-                "stroller" -> "BB車"
-                "scooter" -> "滑板車"
-                "ladder" -> "梯"
-                "tree" -> "樹"
-                "street lamp" -> "街燈柱"
-                "mailbox" -> "郵筒"
-                "traffic sign" -> "路牌"
-                "vending machine" -> "自動販賣機"
-                "box", "cardboard box", "crate" -> "紙箱"
-                "bucket" -> "水桶"
-                "puddle" -> "積水"
-                "mirror" -> "鏡"
-                "fan" -> "風扇"
-                "fountain" -> "噴水池"
-                "washing machine" -> "洗衣機"
-                "printer" -> "打印機"
-                "piano" -> "鋼琴"
-                "treadmill" -> "跑步機"
-                "tripod" -> "三腳架"
-                "sink" -> "洗手盆"
-                "toilet" -> "馬桶"
-                else -> "障礙物"
-            }
-        } else {
-            when (label.lowercase()) {
-                "plant", "potted plant" -> "Plant"
-                "person" -> "Person"
-                "bicycle", "bike" -> "Bike"
-                "motorcycle" -> "Motorcycle"
-                "car", "vehicle", "taxi", "van" -> "Car"
-                "bus" -> "Bus"
-                "truck" -> "Truck"
-                "chair" -> "Chair"
-                "stool" -> "Stool"
-                "couch" -> "Couch"
-                "bed" -> "Bed"
-                "bench" -> "Bench"
-                "table", "dining table" -> "Table"
-                "desk" -> "Desk"
-                "backpack" -> "Backpack"
-                "handbag" -> "Bag"
-                "bag", "luggage", "suitcase" -> "Suitcase"
-                "tv" -> "TV"
-                "laptop" -> "Laptop"
-                "monitor", "computer monitor" -> "Monitor"
-                "dog" -> "Dog"
-                "cat" -> "Cat"
-                "umbrella" -> "Umbrella"
-                "refrigerator" -> "Fridge"
-                "fire hydrant" -> "Fire hydrant"
-                "stop sign" -> "Stop sign"
-                "traffic light" -> "Traffic light"
-                "wall" -> "Wall"
-                "wall_or_door" -> "Wall or door"
-                "close_surface", "obstacle" -> "Obstacle"
-                "door", "closed door" -> "Door"
-                "glass door" -> "Glass door"
-                "elevator" -> "Elevator"
-                "stairs" -> "Stairs"
-                "escalator" -> "Escalator"
-                "curb" -> "Curb"
-                "railing" -> "Railing"
-                "pillar" -> "Pillar"
-                "pole" -> "Pole"
-                "bollard" -> "Bollard"
-                "turnstile" -> "Turnstile"
-                "gate" -> "Gate"
-                "fence" -> "Fence"
-                "barrier" -> "Barrier"
-                "traffic cone" -> "Traffic cone"
-                "wet floor sign" -> "Wet floor sign"
-                "shelf" -> "Shelf"
-                "cabinet" -> "Cabinet"
-                "wardrobe" -> "Wardrobe"
-                "counter" -> "Counter"
-                "trash can" -> "Trash can"
-                "cart", "shopping cart", "luggage cart" -> "Cart"
-                "wheelchair" -> "Wheelchair"
-                "stroller" -> "Stroller"
-                "scooter" -> "Scooter"
-                "ladder" -> "Ladder"
-                "tree" -> "Tree"
-                "street lamp" -> "Street lamp"
-                "mailbox" -> "Mailbox"
-                "traffic sign" -> "Traffic sign"
-                "vending machine" -> "Vending machine"
-                "box", "cardboard box", "crate" -> "Box"
-                "bucket" -> "Bucket"
-                "puddle" -> "Puddle"
-                "mirror" -> "Mirror"
-                "fan" -> "Fan"
-                "fountain" -> "Fountain"
-                "washing machine" -> "Washing machine"
-                "printer" -> "Printer"
-                "piano" -> "Piano"
-                "treadmill" -> "Treadmill"
-                "tripod" -> "Tripod"
-                "sink" -> "Sink"
-                "toilet" -> "Toilet"
-                else -> label.replaceFirstChar { it.uppercase() }.ifBlank { "Obstacle" }
-            }
-        }
-
-        private val NAVIGATION_PRIORITY_LABELS = setOf(
-            "door", "closed door", "glass door", "stairs", "escalator",
-            "curb", "drop_off", "pillar", "wall", "wall_or_door",
-        )
-
-        internal fun obstaclePriorityWeight(label: String): Float = when (label.trim().lowercase()) {
-            in NAVIGATION_PRIORITY_LABELS -> 1.6f
-            "refrigerator" -> 0.45f
-            else -> 1.0f
-        }
-
-        internal fun shouldSuppressFridgeFalsePositive(item: DetectedItem): Boolean {
-            if (!item.label.equals("refrigerator", ignoreCase = true)) return false
-            val width = (item.box.right - item.box.left).coerceAtLeast(0f)
-            val height = (item.box.bottom - item.box.top).coerceAtLeast(0f)
-            return item.confidence < 0.62f && height >= 0.45f && height > width * 1.2f
-        }
-
-        private fun formatShortObstacleDistance(distanceM: Float?, cantonese: Boolean): String? {
-            if (distanceM == null || !distanceM.isFinite() || distanceM > 3.25f) return null
-            return if (cantonese) {
-                when {
-                    distanceM <= 0.85f -> "1米內"
-                    distanceM <= 1.25f -> "1米"
-                    distanceM <= 1.75f -> "1.5米"
-                    distanceM <= 2.25f -> "2米"
-                    distanceM <= 2.75f -> "2.5米"
-                    else -> "3米"
-                }
-            } else {
-                when {
-                    distanceM <= 0.85f -> "under 1m"
-                    distanceM <= 1.25f -> "1m"
-                    distanceM <= 1.75f -> "1.5m"
-                    distanceM <= 2.25f -> "2m"
-                    distanceM <= 2.75f -> "2.5m"
-                    else -> "3m"
-                }
-            }
-        }
-
-        internal fun formatSpatialWarning(alert: SpatialAlert, cantonese: Boolean): String {
-            if (alert.label.equals("drop_off", ignoreCase = true)) {
-                return if (cantonese) "正前有落差" else "Drop-off ahead"
-            }
-            val distM = alert.distanceM?.takeIf { it.isFinite() }
-            val showDistance = alert.distanceLevel == DistanceLevel.CLOSE || (distM != null && distM <= 1.5f)
-            val shortDist = if (showDistance) formatShortObstacleDistance(distM, cantonese) else null
-            val dir = directionPhrase(alert.direction, cantonese)
-            val noun = localizedObstacleNoun(alert.label, cantonese)
-            return if (cantonese) {
-                if (shortDist != null) "${dir}有${noun}，${shortDist}" else "${dir}有${noun}"
-            } else {
-                if (shortDist != null) "$noun $dir, $shortDist" else "$noun $dir"
-            }
-        }
-
-        internal fun isGenericObstacleLabel(label: String): Boolean {
-            val lower = label.trim().lowercase()
-            return lower == "obstacle" || lower == "close_surface" || lower == "object"
-        }
-
-        private fun directionToPan(direction: DirectionSector): Float = when (direction) {
-            DirectionSector.LEFT -> -0.8f
-            DirectionSector.FRONT_LEFT -> -0.4f
-            DirectionSector.FRONT -> 0f
-            DirectionSector.FRONT_RIGHT -> 0.4f
-            DirectionSector.RIGHT -> 0.8f
-        }
-
-        private fun boxIoU(a: BoundingBoxNorm, b: BoundingBoxNorm): Float {
-            val interLeft = maxOf(a.left, b.left)
-            val interTop = maxOf(a.top, b.top)
-            val interRight = minOf(a.right, b.right)
-            val interBottom = minOf(a.bottom, b.bottom)
-            val interW = (interRight - interLeft).coerceAtLeast(0f)
-            val interH = (interBottom - interTop).coerceAtLeast(0f)
-            val interArea = interW * interH
-            if (interArea <= 0f) return 0f
-            val areaA = (a.right - a.left).coerceAtLeast(0f) * (a.bottom - a.top).coerceAtLeast(0f)
-            val areaB = (b.right - b.left).coerceAtLeast(0f) * (b.bottom - b.top).coerceAtLeast(0f)
-            val union = areaA + areaB - interArea
-            return if (union > 0f) interArea / union else 0f
-        }
-
-        internal fun formatSensitivity(value: Float): String =
-            "%.1f".format(Locale.US, value.coerceIn(0.5f, 2.0f))
-
-        internal fun selectLocalBackendModel(
-            fallbackOfflineActive: Boolean,
-            selectedDetectionModel: DetectionModel,
-            perfMode: String,
-        ): DetectionModel = when {
-            fallbackOfflineActive -> DetectionModel.BALANCED_LITE2
-            selectedDetectionModel == DetectionModel.MLKIT -> DetectionModel.MLKIT
-            selectedDetectionModel == DetectionModel.YOLO -> DetectionModel.YOLO
-            perfMode == "fast_depth" -> DetectionModel.FAST_LITE
-            perfMode == "high_accuracy" -> DetectionModel.YOLO_OPEN_VOCAB
-            else -> DetectionModel.BALANCED_LITE2
-        }
-
-        internal fun extractFollowUpPrompt(targetObject: String?, rawQuestion: String): String {
-            val candidate = targetObject?.trim()?.takeIf { it.isNotEmpty() }
-                ?: rawQuestion.trim().replace(FOLLOW_UP_PREFIX_REGEX, "")
-            return candidate.trim(' ', ':', '：', ',', '，', '.', '。', '?', '？')
-        }
     }
 }

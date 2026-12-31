@@ -34,6 +34,22 @@ enum class DetectionModel {
     HYBRID,
 }
 
+/** Maps host-app offline detector choices and performance tiers to a concrete local model. */
+object DetectionModelSelector {
+    fun selectLocal(
+        fallbackOfflineActive: Boolean,
+        selectedDetectionModel: DetectionModel,
+        perfMode: String,
+    ): DetectionModel = when {
+        fallbackOfflineActive -> DetectionModel.BALANCED_LITE2
+        selectedDetectionModel == DetectionModel.MLKIT -> DetectionModel.MLKIT
+        selectedDetectionModel == DetectionModel.YOLO -> DetectionModel.YOLO
+        perfMode == "fast_depth" -> DetectionModel.FAST_LITE
+        perfMode == "high_accuracy" -> DetectionModel.YOLO_OPEN_VOCAB
+        else -> DetectionModel.BALANCED_LITE2
+    }
+}
+
 /**
  * Configuration for [GlassesClient.detectorExtraction].
  *

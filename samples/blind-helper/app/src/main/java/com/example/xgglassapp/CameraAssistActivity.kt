@@ -7,12 +7,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.RectF
-import android.graphics.Typeface
 import android.os.BatteryManager
 import android.os.Bundle
 import android.os.PowerManager
@@ -28,13 +23,12 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import com.example.xgglassapp.logic.BlindHelperEntry
-import com.example.xgglassapp.logic.LanguageHelper
 import com.example.xgglassapp.logic.TestPhotoStore
 import com.xgglass.appcontract.HostEnvironment
 import com.xgglass.appcontract.HostKind
 import com.xgglass.appcontract.UniversalAppContext
+import com.xgglass.core.AssistLanguage
 import com.xgglass.core.ConnectionState
-import com.xgglass.core.DetectedItem
 import com.xgglass.core.DisplayImageOptions
 import com.xgglass.core.GlassesClient
 import com.xgglass.core.GlassesModel
@@ -45,14 +39,15 @@ import com.xgglass.core.VideoStreamSession
 import com.xgglass.core.WakeWordConfig
 import com.xgglass.core.WakeWordListeningMode
 import com.xgglass.core.WakeWordMatcher
+import com.xgglass.core.android.AndroidDetectionOverlay
 import com.xgglass.core.android.AndroidHaptics
+import com.xgglass.core.android.AndroidImageProcessor
 import com.xgglass.core.android.AndroidMotionMonitor
 import com.xgglass.core.android.AndroidMultilingualTts
 import com.xgglass.core.android.AndroidObjectDetector
 import com.xgglass.core.android.AndroidSpeechRecognizer
 import com.xgglass.core.android.AndroidWakeWordListener
 import com.xgglass.device.sim.SimulatorGlassesClient
-import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -515,7 +510,7 @@ class CameraAssistActivity : AppCompatActivity() {
         }
         if (AndroidWakeWordListener.isRunning()) return
         val language = settingsManager.getLanguage()
-        val langTag = LanguageHelper.recognitionLanguage(language)
+        val langTag = AssistLanguage.recognitionLanguageTag(language)
         AndroidWakeWordListener.start(
             scope = scope,
             config = WakeWordConfig(
@@ -624,7 +619,7 @@ class CameraAssistActivity : AppCompatActivity() {
                     val shouldDrawBoxes = obstacleActive &&
                         detItems.isNotEmpty() &&
                         (System.currentTimeMillis() - detTs) <= 2_600L
-                    val bitmap = decodeSampledBitmap(
+                    val bitmap = AndroidImageProcessor.decodeSampledBitmap(
                         bytes,
                         maxDim = 1024,
                         mutable = shouldDrawBoxes,
@@ -634,7 +629,7 @@ class CameraAssistActivity : AppCompatActivity() {
                         break
                     }
                     val displayBitmap = if (shouldDrawBoxes) {
-                        drawDetectionBoxes(bitmap, detItems)
+                        AndroidDetectionOverlay.drawDetectionBoxes(bitmap, detItems)
                     } else {
                         bitmap
                     }
@@ -664,7 +659,7 @@ class CameraAssistActivity : AppCompatActivity() {
             return
         }
         val incoming: ImageView
-        val outgoing: ImageView?
+        val outgoing: ImageView
         if (activePreviewView === ivFullPreview) {
             incoming = ivFullPreviewOverlay
             outgoing = ivFullPreview
@@ -672,16 +667,14 @@ class CameraAssistActivity : AppCompatActivity() {
             incoming = ivFullPreview
             outgoing = ivFullPreviewOverlay
         }
-        outgoing?.animate()?.cancel()
+        outgoing.animate().cancel()
         incoming.animate().cancel()
         incoming.setImageBitmap(bitmap)
         incoming.alpha = 0f
         incoming.visibility = View.VISIBLE
         incoming.elevation = 2f
-        if (outgoing != null) {
-            outgoing.alpha = 1f
-            outgoing.elevation = 0f
-        }
+        outgoing.alpha = 1f
+        outgoing.elevation = 0f
         activePreviewView = incoming
         if (lowPowerPreview) {
             // Skip per-frame animation work in battery-saver mode.
@@ -701,88 +694,6 @@ class CameraAssistActivity : AppCompatActivity() {
         while (previewFrames.tryReceive().isSuccess) {
             // Drop queued frames from the paused preview.
         }
-    }
-
-    private fun decodeSampledBitmap(
-        bytes: ByteArray,
-        maxDim: Int,
-        mutable: Boolean = false,
-    ): Bitmap? {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-        var sample = 1
-        while (bounds.outWidth / sample > maxDim || bounds.outHeight / sample > maxDim) {
-            sample *= 2
-        }
-        return BitmapFactory.decodeByteArray(
-            bytes,
-            0,
-            bytes.size,
-            BitmapFactory.Options().apply {
-                inSampleSize = sample
-                inMutable = mutable
-            },
-        )
-    }
-
-    private fun drawDetectionBoxes(source: Bitmap, items: List<DetectedItem>): Bitmap {
-        val mutable = if (source.isMutable) source else source.copy(Bitmap.Config.ARGB_8888, true)
-        val w = mutable.width.toFloat()
-        val h = mutable.height.toFloat()
-        if (w <= 0f || h <= 0f) return mutable
-
-        val canvas = Canvas(mutable)
-        val strokeW = (minOf(w, h) * 0.008f).coerceIn(3f, 8f)
-        val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            color = Color.parseColor("#00E676")
-            strokeWidth = strokeW
-        }
-        val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-            color = Color.argb(205, 27, 94, 32)
-        }
-        val textSizePx = (minOf(w, h) * 0.038f).coerceIn(14f, 28f)
-        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            textSize = textSizePx
-            typeface = Typeface.DEFAULT_BOLD
-        }
-        val padH = textSizePx * 0.35f
-        val padV = textSizePx * 0.22f
-        val fm = textPaint.fontMetrics
-        val textH = fm.descent - fm.ascent
-
-        for (item in items) {
-            val left = (item.box.left * w).coerceIn(0f, w)
-            val top = (item.box.top * h).coerceIn(0f, h)
-            val right = (item.box.right * w).coerceIn(left, w)
-            val bottom = (item.box.bottom * h).coerceIn(top, h)
-            if (right - left < 2f || bottom - top < 2f) continue
-
-            canvas.drawRect(left, top, right, bottom, boxPaint)
-
-            val confPct = (item.confidence * 100f).toInt().coerceIn(0, 100)
-            val distSuffix = item.estimatedDistanceM
-                ?.takeIf { it.isFinite() && it in 0.2f..5.0f }
-                ?.let { " · ${"%.1f".format(Locale.US, it)}m" }
-                ?: ""
-            val labelText = "${item.label} $confPct%$distSuffix"
-            val pillW = textPaint.measureText(labelText) + padH * 2f
-            val pillH = textH + padV * 2f
-            val pillLeft = left.coerceIn(0f, (w - pillW).coerceAtLeast(0f))
-            val pillTop = if (top >= pillH) top - pillH else top.coerceIn(0f, (h - pillH).coerceAtLeast(0f))
-            val pillRect = RectF(
-                pillLeft,
-                pillTop,
-                (pillLeft + pillW).coerceAtMost(w),
-                (pillTop + pillH).coerceAtMost(h),
-            )
-            canvas.drawRoundRect(pillRect, 4f, 4f, pillPaint)
-            canvas.drawText(labelText, pillRect.left + padH, pillRect.top + padV - fm.ascent, textPaint)
-        }
-        return mutable
     }
 
     private fun startVoiceCommand() {

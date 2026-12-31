@@ -21,6 +21,7 @@ import com.xgglass.core.DetectedItem
 import com.xgglass.core.DetectionModel
 import com.xgglass.core.DetectionOptions
 import com.xgglass.core.NO_SENSOR_PITCH_HALF_WIDTH_DEG
+import com.xgglass.core.ObstacleNarration
 import com.xgglass.core.ObstaclePolicy
 import com.xgglass.core.ObstacleTracker
 import com.xgglass.core.SpatialAlert
@@ -485,7 +486,7 @@ object ObstacleEvalRunner {
         val depthLatencyMs = depth?.latencyMs ?: depthLatencyFallback
 
         val enrichedItems = (det?.items ?: emptyList())
-            .filterNot { BlindHelperEntry.shouldSuppressFridgeFalsePositive(it) }
+            .filterNot { ObstacleNarration.shouldSuppressFridgeFalsePositive(it) }
             .map { item ->
                 item.copy(estimatedDistanceM = SpatialMath.estimateDistanceMeters(item, depth, geometry))
             }

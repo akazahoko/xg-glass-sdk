@@ -2,6 +2,7 @@ package com.example.xgglassapp
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.xgglass.core.AssistLanguage
 import java.util.Locale
 
 /**
@@ -342,13 +343,8 @@ class SettingsManager(private val context: Context) {
         sharedPreferences.edit().putString("rokid_secret", secret).apply()
     }
 
-    private fun isChineseLanguage(language: String): Boolean {
-        val value = language.trim().lowercase(Locale.ROOT)
-        return value in setOf(
-            "yue", "yue-hk", "zh", "zh-hk", "zh-hant", "zh-hant-hk",
-            "cantonese", "cantonese-hk", "粵語", "廣東話", "中文",
-        )
-    }
+    private fun isChineseLanguage(language: String): Boolean =
+        AssistLanguage.isCantonese(language)
 
     // ---------------------------------------------------------------------
     // Defaults, mirrored from BlindHelperEntry.userSettings()

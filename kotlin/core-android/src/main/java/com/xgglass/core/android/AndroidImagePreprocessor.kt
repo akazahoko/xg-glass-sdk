@@ -41,22 +41,4 @@ object AndroidImagePreprocessor {
             original.recycle()
         }
     }
-
-    suspend fun decodeScaledBitmap(
-        bytes: ByteArray,
-        maxWidth: Int,
-    ): Bitmap? = withContext(Dispatchers.Default) {
-        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@withContext null
-        if (bitmap.width <= maxWidth) bitmap
-        else {
-            val scaled = Bitmap.createScaledBitmap(
-                bitmap,
-                maxWidth,
-                (bitmap.height * maxWidth.toFloat() / bitmap.width).toInt().coerceAtLeast(1),
-                true,
-            )
-            bitmap.recycle()
-            scaled
-        }
-    }
 }
