@@ -3,7 +3,7 @@
 An assistive smart-glasses Android app built with [`xg-glass-sdk`](https://github.com/hkust-spark/xg-glass-sdk). It captures what the user sees, analyzes it with a multimodal AI model, and speaks clear guidance aloud in **English** or **Hong Kong Cantonese**.
 
 > 👥 **New teammate? Start here:** [`TEAM_GUIDE.md`](TEAM_GUIDE.md)  
-> 📋 **Development log, test results & next steps:** see [`PROGRESS.md`](PROGRESS.md).
+> 📋 **Development status, benchmarks & next steps:** see [`blind-helper-progress.md`](../../docs/blind-helper-progress.md) (moved to `docs/`).
 
 ## Features
 

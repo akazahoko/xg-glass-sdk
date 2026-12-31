@@ -382,7 +382,7 @@ All settings are stored in SharedPreferences `blind_helper_settings` via `Settin
 ## 5. SDK, Docs, CLI & Benchmarks
 
 ### 5.1 SDK API Reference & Synced Docs
-- **What it does:** Adds [`docs/vision-assist-sdk-api.md`](../../../docs/vision-assist-sdk-api.md) covering all 9 shared SDK areas (`VisionAiClient`, OCR, Detection & Depth, Spatial Audio & Earcons, Targeting/Finding/Pointing, Wake Word & Motion Power-Saver, Image Filters & Capture Quality, Spatial Math/Depth/TTC, and Intent Parsing/Retry Policy). Also syncs `samples/blind-helper/PROGRESS.md`, `samples/blind-helper/TEAM_GUIDE.md`, and `devices/device-simulator/docs/ocr.md`.
+- **What it does:** Adds [`docs/vision-assist-sdk-api.md`](../../../docs/vision-assist-sdk-api.md) covering all 9 shared SDK areas (`VisionAiClient`, OCR, Detection & Depth, Spatial Audio & Earcons, Targeting/Finding/Pointing, Wake Word & Motion Power-Saver, Image Filters & Capture Quality, Spatial Math/Depth/TTC, and Intent Parsing/Retry Policy). Also syncs `docs/blind-helper-progress.md` (then `samples/blind-helper/PROGRESS.md`), `samples/blind-helper/TEAM_GUIDE.md`, and `devices/device-simulator/docs/ocr.md`.
 - **How to test it quickly:** Open [`docs/vision-assist-sdk-api.md`](../../../docs/vision-assist-sdk-api.md) or run the root SDK unit tests:
   ```powershell
   $env:JAVA_HOME = "$env:USERPROFILE\.xg-glass\jdk\jdk-21.0.13.1+2"

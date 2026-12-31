@@ -73,7 +73,7 @@ python samples\blind-helper\benchmarks\run_model_benchmark.py --dry-run --image 
    $adb = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe"
    & $adb logcat -d -s BlindHelper | Select-String "Hybrid obstacle summary|Local obstacle|Cloud VLM"
    ```
-4. Record `Local checks`, `FPS`, `avg ms`, `urgent count`, `Cloud checks`, and `avg Cloud ms` in `PROGRESS.md`.
+4. Record `Local checks`, `FPS`, `avg ms`, `urgent count`, `Cloud checks`, and `avg Cloud ms` in `docs/blind-helper-progress.md`.
 
 ---
 

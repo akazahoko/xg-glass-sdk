@@ -112,12 +112,11 @@ Open the **Settings** page from the top bar of **Blind Helper** *(the old inline
 | File | Role |
 |---|---|
 | [`BlindHelperEntry.kt`](xgglass_app_logic/src/main/java/com/example/xgglassapp/logic/BlindHelperEntry.kt) | All 14 commands, obstacle & Find-Object Radar loops, prompts, priority TTS, wake word hooks |
-| [`LanguageHelper.kt`](xgglass_app_logic/src/main/java/com/example/xgglassapp/logic/LanguageHelper.kt) | Shared EN / Cantonese (`yue`) locale helper |
 | [`TestPhotoStore.kt`](xgglass_app_logic/src/main/java/com/example/xgglassapp/logic/TestPhotoStore.kt) | Local test photo storage for simulator testing |
 | [`MainActivity.kt`](app/src/main/java/com/example/xgglassapp/MainActivity.kt) | Host UI, preview + green detection boxes, Volume shortcuts, TalkBack, lifecycle wiring |
 | [`SettingsActivity.kt`](app/src/main/java/com/example/xgglassapp/SettingsActivity.kt) | Full Settings screen (AI, OCR, Detection, Perf, Low-Vision, Wake Word, Accessibility, Safety & Power) |
 | [`SettingsManager.kt`](app/src/main/java/com/example/xgglassapp/SettingsManager.kt) | Single SharedPreferences source of truth (`blind_helper_settings`) |
-| [`Indicator.kt`](app/src/main/java/com/example/xgglassapp/Indicator.kt) | Shared `SYSTEM STATUS` badge helpers (`Object Detection`, `OCR`, `AI Model`) |
+| [`Indicator.kt`](app/src/main/java/com/example/xgglassapp/Indicator.kt) | Shared detection-backend badge helper |
 | [`ApiHealthWorker.kt`](app/src/main/java/com/example/xgglassapp/ApiHealthWorker.kt) | Background API health check worker |
 
 ### Shared Vision-Assist SDK (`kotlin/core` & `kotlin/core-android`)
@@ -131,7 +130,7 @@ Open the **Settings** page from the top bar of **Blind Helper** *(the old inline
 ### Benchmarks & Docs
 | File | Role |
 |---|---|
-| [`PROGRESS.md`](PROGRESS.md) | Full dev log, historical measurements, proposal tracker & remaining checklist |
+| [`blind-helper-progress.md`](../../docs/blind-helper-progress.md) | Status, benchmarks, proposal tracker & remaining checklist (moved to `docs/`) |
 | [`docs/vision-assist-sdk-api.md`](../../docs/vision-assist-sdk-api.md) | SDK API reference for all shared vision-assist modules |
 | [`devices/device-simulator/docs/ocr.md`](../../devices/device-simulator/docs/ocr.md) | `AndroidOcrEngine` usage & options across all 4 device adapters |
 | [`benchmarks/results/benchmark_summary.md`](benchmarks/results/benchmark_summary.md) | 6-model Vision AI benchmark results (`60/60` calls) |

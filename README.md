@@ -224,6 +224,7 @@ The launch of Android Emulator may take several minutes. You can keep it on to s
 For more details, see the following documentation:
 
 - [Developer Guide](https://xg.glass/developer-guide/)
+- [Documentation index](./docs/README.md)
 - [Your First App (Android)](./docs/getting-started-android.md)
 - [API reference (ai-assistant-guide)](./docs/ai-assistant-guide.md)
 - [Swift Package setup](./docs/swift-package.md)
@@ -265,7 +266,7 @@ Per-device hardware-validation status is listed in the device table above.
 - `samples/` — iOS sample.
 - `third_party/` — Flutter Frame module and the bring-your-own RayNeo AAR directory.
 - `scripts/` — build and release helpers.
-- `docs/` — documentation and design notes.
+- `docs/` — documentation, API references, and design notes (see [`docs/README.md`](docs/README.md); includes `blind-helper-progress.md` and `blind-helper-proposal.md`).
 
 ### Contributors (extend the SDK)
 

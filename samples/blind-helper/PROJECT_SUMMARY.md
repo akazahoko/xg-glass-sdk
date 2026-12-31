@@ -175,7 +175,7 @@
 | `9e1cb02` | Add 5 eyes-free UX upgrades (16 commands: Follow-Up Q&A, Repeat Last, Auto-Connect & Voice Help, Quiet/Haptic-Only Obstacle Mode, Audio Document Framing, Close-Up Item/Color ID) + polished `.docx` report & A1 `.pptx` poster w/ real QR code |
 | `1e40bf2` | Add progress report draft, A1 poster/pitch & 2026-12-28 guide; fix 3 compiler warnings and add `AndroidMotionMonitorTest` + `LanguageHelperTest` (`94/94` unit tests) |
 | `202d051` | Fix YOLO/OV70 output tensor classification (`classifyOutputShape`/`selectDetectionTensor`) and refresh 3-video OV70 benchmarks (`0` → `14` urgent + `18` side beacons, `2.13 FPS`) |
-| `a01a31a` | Sync docs & API ref (`PROGRESS.md`, `TEAM_GUIDE.md`, `ocr.md`, new `docs/vision-assist-sdk-api.md`), fix CLI `buildConfigField` duplication bug + 4 regression tests, add 3-video Part A2 obstacle benchmarks, and fix `BlindHelperEntry.kt` ART 65K `invokeSuspend` / TFLite `SIGSEGV` stop bugs |
+| `a01a31a` | Sync docs & API ref (`docs/blind-helper-progress.md`, `TEAM_GUIDE.md`, `ocr.md`, new `docs/vision-assist-sdk-api.md`), fix CLI `buildConfigField` duplication bug + 4 regression tests, add 3-video Part A2 obstacle benchmarks, and fix `BlindHelperEntry.kt` ART 65K `invokeSuspend` / TFLite `SIGSEGV` stop bugs |
 | `2e96dd7` | Add Group C HK & daily modes: Find-Object Radar, crosswalk, currency/Octopus, expiry (**14 commands**) |
 | `b1703a2` | Implement Group B high-value safety & power upgrades (`ApproachTracker` TTC alerts, drop-off/step-down detection, stillness power-saver, auto-offline fallback, `SAFETY & POWER` toggles) |
 | `477996e` | Implement Group A eyes-free usability (earcons, TTS speech speed, response verbosity, volume/headset shortcuts, audio-first connect, TalkBack pass) |
@@ -217,7 +217,7 @@
 | **`qwen-vl`** *(HKUST local)* | **516 ms** | **117 ms** (`SAFE`) | **1206 ms — fabricated prices** (`$680` salad, `$60/$80` steak) | Awkward phrasing | Ultra-fast for obstacle checks; **never for OCR** |
 | `deepseek/deepseek-v4-flash` | — | — | **HTTP 404** (no image input on HKUST endpoint) | — | Text-only |
 
-### B. Earlier Baseline Findings (in `PROGRESS.md`)
+### B. Earlier Baseline Findings (in `docs/blind-helper-progress.md`)
 - **Obstacle Mode v1 → v2 (YouTube Short `7VyDBm8hzaQ`):** `384 px` + non-blocking TTS + anti-hallucination prompt dropped false car/bike alerts to zero (`1107 ms` avg, ~0.5–1.0 checks/s cloud-only).
 - **ML Kit OCR Menu Audit (43 KB JPEG):** `4228 ms` cold load, `1148` chars (2m16s raw TTS), critical price typos (`HK$1,180` → `HK21,180`, `HK$1,380` → `NKS180`) → solved by Smart Hybrid OCR routing dense/suspicious text to Vision AI.
 
@@ -265,7 +265,7 @@
 ### Before 13 Jan 2027 (Progress Report & Mid-Term Poster)
 1. **Part A2 — Real-Device & Emulator Obstacle Benchmarks:** ✅ Emulator 3-video × 4-mode benchmark complete (`obstacle_benchmark_summary.md`, including refreshed `OV70` post-fix run); still need **real-phone `arm64-v8a` runs**.
 2. **Custom HKUST Campus Dataset:** Record 20–30 s `.mp4` clips & photos (stairs, escalators, curbs, blocked walkways, closed doors, glass doors, signs, menus) and run `run_model_benchmark.py` across campus obstacle/sign photos.
-3. **Sync Docs:** ✅ Completed (#52/#54) — updated `samples/blind-helper/PROGRESS.md`, `samples/blind-helper/TEAM_GUIDE.md`, and `devices/device-simulator/docs/ocr.md`, and created [`docs/vision-assist-sdk-api.md`](../../docs/vision-assist-sdk-api.md) (Objective 4, Task 4.1).
+3. **Sync Docs:** ✅ Completed (#52/#54) — updated [`docs/blind-helper-progress.md`](../../docs/blind-helper-progress.md), `samples/blind-helper/TEAM_GUIDE.md`, and `devices/device-simulator/docs/ocr.md`, and created [`docs/vision-assist-sdk-api.md`](../../docs/vision-assist-sdk-api.md) (Objective 4, Task 4.1).
 4. **CLI Tooling Fix:** ✅ Completed (#51) — fixed `xg-glass run --sim --local_video` `buildConfigField` duplication in `tools/xg_glass_cli/scaffold.py` (`_set_build_config_field` using `re.subn` match count + duplicate collapsing) with 4 regression tests in `tools/tests/test_scaffold.py`.
 5. **Report & Poster Draft:** ✅ Completed & aligned to **official HKUST ECE templates** — [`docs/PROGRESS_REPORT_DRAFT.docx`](docs/PROGRESS_REPORT_DRAFT.docx) (Calibri 11pt/14pt, official margins, Roman/Arabic/Landscape Gantt numbering, References `[1]`–`[14]`, Appendices A–C incl. 3 individual 1-page summaries, 3 ≥300-DPI figures), [`docs/MIDTERM_POSTER.pptx`](docs/MIDTERM_POSTER.pptx) (**official vertical A0 `841×1189 mm` template**, official HKUST ECE banner logo preserved, 1 slide, ≥300-DPI figures, real [`figures/qr_repo.png`](docs/figures/qr_repo.png), `0` out-of-bounds shapes), plus synced Markdown drafts and [`docs/CHANGELOG_2026-12-28_GUIDE.md`](docs/CHANGELOG_2026-12-28_GUIDE.md); ready for real-phone screenshots `S1–S4` & `arm64-v8a` benchmarks.
 
