@@ -36,6 +36,7 @@ object AndroidMotionMonitor {
 
     internal fun onAcceleration(ax: Float, ay: Float, az: Float) {
         val nowMs = clockMs()
+        AndroidCameraGeometry.onAcceleration(ax, ay, az, nowMs)
         synchronized(lock) {
             detector.onAcceleration(ax, ay, az, nowMs)
         }

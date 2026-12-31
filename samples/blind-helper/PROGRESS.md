@@ -321,3 +321,16 @@ All phases below are implemented, built under JDK 21, and smoke-tested on `emula
 - [ ] **Physical glasses deployment & debugging:** Test on assigned hardware (**Rokid / RayNeo / INMO**) — BLE/Wi-Fi pairing, real camera latency, `photo-fallback` vs streaming, speaker clarity, and temple gesture mapping.
 - [ ] **Structured user evaluation:** Latency CDF, accuracy, and usability survey with blindfolded volunteers or NGO partners.
 - [ ] **Final report, demo video & SDK docs review.**
+
+---
+
+## 5. Obstacle Accuracy Phase 0 + Phase 1 (2026-12-31)
+- Added on-device frame-accurate `MediaCodec` evaluation harness (`ObstacleEvalRunner.kt`, `benchmarks/run_obstacle_eval.py`, `benchmarks/score_obstacle_eval.py`) and 200-frame draft ground-truth CSV (`benchmarks/labels/obstacle_labels.csv`, `labeler=agent-draft`).
+- Implemented Phase 1 accuracy fixes: `CameraGeometry` + floor-plane `DepthCalibrator`, calibrated 32×32 `metricGrid` + wall detection rule in `DepthAnalyzer`, geometry-aware ground/depth/pinhole distance fusion in `SpatialMath`, `ObstacleTracker` (IoU matching, confidence voting, 2-frame distance-jump gate), `door`/`closed door` merge without ×1.25/×0.60 fridge bias in `YoloPostProcessor`, `AndroidCameraGeometry` + gravity pitch from `AndroidMotionMonitor`, and `user_height_cm` / `camera_position` Settings UI.
+- Verified baseline → after (`emulator-5554`, 398 timestamps / 200 unique frames, `benchmarks/results/obstacle_accuracy_baseline_vs_after.md`):
+  - **Floor calibration valid rate:** **93.8%–98.6%** across all 3 campus videos.
+  - **Wall Recall:** `fast_depth` `36.4% → 54.5%` (+18.2 pp); `high_accuracy` `0.0% → 18.2%` (+18.2 pp).
+  - **Path-blocked F1:** `fast_depth` `27.5% → 28.6%` (+1.0 pp); `high_accuracy` `33.1% → 34.5%` (+1.5 pp).
+  - **Distance Jitter (med `|Δd|`):** `fast_depth` `0.173 m → 0.062 m` (-64%); `high_accuracy` `0.167 m → 0.128 m` (-23%).
+  - **Live smoke test:** 70.7 s Obstacle Mode run on `emulator-5554` (`~3.8 FPS`, `avg 239 ms`), clean `Hybrid obstacle summary`, zero crashes/`SIGSEGV`.
+- Next: spot-check draft labels, test on a real arm64 phone (with gravity pitch + tape-measured photos like `wall_2.0m.jpg`), and tighten un-prioritized pitch search in narrow corridors (`oL5bVJVoNMQ` hit the 30° rail).

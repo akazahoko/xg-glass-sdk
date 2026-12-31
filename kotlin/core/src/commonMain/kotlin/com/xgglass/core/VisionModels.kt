@@ -54,6 +54,12 @@ data class DepthEstimate(
     val sectorDistancesM: List<Float>? = null,
     val hasDropOffAhead: Boolean = false,
     val dropOffConfidence: Float = 0f,
+    val metricGrid: FloatArray? = null,
+    val calibrated: Boolean = false,
+    val calibScale: Float? = null,
+    val calibShift: Float? = null,
+    val pitchDownDeg: Float? = null,
+    val wallAhead: Boolean = false,
 )
 
 /** Haptic feedback patterns for Android vibration */

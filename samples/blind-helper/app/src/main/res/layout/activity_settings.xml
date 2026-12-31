@@ -527,6 +527,41 @@
             android:text="Quiet / haptic-only obstacle alerts (beeps &amp; vibration, no speech)"
             android:textSize="14sp" />
 
+        <TextView
+            android:id="@+id/tvUserHeightTitle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="Your height (cm, for distance calibration)"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <EditText
+            android:id="@+id/etUserHeight"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:minHeight="48dp"
+            android:inputType="number"
+            android:hint="170"
+            android:contentDescription="Your height in centimetres for distance calibration"
+            android:textSize="14sp" />
+
+        <TextView
+            android:id="@+id/tvCameraPositionTitle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="Camera position"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <Spinner
+            android:id="@+id/spCameraPosition"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:minHeight="48dp"
+            android:contentDescription="Camera wearing or holding position" />
+
         <!-- Backend indicator: shows which object-detection backend is actually in use -->
         <TextView
             android:id="@+id/tvBackendTitle"

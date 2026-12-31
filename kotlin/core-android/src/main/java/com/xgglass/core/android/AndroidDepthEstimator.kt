@@ -196,7 +196,18 @@ object AndroidDepthEstimator {
             }
 
             val latencyMs = System.currentTimeMillis() - startMs
-            Result.success(DepthAnalyzer.analyzeInverseDepth(depthMap, outW, outH, latencyMs, sensitivity))
+            val geometry = AndroidCameraGeometry.current(upright.width, upright.height)
+            Result.success(
+                DepthAnalyzer.analyzeInverseDepth(
+                    depthMap = depthMap,
+                    width = outW,
+                    height = outH,
+                    latencyMs = latencyMs,
+                    sensitivity = sensitivity,
+                    geometry = geometry,
+                    calibrator = AndroidCameraGeometry.calibrator,
+                ),
+            )
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {

@@ -33,6 +33,7 @@ object AndroidObjectDetector {
         AndroidLiteObjectDetector.init(context)
         AndroidDepthEstimator.init(context)
         AndroidHandPointerDetector.init(context)
+        AndroidCameraGeometry.init(context)
     }
 
     private fun acquireDetector(): ObjectDetector = synchronized(stateLock) {

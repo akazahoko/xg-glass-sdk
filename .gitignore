@@ -66,6 +66,9 @@ third_party/frame/frame_module/pubspec.lock
 third_party/rayneo/aar/*.aar
 validate-report-*.md
 
+# Extracted obstacle eval video frames (generated locally)
+samples/blind-helper/benchmarks/eval_frames/
+
 # ----------------------------
 # Development artifacts (not needed in repository)
 # ----------------------------

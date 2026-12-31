@@ -1368,25 +1368,21 @@ class VisionAssistCoreTest {
     }
 
     @Test
-    fun `yolo decoder prioritizes closed door over refrigerator`() {
+    fun `yolo decoder merges closed door into door without fridge bias`() {
         val labels = listOf("person", "door", "closed door", "glass door", "refrigerator")
         val dim1 = 4 + labels.size
-        val dim2 = 3
+        val dim2 = 2
         val out = FloatArray(dim1 * dim2)
 
-        // Box 0: refrigerator = 0.42f vs closed door = 0.32f -> closed door boosted to 0.40f
+        // Box 0: closed door = 0.50f, door = 0.30f -> single detection labeled "door" at 0.50f
         out[0 * dim2 + 0] = 320f; out[1 * dim2 + 0] = 320f; out[2 * dim2 + 0] = 220f; out[3 * dim2 + 0] = 420f
-        out[(4 + 2) * dim2 + 0] = 0.32f // closed door
-        out[(4 + 4) * dim2 + 0] = 0.42f // refrigerator
+        out[(4 + 1) * dim2 + 0] = 0.30f // door
+        out[(4 + 2) * dim2 + 0] = 0.50f // closed door
 
-        // Box 1: refrigerator = 0.40f vs closed door = 0.23f -> raw-top-is-fridge fallback picks closed door
+        // Box 1: refrigerator = 0.65f, closed door = 0.35f -> no hard-coded bias, stays refrigerator
         out[0 * dim2 + 1] = 100f; out[1 * dim2 + 1] = 320f; out[2 * dim2 + 1] = 160f; out[3 * dim2 + 1] = 380f
-        out[(4 + 2) * dim2 + 1] = 0.23f // closed door (>= 0.18f and >= 0.55f * 0.40f)
-        out[(4 + 4) * dim2 + 1] = 0.40f // refrigerator
-
-        // Box 2: door = 0.90f -> boosted confidence clamped to <= 1.0f
-        out[0 * dim2 + 2] = 520f; out[1 * dim2 + 2] = 320f; out[2 * dim2 + 2] = 160f; out[3 * dim2 + 2] = 380f
-        out[(4 + 1) * dim2 + 2] = 0.90f // door
+        out[(4 + 2) * dim2 + 1] = 0.35f // closed door
+        out[(4 + 4) * dim2 + 1] = 0.65f // refrigerator
 
         val items = YoloPostProcessor.decodeYolov8(
             output = out,
@@ -1402,13 +1398,11 @@ class VisionAssistCoreTest {
             confidenceThreshold = 0.35f,
             labels = labels,
         )
-        assertEquals(3, items.size)
-        assertEquals("door", items[0].label)
-        assertEquals(1.0f, items[0].confidence, 0.001f)
-        assertEquals("closed door", items[1].label)
-        assertEquals(0.40f, items[1].confidence, 0.001f)
-        assertEquals("closed door", items[2].label)
-        assertEquals(0.2875f, items[2].confidence, 0.001f)
+        assertEquals(2, items.size)
+        assertEquals("refrigerator", items[0].label)
+        assertEquals(0.65f, items[0].confidence, 0.001f)
+        assertEquals("door", items[1].label)
+        assertEquals(0.50f, items[1].confidence, 0.001f)
     }
 
     @Test
@@ -1576,5 +1570,141 @@ class VisionAssistCoreTest {
         val plainLeft = ObstaclePolicy.parseCloudObstacleResponse("左前有椅子")
         assertEquals(DirectionSector.FRONT_LEFT, plainLeft.direction)
         assertEquals(ObstaclePolicy.sectorAlertBox(DirectionSector.FRONT_LEFT), plainLeft.box)
+    }
+
+    @Test
+    fun `depth calibrator recovers pitch and metric distance from synthetic floor`() {
+        val w = 64
+        val h = 64
+        val camH = 1.29
+        val pitchDeg = 15.0
+        val vFovDeg = 40.0
+        val scale = 500.0
+        val shift = 20.0
+        val tanHalf = kotlin.math.tan((vFovDeg * 0.5) * kotlin.math.PI / 180.0)
+        val pitchRad = pitchDeg * kotlin.math.PI / 180.0
+        val map = FloatArray(w * h)
+        for (y in 0 until h) {
+            val v = (y + 0.5) / h.toDouble()
+            val alpha = kotlin.math.atan((v - 0.5) * 2.0 * tanHalf)
+            val ray = pitchRad + alpha
+            val inv = if (ray > 3.0 * kotlin.math.PI / 180.0) {
+                val d = camH / kotlin.math.tan(ray)
+                (scale / d + shift).toFloat()
+            } else {
+                shift.toFloat()
+            }
+            for (x in 0 until w) {
+                map[y * w + x] = inv
+            }
+        }
+        val geom = CameraGeometry(heightM = camH.toFloat(), vFovDeg = vFovDeg.toFloat(), pitchDownDeg = null)
+        val res = DepthCalibrator().calibrate(map, w, h, geom)
+        assertTrue(res.valid)
+        assertTrue(kotlin.math.abs(res.pitchDownDeg - 15f) <= 2f)
+
+        val vTest = 0.80
+        val alphaTest = kotlin.math.atan((vTest - 0.5) * 2.0 * tanHalf)
+        val dTrue = camH / kotlin.math.tan(pitchRad + alphaTest)
+        val invTest = (scale / dTrue + shift).toFloat()
+        val dEst = res.toMetricDepth(invTest)
+        assertTrue(kotlin.math.abs(dEst - dTrue) / dTrue <= 0.10)
+    }
+
+    @Test
+    fun `depth analyzer calibrated wall rule detects 1m wall and stays quiet on corridor`() {
+        val w = 64
+        val h = 64
+        val camH = 1.29
+        val pitchRad = 15.0 * kotlin.math.PI / 180.0
+        val tanHalf = kotlin.math.tan(20.0 * kotlin.math.PI / 180.0)
+        val scale = 500.0
+        val shift = 20.0
+        val geom = CameraGeometry(heightM = camH.toFloat(), vFovDeg = 40f, pitchDownDeg = 15f)
+
+        // Floor rows calibrated; upper rows = flat wall at 1.0 m.
+        val wallMap = FloatArray(w * h)
+        val corridorMap = FloatArray(w * h)
+        for (y in 0 until h) {
+            val v = (y + 0.5) / h.toDouble()
+            val alpha = kotlin.math.atan((v - 0.5) * 2.0 * tanHalf)
+            val floorRay = pitchRad + alpha
+            val floorInv = if (floorRay > 3.0 * kotlin.math.PI / 180.0) {
+                (scale / (camH / kotlin.math.tan(floorRay)) + shift).toFloat()
+            } else {
+                shift.toFloat()
+            }
+            for (x in 0 until w) {
+                wallMap[y * w + x] = if (y < (h * 0.62f).toInt()) (scale / 1.0 + shift).toFloat() else floorInv
+                // Corridor: centre far (5m+), side walls sloping closer toward edges.
+                val xNorm = (x + 0.5) / w.toDouble()
+                val edgeDist = kotlin.math.abs(xNorm - 0.5) * 2.0 // 0 center, 1 edge
+                val corrD = (6.0 - 4.0 * edgeDist).coerceAtLeast(1.8)
+                corridorMap[y * w + x] = if (y < (h * 0.62f).toInt()) (scale / corrD + shift).toFloat() else floorInv
+            }
+        }
+        val wallEst = DepthAnalyzer.analyzeInverseDepth(
+            wallMap, w, h, latencyMs = 10L, sensitivity = 1.0f, geometry = geom, calibrator = DepthCalibrator(),
+        )
+        assertTrue(wallEst.calibrated)
+        assertTrue(wallEst.wallAhead)
+        val wallAlert = assertNotNull(DepthAnalyzer.toSpatialAlert(wallEst))
+        assertEquals("wall", wallAlert.label)
+        assertEquals(DirectionSector.FRONT, wallAlert.direction)
+
+        val corrEst = DepthAnalyzer.analyzeInverseDepth(
+            corridorMap, w, h, latencyMs = 10L, sensitivity = 1.0f, geometry = geom, calibrator = DepthCalibrator(),
+        )
+        assertTrue(corrEst.calibrated)
+        assertFalse(corrEst.wallAhead)
+    }
+
+    @Test
+    fun `spatial math ground contact distance matches geometry`() {
+        val geom = CameraGeometry(heightM = 1.29f, vFovDeg = 40f, pitchDownDeg = 15f)
+        val tanHalf = kotlin.math.tan(20.0 * kotlin.math.PI / 180.0)
+        val pitchRad = 15.0 * kotlin.math.PI / 180.0
+        val bottom = 0.80f
+        val alphaBottom = kotlin.math.atan((bottom - 0.5) * 2.0 * tanHalf)
+        val dGeom = (1.29 / kotlin.math.tan(pitchRad + alphaBottom)).toFloat()
+        val metricGrid = FloatArray(32 * 32) { dGeom }
+        val depth = DepthEstimate(
+            latencyMs = 5L,
+            metricGrid = metricGrid,
+            calibrated = true,
+            calibScale = 500f,
+            calibShift = 20f,
+            pitchDownDeg = 15f,
+        )
+        val person = DetectedItem("person", 0.9f, BoundingBoxNorm(0.40f, 0.25f, 0.60f, bottom))
+        val est = assertNotNull(SpatialMath.estimateDistanceMeters(person, depth, geom))
+        assertTrue(kotlin.math.abs(est - dGeom) / dGeom <= 0.15f)
+    }
+
+    @Test
+    fun `obstacle tracker votes labels and gates sudden distance jumps`() {
+        val box = BoundingBoxNorm(0.35f, 0.20f, 0.65f, 0.85f)
+        val voteTracker = ObstacleTracker()
+        // Alternating door / refrigerator at equal confidence -> uncertain "obstacle"
+        voteTracker.update(listOf(DetectedItem("door", 0.6f, box, estimatedDistanceM = 2.0f)), 0L)
+        val flipped = voteTracker.update(listOf(DetectedItem("refrigerator", 0.6f, box, estimatedDistanceM = 2.0f)), 500L)
+        assertEquals("obstacle", flipped[0].label)
+
+        // Consistent door & closed door -> merged "door"
+        val doorTracker = ObstacleTracker()
+        doorTracker.update(listOf(DetectedItem("closed door", 0.6f, box, estimatedDistanceM = 2.0f)), 0L)
+        val doorOut = doorTracker.update(listOf(DetectedItem("door", 0.7f, box, estimatedDistanceM = 2.0f)), 500L)
+        assertEquals("door", doorOut[0].label)
+
+        // Distance smoother: single >40% jump rejected, repeated jump accepted toward target
+        val distTracker = ObstacleTracker()
+        val r1 = distTracker.update(listOf(DetectedItem("person", 0.9f, box, estimatedDistanceM = 2.0f)), 0L)
+        assertEquals(2.0f, assertNotNull(r1[0].estimatedDistanceM), 0.01f)
+        val r2 = distTracker.update(listOf(DetectedItem("person", 0.9f, box, estimatedDistanceM = 2.0f)), 500L)
+        assertEquals(2.0f, assertNotNull(r2[0].estimatedDistanceM), 0.01f)
+        val r3 = distTracker.update(listOf(DetectedItem("person", 0.9f, box, estimatedDistanceM = 4.0f)), 1000L)
+        assertEquals(2.0f, assertNotNull(r3[0].estimatedDistanceM), 0.01f)
+        val r4 = distTracker.update(listOf(DetectedItem("person", 0.9f, box, estimatedDistanceM = 4.0f)), 1500L)
+        assertTrue(assertNotNull(r4[0].estimatedDistanceM) > 2.5f)
     }
 }

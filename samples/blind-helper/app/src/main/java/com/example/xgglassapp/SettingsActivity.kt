@@ -84,6 +84,10 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var swOfflineFallback: Switch
     private lateinit var swPowerSaver: Switch
     private lateinit var swQuietObstacle: Switch
+    private lateinit var tvUserHeightTitle: TextView
+    private lateinit var etUserHeight: EditText
+    private lateinit var tvCameraPositionTitle: TextView
+    private lateinit var spCameraPosition: Spinner
 
     // Backend & save
     private lateinit var tvBackendTitle: TextView
@@ -104,6 +108,7 @@ class SettingsActivity : AppCompatActivity() {
     private var selectedPerfModeRaw: String = "balanced"
     private var selectedEnlargeFilterRaw: String = "sharpen"
     private var selectedVerbosityRaw: String = "normal"
+    private var selectedCameraPositionRaw: String = "phone_chest"
 
     // Guards against re-entrant AdapterView callbacks while rebuilding adapters for a language switch
     private var isApplyingLanguage: Boolean = false
@@ -200,6 +205,10 @@ class SettingsActivity : AppCompatActivity() {
             swOfflineFallback = findViewById(R.id.swOfflineFallback)
             swPowerSaver = findViewById(R.id.swPowerSaver)
             swQuietObstacle = findViewById(R.id.swQuietObstacle)
+            tvUserHeightTitle = findViewById(R.id.tvUserHeightTitle)
+            etUserHeight = findViewById(R.id.etUserHeight)
+            tvCameraPositionTitle = findViewById(R.id.tvCameraPositionTitle)
+            spCameraPosition = findViewById(R.id.spCameraPosition)
             tvBackendTitle = findViewById(R.id.tvBackendTitle)
             tvBackend = findViewById(R.id.tvBackend)
             tvBackendHint = findViewById(R.id.tvBackendHint)
@@ -262,6 +271,8 @@ class SettingsActivity : AppCompatActivity() {
             }
             selectedEnlargeFilterRaw = settingsManager.getEnlargeFilter().trim().lowercase()
             selectedVerbosityRaw = settingsManager.getVerbosity().trim().lowercase()
+            selectedCameraPositionRaw = settingsManager.getCameraPosition().trim().lowercase()
+            etUserHeight.setText(settingsManager.getUserHeightCm().toString())
 
             // Set up UI language spinner (previews UI language immediately without persisting until Save)
             setupSpinner(spUiLanguage, selectedUiLanguageRaw, UiStrings.uiLanguageOptions())
@@ -384,6 +395,15 @@ class SettingsActivity : AppCompatActivity() {
                 override fun onNothingSelected(parent: AdapterView<*>?) = Unit
             }
 
+            spCameraPosition.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                    if (isApplyingLanguage) return
+                    selectedCameraPositionRaw = UiStrings.cameraPositionOptions(previewZh).getOrNull(position)?.second ?: return
+                }
+
+                override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+            }
+
             applySettingsLanguage(previewZh)
         } catch (e: Exception) {
             Log.e("SettingsActivity", "Error loading settings", e)
@@ -458,6 +478,10 @@ class SettingsActivity : AppCompatActivity() {
             swOfflineFallback.text = UiStrings.swOfflineFallback(zh)
             swPowerSaver.text = UiStrings.swPowerSaver(zh)
             swQuietObstacle.text = UiStrings.swQuietObstacle(zh)
+            tvUserHeightTitle.text = UiStrings.userHeightHeader(zh)
+            etUserHeight.contentDescription = UiStrings.userHeightDesc(zh)
+            tvCameraPositionTitle.text = UiStrings.cameraPositionHeader(zh)
+            spCameraPosition.contentDescription = UiStrings.cameraPositionDesc(zh)
 
             tvBackendTitle.text = UiStrings.backendSectionTitle(zh)
             tvSettingsSafetyDisclaimer.text = UiStrings.safetyDisclaimer(zh)
@@ -473,6 +497,7 @@ class SettingsActivity : AppCompatActivity() {
             setupSpinner(spPerfMode, selectedPerfModeRaw, UiStrings.perfModeOptions(zh))
             setupSpinner(spEnlargeFilter, selectedEnlargeFilterRaw, UiStrings.enlargeFilterOptions(zh))
             setupSpinner(spVerbosity, selectedVerbosityRaw, UiStrings.verbosityOptions(zh))
+            setupSpinner(spCameraPosition, selectedCameraPositionRaw, UiStrings.cameraPositionOptions(zh))
 
             runCatching {
                 renderDetectionBackend(tvBackend, tvBackendHint, selectedDetectionModelRaw, zh)
@@ -546,6 +571,11 @@ class SettingsActivity : AppCompatActivity() {
             settingsManager.setOfflineFallbackEnabled(swOfflineFallback.isChecked)
             settingsManager.setPowerSaverEnabled(swPowerSaver.isChecked)
             settingsManager.setQuietObstacleEnabled(swQuietObstacle.isChecked)
+            val parsedHeight = etUserHeight.text?.toString()?.trim()?.toIntOrNull()
+            if (parsedHeight != null) {
+                settingsManager.setUserHeightCm(parsedHeight)
+            }
+            settingsManager.setCameraPosition(selectedCameraPositionRaw)
 
             runCatching {
                 renderDetectionBackend(tvBackend, tvBackendHint, selectedDetectionModelRaw, zh)

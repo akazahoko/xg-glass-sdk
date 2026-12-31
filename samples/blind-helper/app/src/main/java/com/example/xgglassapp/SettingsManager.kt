@@ -234,6 +234,27 @@ class SettingsManager(private val context: Context) {
         sharedPreferences.edit().putString(DOC_FRAMING, if (enabled) "true" else "false").apply()
     }
 
+    fun getUserHeightCm(): Int {
+        val raw = sharedPreferences.getString(USER_HEIGHT_CM, DEFAULT_USER_HEIGHT_CM)
+            ?.trim()?.toIntOrNull() ?: 170
+        return raw.coerceIn(100, 220)
+    }
+
+    fun setUserHeightCm(heightCm: Int) {
+        sharedPreferences.edit().putString(USER_HEIGHT_CM, heightCm.coerceIn(100, 220).toString()).apply()
+    }
+
+    fun getCameraPosition(): String {
+        val raw = sharedPreferences.getString(CAMERA_POSITION, DEFAULT_CAMERA_POSITION)
+            ?.trim()?.lowercase(Locale.ROOT)
+        return if (raw == "glasses") "glasses" else "phone_chest"
+    }
+
+    fun setCameraPosition(position: String) {
+        val normalized = if (position.trim().equals("glasses", ignoreCase = true)) "glasses" else "phone_chest"
+        sharedPreferences.edit().putString(CAMERA_POSITION, normalized).apply()
+    }
+
     // ---------------------------------------------------------------------
     // Device / misc settings (app-local)
     // ---------------------------------------------------------------------
@@ -287,6 +308,8 @@ class SettingsManager(private val context: Context) {
         const val AUTO_CONNECT = "blind_helper_auto_connect"
         const val QUIET_OBSTACLE = "blind_helper_quiet_obstacle"
         const val DOC_FRAMING = "blind_helper_doc_framing"
+        const val USER_HEIGHT_CM = "blind_helper_user_height_cm"
+        const val CAMERA_POSITION = "blind_helper_camera_position"
 
         /** Default values - these match [com.example.xgglassapp.logic.BlindHelperEntry.userSettings]. */
         const val DEFAULT_AI_BASE_URL = "https://hkust.azure-api.net/hkust-genai/v1/"
@@ -309,6 +332,8 @@ class SettingsManager(private val context: Context) {
         const val DEFAULT_AUTO_CONNECT = "false"
         const val DEFAULT_QUIET_OBSTACLE = "false"
         const val DEFAULT_DOC_FRAMING = "false"
+        const val DEFAULT_USER_HEIGHT_CM = "170"
+        const val DEFAULT_CAMERA_POSITION = "phone_chest"
     }
 
     // ---------------------------------------------------------------------
@@ -342,6 +367,8 @@ class SettingsManager(private val context: Context) {
         settings[AUTO_CONNECT] = getAutoConnectEnabled().toString()
         settings[QUIET_OBSTACLE] = getQuietObstacleEnabled().toString()
         settings[DOC_FRAMING] = getDocFramingEnabled().toString()
+        settings[USER_HEIGHT_CM] = getUserHeightCm().toString()
+        settings[CAMERA_POSITION] = getCameraPosition()
 
         settings["selected_device"] = getSelectedDevice()
         settings["ray_neo_ip"] = getRayNeoIp()
@@ -379,6 +406,13 @@ class SettingsManager(private val context: Context) {
                 AUTO_CONNECT -> editor.putString(AUTO_CONNECT, value)
                 QUIET_OBSTACLE -> editor.putString(QUIET_OBSTACLE, value)
                 DOC_FRAMING -> editor.putString(DOC_FRAMING, value)
+                USER_HEIGHT_CM -> value.trim().toIntOrNull()?.let {
+                    editor.putString(USER_HEIGHT_CM, it.coerceIn(100, 220).toString())
+                }
+                CAMERA_POSITION -> editor.putString(
+                    CAMERA_POSITION,
+                    if (value.trim().equals("glasses", ignoreCase = true)) "glasses" else "phone_chest",
+                )
                 "selected_device" -> editor.putString("selected_device", value)
                 "ray_neo_ip" -> editor.putString("ray_neo_ip", value)
                 "rokid_secret" -> editor.putString("rokid_secret", value)

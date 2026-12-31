@@ -348,6 +348,30 @@ object UiStrings {
         "Quiet / haptic-only obstacle alerts (beeps & vibration, no speech)"
     }
 
+    fun userHeightHeader(zh: Boolean): String = if (zh) {
+        "身高（厘米，用於距離校正）"
+    } else {
+        "Your height (cm, for distance calibration)"
+    }
+
+    fun userHeightDesc(zh: Boolean): String = if (zh) {
+        "輸入你的身高（100 至 220 厘米）以校正距離估算"
+    } else {
+        "Enter your height from 100 to 220 centimetres for distance calibration"
+    }
+
+    fun cameraPositionHeader(zh: Boolean): String = if (zh) {
+        "相機位置"
+    } else {
+        "Camera position"
+    }
+
+    fun cameraPositionDesc(zh: Boolean): String = if (zh) {
+        "選擇手機放胸前或配戴智能眼鏡"
+    } else {
+        "Choose phone held at chest or smart glasses"
+    }
+
     fun backendSectionTitle(zh: Boolean): String = if (zh) "後端狀態" else "BACKEND"
     fun saveSettingsButton(zh: Boolean): String = if (zh) "儲存設定" else "Save Settings"
     fun saveSettingsDesc(zh: Boolean): String = if (zh) {
@@ -498,6 +522,18 @@ object UiStrings {
             "Brief (Short & fast)" to "brief",
             "Normal (1-2 sentences)" to "normal",
             "Detailed (Full layout)" to "detailed",
+        )
+    }
+
+    fun cameraPositionOptions(zh: Boolean): List<Pair<String, String>> = if (zh) {
+        listOf(
+            "手機放胸前" to "phone_chest",
+            "智能眼鏡" to "glasses",
+        )
+    } else {
+        listOf(
+            "Phone held at chest" to "phone_chest",
+            "Smart glasses" to "glasses",
         )
     }
 

@@ -1,5 +1,9 @@
 package com.xgglass.core
 
+import kotlin.math.PI
+import kotlin.math.atan
+import kotlin.math.tan
+
 enum class HorizontalZone { LEFT, CENTER, RIGHT }
 enum class DistanceLevel { FAR, NEAR, CLOSE }
 
@@ -48,23 +52,96 @@ object SpatialMath {
         else -> 1.15f
     }
 
+    private val NON_FLOOR_STANDING_LABELS = setOf(
+        "wall",
+        "wall_or_door",
+        "traffic light",
+        "traffic sign",
+        "street lamp",
+        "stop sign",
+        "tv",
+        "monitor",
+        "clock",
+    )
+
     fun estimateDistanceMeters(
         item: DetectedItem,
         depthEstimate: DepthEstimate? = null,
+        geometry: CameraGeometry? = null,
     ): Float? {
         item.estimatedDistanceM?.let { explicit ->
             if (explicit.isFinite() && explicit > 0f) return explicit.coerceIn(0.3f, 10f)
         }
+        val boxHeight = (item.box.bottom - item.box.top).coerceAtLeast(0f)
+        val heavilyClipped = item.box.top <= 0.02f && item.box.bottom >= 0.98f
+
+        // Calibrated path: fuse ground-contact (0.50), box-lower-half metric depth (0.35),
+        // and geometry-aware pinhole height (0.15).
+        val metricGrid = depthEstimate?.metricGrid
+        if (depthEstimate?.calibrated == true && metricGrid != null && metricGrid.size == 32 * 32) {
+            val dDepth = medianMetricDepthInLowerHalf(metricGrid, 32, item.box)
+            val normLabel = item.label.trim().lowercase()
+            val dGround = if (geometry != null &&
+                item.box.bottom < 0.97f &&
+                normLabel !in NON_FLOOR_STANDING_LABELS
+            ) {
+                val pitchDeg = depthEstimate.pitchDownDeg ?: geometry.pitchDownDeg
+                if (pitchDeg != null && pitchDeg.isFinite()) {
+                    val tanHalfVFov = tan((geometry.vFovDeg * 0.5) * PI / 180.0)
+                    val alphaBottom = atan((item.box.bottom.toDouble() - 0.5) * 2.0 * tanHalfVFov)
+                    val rayAngle = pitchDeg * PI / 180.0 + alphaBottom
+                    if (rayAngle > 2.0 * PI / 180.0) {
+                        (geometry.heightM.toDouble() / tan(rayAngle)).toFloat()
+                            .takeIf { it.isFinite() && it > 0f }
+                            ?.coerceIn(0.35f, 10.0f)
+                    } else null
+                } else null
+            } else null
+
+            val dPinhole = if (!heavilyClipped && boxHeight >= 0.08f && geometry != null && geometry.vFovDeg in 10f..130f) {
+                val knownHeightM = typicalHeightMeters(item.label)
+                val tanHalfVFov = tan((geometry.vFovDeg * 0.5) * PI / 180.0).toFloat()
+                if (tanHalfVFov > 1e-4f) {
+                    (knownHeightM / (boxHeight * 2f * tanHalfVFov)).coerceIn(0.35f, 10.0f)
+                } else null
+            } else null
+
+            var weightSum = 0f
+            var weighted = 0f
+            if (dGround != null) {
+                weighted += 0.50f * dGround
+                weightSum += 0.50f
+            }
+            if (dDepth != null) {
+                weighted += 0.35f * dDepth
+                weightSum += 0.35f
+            }
+            if (dPinhole != null) {
+                weighted += 0.15f * dPinhole
+                weightSum += 0.15f
+            }
+            if (weightSum > 0f) {
+                return (weighted / weightSum).coerceIn(0.35f, 8.0f)
+            }
+        }
+
         val centerX = (item.box.left + item.box.right) / 2f
         val dir = toDirection(centerX)
         val depthM = DepthAnalyzer.estimateSectorDistanceM(depthEstimate, dir)
             ?.takeIf { it.isFinite() && it > 0f }
 
-        val boxHeight = (item.box.bottom - item.box.top).coerceAtLeast(0f)
-        val heavilyClipped = item.box.top <= 0.02f && item.box.bottom >= 0.98f
         val reliablePinhole = if (!heavilyClipped && boxHeight >= 0.08f) {
             val knownHeightM = typicalHeightMeters(item.label)
-            ((knownHeightM * 0.90f) / boxHeight).coerceIn(0.4f, 8.0f)
+            if (geometry != null && geometry.vFovDeg in 10f..130f) {
+                val tanHalfVFov = tan((geometry.vFovDeg * 0.5) * PI / 180.0).toFloat()
+                if (tanHalfVFov > 1e-4f) {
+                    (knownHeightM / (boxHeight * 2f * tanHalfVFov)).coerceIn(0.4f, 8.0f)
+                } else {
+                    ((knownHeightM * 0.90f) / boxHeight).coerceIn(0.4f, 8.0f)
+                }
+            } else {
+                ((knownHeightM * 0.90f) / boxHeight).coerceIn(0.4f, 8.0f)
+            }
         } else {
             null
         }
@@ -76,6 +153,30 @@ object SpatialMath {
             heavilyClipped -> 0.6f
             else -> null
         }
+    }
+
+    private fun medianMetricDepthInLowerHalf(
+        metricGrid: FloatArray,
+        gridSize: Int,
+        box: BoundingBoxNorm,
+    ): Float? {
+        val midY = (box.top + box.bottom) * 0.5f
+        val gx0 = (box.left * gridSize).toInt().coerceIn(0, gridSize - 1)
+        val gx1 = (box.right * gridSize).toInt().coerceIn(gx0, gridSize - 1)
+        val gy0 = (midY * gridSize).toInt().coerceIn(0, gridSize - 1)
+        val gy1 = (box.bottom * gridSize).toInt().coerceIn(gy0, gridSize - 1)
+        val vals = ArrayList<Float>()
+        for (gy in gy0..gy1) {
+            val rowOff = gy * gridSize
+            for (gx in gx0..gx1) {
+                val m = metricGrid[rowOff + gx]
+                if (m.isFinite() && m > 0f) vals.add(m)
+            }
+        }
+        if (vals.isEmpty()) return null
+        vals.sort()
+        val mid = vals.size / 2
+        return if (vals.size % 2 == 1) vals[mid] else (vals[mid - 1] + vals[mid]) * 0.5f
     }
 
     fun toSpatialAlert(

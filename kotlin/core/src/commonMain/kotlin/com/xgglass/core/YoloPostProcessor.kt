@@ -152,68 +152,40 @@ object YoloPostProcessor {
         val coordsNormalized = maxCoord <= 2.0f
 
         val lowerLabels = Array(numClasses) { labels[it].trim().lowercase() }
-        val isDoorClass = BooleanArray(numClasses) {
-            lowerLabels[it] == "door" || lowerLabels[it] == "closed door" || lowerLabels[it] == "glass door"
+        val isDoorMergeClass = BooleanArray(numClasses) {
+            lowerLabels[it] == "door" || lowerLabels[it] == "closed door"
         }
-        val isFridgeClass = BooleanArray(numClasses) { lowerLabels[it] == "refrigerator" }
-        val applyDoorOverFridge = isDoorClass.any { it } && isFridgeClass.any { it }
+        val canonicalDoorIndex = lowerLabels.indexOfFirst { it == "door" }
+            .takeIf { it >= 0 }
+            ?: lowerLabels.indexOfFirst { it == "closed door" }
+        val mergeDoorLabels = canonicalDoorIndex >= 0 && isDoorMergeClass.count { it } >= 2
 
         val candidates = ArrayList<Candidate>()
         for (i in 0 until numBoxes) {
-            var rawBestClass = -1
-            var rawBestScore = 0f
-            var weightedBestClass = -1
-            var weightedBestScore = 0f
-            var bestDoorClass = -1
-            var bestDoorRawScore = 0f
+            var bestClass = -1
+            var bestScore = 0f
+            var mergedDoorScore = 0f
 
             for (c in 0 until numClasses) {
                 val rawScore = valueAt(4 + c, i)
-                if (rawScore > rawBestScore) {
-                    rawBestScore = rawScore
-                    rawBestClass = c
-                }
-                val weightedScore = if (applyDoorOverFridge) {
-                    when {
-                        isDoorClass[c] -> {
-                            if (rawScore > bestDoorRawScore) {
-                                bestDoorRawScore = rawScore
-                                bestDoorClass = c
-                            }
-                            (rawScore * 1.25f).coerceAtMost(1.0f)
-                        }
-                        isFridgeClass[c] -> rawScore * 0.60f
-                        else -> rawScore
+                if (mergeDoorLabels && isDoorMergeClass[c]) {
+                    if (rawScore > mergedDoorScore) {
+                        mergedDoorScore = rawScore
                     }
-                } else {
-                    rawScore
+                    continue
                 }
-                if (weightedScore > weightedBestScore) {
-                    weightedBestScore = weightedScore
-                    weightedBestClass = c
-                }
-            }
-
-            var bestClass = weightedBestClass
-            var bestScore = weightedBestScore
-            var meetsThreshold = bestClass >= 0 && bestScore > confidenceThreshold
-
-            if (applyDoorOverFridge &&
-                rawBestClass >= 0 &&
-                isFridgeClass[rawBestClass] &&
-                bestDoorClass >= 0 &&
-                bestDoorRawScore >= 0.18f &&
-                bestDoorRawScore >= 0.55f * rawBestScore
-            ) {
-                val boostedDoor = (bestDoorRawScore * 1.25f).coerceAtMost(1.0f)
-                if (weightedBestClass < 0 || weightedBestClass == rawBestClass || isDoorClass[weightedBestClass]) {
-                    bestClass = bestDoorClass
-                    bestScore = boostedDoor
-                    meetsThreshold = boostedDoor > confidenceThreshold || rawBestScore > confidenceThreshold
+                if (rawScore > bestScore) {
+                    bestScore = rawScore
+                    bestClass = c
                 }
             }
 
-            if (!meetsThreshold || bestClass < 0) continue
+            if (mergeDoorLabels && mergedDoorScore > bestScore) {
+                bestScore = mergedDoorScore
+                bestClass = canonicalDoorIndex
+            }
+
+            if (bestClass < 0 || bestScore <= confidenceThreshold) continue
 
             var cx = valueAt(0, i)
             var cy = valueAt(1, i)

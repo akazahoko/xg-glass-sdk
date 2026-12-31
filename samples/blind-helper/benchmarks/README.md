@@ -74,3 +74,37 @@ python samples\blind-helper\benchmarks\run_model_benchmark.py --dry-run --image 
    & $adb logcat -d -s BlindHelper | Select-String "Hybrid obstacle summary|Local obstacle|Cloud VLM"
    ```
 4. Record `Local checks`, `FPS`, `avg ms`, `urgent count`, `Cloud checks`, and `avg Cloud ms` in `PROGRESS.md`.
+
+---
+
+## 4. On-Device Accuracy Evaluation (Phase 0 + Phase 1)
+
+`ObstacleEvalRunner` runs the exact on-device detector (`high_accuracy` = OV70, `fast_depth` = Lite0), MiDaS depth + floor calibration, `ObstacleTracker` voting/smoothing, and `ObstaclePolicy` pipeline on cached `.mp4` walking videos or `.jpg`/`.jpeg` photos, writing per-frame JSONL logs under `results/eval_<tag>/`.
+
+### Run the Evaluator
+```powershell
+python samples\blind-helper\benchmarks\run_obstacle_eval.py --tag baseline --device emulator-5554 --modes high_accuracy,fast_depth
+python samples\blind-helper\benchmarks\run_obstacle_eval.py --tag after --device emulator-5554 --modes high_accuracy,fast_depth --skip-frames
+```
+
+- **Input staging (SELinux note):** Android blocks `mediaserver` and untrusted apps from reading `/data/local/tmp/xg_eval/*.mp4` directly (`avc: denied`), and `/sdcard/Android/data/<pkg>/files/eval` recreated by `adb shell` gets `shell:ext_data_rw` ownership. `run_obstacle_eval.py` therefore copies pushed inputs into app-private `cache/eval_inputs/` via `adb shell run-as com.example.xgglassapp cp ...`.
+- **Video decoding (`MediaCodec` note):** On the Android emulator's H.264 codec, `MediaMetadataRetriever.getScaledFrameAtTime` snaps to IDR keyframes (~5.5 s apart, producing only 36/200 unique frames). `ObstacleEvalRunner` uses sequential `MediaExtractor` + `MediaCodec` (`YUV_420_888` → `NV21` → scaled JPEG) to obtain true 500 ms frame-accurate sampling (200/200 unique 1-second frames).
+- **Tape-measured photos:** Pass `--inputs path\to\wall_2.0m.jpg path\to\door_1.5m.jpg` (any filename containing `<dist>m`, e.g. `wall_2.0m.jpg`). `ObstacleEvalRunner` records `gt_distance_m` and `score_obstacle_eval.py` reports MAE, median AE, and % within ±20%.
+
+### Ground-Truth Labels (`labels/obstacle_labels.csv`)
+Columns:
+```csv
+video,t_ms,path_blocked,wall_ahead,nearest_front_class,nearest_front_bucket,objects_in_path,labeler
+```
+- `path_blocked` / `wall_ahead`: `yes` or `no` (central ~40% walking corridor).
+- `nearest_front_bucket`: `<1`, `1-2`, `2-4`, `>4`, or `none`.
+- `objects_in_path`: `;`-separated list from `person,door,glass_door,refrigerator,wall,chair,table,pillar,stairs,escalator,shelf,other`.
+- Current 200-row CSV uses `labeler=agent-draft` — spot-check wall, door, and glass-door frames manually.
+
+### Score & Compare
+```powershell
+python samples\blind-helper\benchmarks\score_obstacle_eval.py --tag baseline
+python samples\blind-helper\benchmarks\score_obstacle_eval.py --tag after
+python samples\blind-helper\benchmarks\score_obstacle_eval.py --compare baseline after
+```
+Reports are written to `samples/blind-helper/benchmarks/results/obstacle_accuracy_<tag>.md` and `obstacle_accuracy_baseline_vs_after.md`. *(Extracted frames in `eval_frames/` and raw `.mp4` files are gitignored and never committed.)*

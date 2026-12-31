@@ -29,6 +29,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import com.example.xgglassapp.logic.BlindHelperEntry
+import com.example.xgglassapp.logic.ObstacleEvalRunner
 import com.example.xgglassapp.logic.TestPhotoStore
 import com.xgglass.appcontract.HostEnvironment
 import com.xgglass.appcontract.HostKind
@@ -289,12 +290,33 @@ class MainActivity : AppCompatActivity() {
         btnConnect.setOnClickListener { requestPermissionsThenConnect() }
         btnDisconnect.setOnClickListener { disconnectSimulator() }
 
-        if (settingsManager?.getAutoConnectEnabled() == true && !hasAutoConnected) {
+        if (settingsManager?.getAutoConnectEnabled() == true && !hasAutoConnected && intent?.getBooleanExtra("eval_run", false) != true) {
             hasAutoConnected = true
             btnConnect.post {
                 if (client == null && !isFinishing && !isDestroyed) {
                     requestPermissionsThenConnect()
                 }
+            }
+        }
+        maybeStartEvalFromIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        maybeStartEvalFromIntent(intent)
+    }
+
+    private fun maybeStartEvalFromIntent(launchIntent: Intent?) {
+        if (launchIntent?.getBooleanExtra("eval_run", false) != true) return
+        val modes = launchIntent.getStringExtra("eval_modes")
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        appendLog("Starting ObstacleEvalRunner (modes=${modes ?: "default"})...")
+        scope.launch {
+            ObstacleEvalRunner.run(applicationContext, modes = modes)
+            if (!isFinishing && !isDestroyed) {
+                window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                appendLog("ObstacleEvalRunner finished.")
             }
         }
     }

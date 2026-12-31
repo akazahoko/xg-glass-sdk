@@ -17,6 +17,7 @@ import com.xgglass.core.CapturedImage
 import com.xgglass.core.ConversationContext
 import com.xgglass.core.CropUpscaleOptions
 import com.xgglass.core.DepthAnalyzer
+import com.xgglass.core.CameraPosition
 import com.xgglass.core.DepthEstimate
 import com.xgglass.core.DetectedItem
 import com.xgglass.core.DetectionModel
@@ -42,6 +43,7 @@ import com.xgglass.core.LowVisionFilter
 import com.xgglass.core.ObjectFinderMath
 import com.xgglass.core.ObstacleCategory
 import com.xgglass.core.ObstaclePolicy
+import com.xgglass.core.ObstacleTracker
 import com.xgglass.core.OcrModel
 import com.xgglass.core.OcrOptions
 import com.xgglass.core.PhotoQuality
@@ -58,6 +60,7 @@ import com.xgglass.core.WakeWordConfig
 import com.xgglass.core.parseLowVisionFilter
 import com.xgglass.core.parseResponseVerbosity
 import com.xgglass.core.runWithRetryPrompt
+import com.xgglass.core.android.AndroidCameraGeometry
 import com.xgglass.core.android.AndroidHaptics
 import com.xgglass.core.android.AndroidImageProcessor
 import com.xgglass.core.android.AndroidMotionMonitor
@@ -338,6 +341,20 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 label = "Audio Document Framing Guide",
                 hint = "true or false (guide framing before Read Text, Banknote, Expiry)",
                 defaultValue = "false",
+                inputType = UserSettingInputType.TEXT,
+            ),
+            UserSettingField(
+                key = KEY_USER_HEIGHT_CM,
+                label = "Your Height (cm)",
+                hint = "100 to 220 (used to calibrate metric depth)",
+                defaultValue = "170",
+                inputType = UserSettingInputType.TEXT,
+            ),
+            UserSettingField(
+                key = KEY_CAMERA_POSITION,
+                label = "Camera Position",
+                hint = "phone_chest or glasses",
+                defaultValue = "phone_chest",
                 inputType = UserSettingInputType.TEXT,
             ),
         )
@@ -3046,6 +3063,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         val modeStartMs: Long = System.currentTimeMillis()
         @Volatile var loopStartMs: Long = modeStartMs
         val approachTracker = ApproachTracker()
+        val obstacleTracker = ObstacleTracker()
         val lastApproachAlertAtMsRef = AtomicReference(0L)
         val consecutiveCloudErrors = AtomicInteger(0)
         val runtimeFallbackToOffline = AtomicBoolean(false)
@@ -3199,7 +3217,9 @@ class BlindHelperEntry : UniversalAppEntrySimple {
             }
             if (!movedToRunning) return
 
-            if (config.usePowerSaver) AndroidMotionMonitor.start()
+            applyCameraGeometrySettings(ctx.settings)
+            AndroidCameraGeometry.resetCalibrator()
+            AndroidMotionMonitor.start()
             announceObstacleModeStart(ctx, config)
             latestDetections.set(0L to emptyList())
             state.loopStartMs = System.currentTimeMillis()
@@ -3865,16 +3885,12 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         val freshDepth = state.latestDepthRef.get()
             ?.takeIf { (System.currentTimeMillis() - it.first) <= 2_000L }
             ?.second
-        val enrichedItems = det.items
-            .filterNot { shouldSuppressFridgeFalsePositive(it) }
-            .map { item ->
-                item.copy(estimatedDistanceM = SpatialMath.estimateDistanceMeters(item, freshDepth))
-            }
+        val nowDet = System.currentTimeMillis()
+        val enrichedItems = stabilizeObstacleItems(det.items, freshDepth, frameBytes, nowDet, state)
         val filteredObstacles: List<FilteredObstacle> = enrichedItems.mapNotNull { item ->
             ObstaclePolicy.evaluateForObstacleAlert(item, obstacleSensitivity)
         }
         val filteredItems = filteredObstacles.map { it.item }
-        val nowDet = System.currentTimeMillis()
         latestDetections.set(nowDet to mergeWithPinnedBox(filteredItems, state, nowDet))
         ctx.onCapturedImage?.invoke(
             CapturedImage(jpegBytes = frameBytes, sourceModel = ctx.environment.model)
@@ -4171,6 +4187,41 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         }
     }
 
+    private fun applyCameraGeometrySettings(settings: Map<String, String>) {
+        val heightCm = (settings[KEY_USER_HEIGHT_CM]?.toIntOrNull() ?: 170).coerceIn(100, 220)
+        val position = when (settings[KEY_CAMERA_POSITION]?.trim()?.lowercase()) {
+            "glasses" -> CameraPosition.GLASSES
+            else -> CameraPosition.PHONE_CHEST
+        }
+        AndroidCameraGeometry.overrideGeometry = null
+        AndroidCameraGeometry.userHeightCm = heightCm
+        AndroidCameraGeometry.position = position
+    }
+
+    private fun stabilizeObstacleItems(
+        rawItems: List<DetectedItem>,
+        freshDepth: DepthEstimate?,
+        frameBytes: ByteArray,
+        nowMs: Long,
+        state: ObstacleRunState,
+    ): List<DetectedItem> {
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        runCatching {
+            android.graphics.BitmapFactory.decodeByteArray(frameBytes, 0, frameBytes.size, bounds)
+        }
+        val frameW = if (bounds.outWidth > 0) bounds.outWidth else 640
+        val frameH = if (bounds.outHeight > 0) bounds.outHeight else 480
+        val geometry = AndroidCameraGeometry.current(frameW, frameH)
+        val measured = rawItems
+            .filterNot { shouldSuppressFridgeFalsePositive(it) }
+            .map { item ->
+                item.copy(
+                    estimatedDistanceM = SpatialMath.estimateDistanceMeters(item, freshDepth, geometry),
+                )
+            }
+        return state.obstacleTracker.update(measured, nowMs)
+    }
+
     private suspend fun cleanupObstacleRun(
         ctx: UniversalAppContext,
         config: ObstacleRunConfig,
@@ -4200,6 +4251,8 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 .onFailure { err -> ctx.log("Obstacle cleanup error (motion): ${err.message ?: err::class.simpleName}") }
             runCatching { state.approachTracker.clear() }
                 .onFailure { err -> ctx.log("Obstacle cleanup error (tracker): ${err.message ?: err::class.simpleName}") }
+            runCatching { state.obstacleTracker.reset() }
+            runCatching { AndroidCameraGeometry.resetCalibrator() }
             if (detectorAcquired) {
                 if (depthJob?.isActive == true) {
                     ctx.log("Obstacle cleanup: depthJob still active after timeout; deferring detector close")
@@ -4375,6 +4428,8 @@ class BlindHelperEntry : UniversalAppEntrySimple {
         const val KEY_AUTO_CONNECT = "blind_helper_auto_connect"
         const val KEY_QUIET_OBSTACLE = "blind_helper_quiet_obstacle"
         const val KEY_DOC_FRAMING = "blind_helper_doc_framing"
+        const val KEY_USER_HEIGHT_CM = "blind_helper_user_height_cm"
+        const val KEY_CAMERA_POSITION = "blind_helper_camera_position"
 
         private val FOLLOW_UP_PREFIX_REGEX =
             Regex("^(?:follow[- ]?up|ask again|追問)[\\s:：,，.。]*", RegexOption.IGNORE_CASE)
@@ -4422,6 +4477,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 "fire hydrant" -> "消防栓"
                 "stop sign" -> "停車牌"
                 "traffic light" -> "交通燈"
+                "wall" -> "牆"
                 "wall_or_door" -> "牆或門"
                 "close_surface", "obstacle" -> "障礙物"
                 "door", "closed door" -> "門"
@@ -4499,6 +4555,7 @@ class BlindHelperEntry : UniversalAppEntrySimple {
                 "fire hydrant" -> "Fire hydrant"
                 "stop sign" -> "Stop sign"
                 "traffic light" -> "Traffic light"
+                "wall" -> "Wall"
                 "wall_or_door" -> "Wall or door"
                 "close_surface", "obstacle" -> "Obstacle"
                 "door", "closed door" -> "Door"
