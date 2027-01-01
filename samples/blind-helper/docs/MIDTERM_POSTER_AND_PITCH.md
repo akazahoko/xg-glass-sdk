@@ -3,7 +3,7 @@
 > **Project:** HKUST ECE Final Year Project (**MZ02**) — *xg.glass: Unified Smart Glasses Development SDK* (Reference App: **Blind Helper**)  
 > **Supervisor:** Prof. Zili Meng (`zilim@ust.hk`)  
 > **Team:** CHAU Sai Fung (`21065388`) · CHEUNG Chin Ho (`21065338`) · FONG Ka Po (`21057628`)  
-> **Data Snapshot:** 2026-12-31 (`main` @ `349f831` — AI-first accuracy, `EN` ↔ `繁體中文` UI, `ObstaclePolicy`, guaranteed green box, Cloud JSON `1.0 s / 3.5 s / 1.8 s` fusion)  
+> **Data Snapshot:** 2027-01-01 (`main` @ `305f184` — 7 selectable local detectors + independent Hybrid Cloud toggle, `CameraAssistActivity` / Material 3 / landscape UI, P0/P1 profiling & frame cache, floor-calibrated metric depth, P4 `ForkDetector`, 7-model emulator benchmark & `docs/` consolidation)  
 > **Milestones:** **13 Jan 2027 (23:59)** upload progress report & **A0 vertical poster** (FYPMS) · **25 Jan 2027** poster stands ready (LTK/LTJ communal area) · **27 Jan 2027 (before 1:00 PM)** print & mount poster (up to HKD 200 reimbursed) · **27 Jan 2027 (1:45 PM reg · 2:00–5:30 PM, LTK)** ~5-minute pitch
 
 > **Privacy & Hygiene Note:** Contains zero API keys, secrets, or consumer phone brand/model names. All benchmark citations match [`benchmark_summary.md`](../benchmarks/results/benchmark_summary.md) and [`obstacle_benchmark_summary.md`](../benchmarks/results/obstacle_benchmark_summary.md) verbatim.
@@ -14,7 +14,7 @@
 
 **Target Format:** Built directly on the **official HKUST ECE Research Poster template** (`poster_template_final_2026.pptx`, **ONE slide only**, template canvas `950 × 1360 mm` / `37.40 × 53.54 in`, **printed in vertical A0 `841 × 1189 mm`**), **3-column grid**, **all graphics ≥ 300 effective DPI** (matte laminated print, budget ≤ HKD 200 reimbursed). Official HKUST ECE banner logo (`Picture 9`) is preserved intact alongside filled Title (`Table 1`) and Metadata (`Table 2`).
 
-**Generated File:** [`MIDTERM_POSTER.pptx`](MIDTERM_POSTER.pptx) (`3610 px` `fig1`, `3436 px` `fig2`, `3731 px` `fig3`, `1066 px` `qr_repo` → `329–402` effective DPI!).
+**Generated File:** [`MIDTERM_POSTER.pptx`](MIDTERM_POSTER.pptx) (`3610 px` `fig1`, `3436 px` `fig2`, `3600 px` `fig4` 7-model chart, `1066 px` `qr_repo` → `329–402` effective DPI!).
 
 **Visual Design System (Accessible, High-Contrast):**
 - **Primary Navy:** `#003366` (headers, table headers, banner background)
@@ -82,7 +82,7 @@
 **Key Milestone Snapshot (At a Glance):**
 - **4** hardware/simulator adapters wired to one `GlassesClient` contract
 - **16** bilingual Blind Helper commands (`EN` ↔ `繁體中文 (香港)` instant UI toggle)
-- **251+** automated tests (`83` `:core` + `4` `:app-contract` + `19` `:core-android` + `13` `:xgglass_app_logic` + `132` CLI pytest)
+- **269+** automated tests (`104` `:core` + `22` `:core-android` + `11` `:xgglass_app_logic` + `132` CLI pytest; full adapter matrix to be re-run post-refactor)
 - **0** crashes / `SIGSEGV` across continuous live E2E runs (`60/60` cloud + `12/12` offline trials)
 
 ---
@@ -152,7 +152,13 @@ flowchart TD
     MOT --> IM
 ```
 
-**Poster Caption:** One `UniversalAppEntrySimple` app runs unmodified across **Simulator, Rokid, RayNeo, and INMO** via default-safe `GlassesClient` APIs (`ocrExtract`, `detectorExtraction`, `estimateDepth`, `stopAudio`, `triggerHaptic`). On-device assets bundled uncompressed inside the APK: `blind_nav_ov.tflite` (`10.52 MB`, 70-class `YOLOE-26n @ 320px`), `efficientdet_lite0_int8.tflite` (`4.35 MB`), `efficientdet_lite2_int8.tflite` (`7.21 MB`), `yolov8n_float16.tflite` (`6.13 MB`), `midas_small_256_fp16.tflite` (`31.95 MB`), and `hand_landmarker.task` (`7.46 MB`).
+**Poster Caption:** One thin `BlindHelperEntry` (`xgglass_app_logic` keeps only 3 files; shared `AssistLanguage`, `ObstacleNarration`, `DetectionModelSelector`, decode & overlay helpers live in the SDK) runs unmodified across **Simulator, Rokid, RayNeo, and INMO** via default-safe `GlassesClient` APIs (`ocrExtract`, `detectorExtraction`, `estimateDepth`, `motionSensorLocation`, `stopAudio`, `triggerHaptic`). Bundled uncompressed on-device assets:
+- `blind_nav_ov.tflite` (`10.52 MB`, 70-class `YOLOE-26n @ 320px`)
+- `yolo11n_int8.tflite` (`4.38 MB`, Arm LiteRT INT8 COCO `640px` NCHW)
+- `ssd_mobilenet_v2_float16.tflite` (`5.92 MB`) + `ssd_mobilenet_v2_anchors.bin` (`196 KB`, `256px` raw-SSD)
+- `efficientdet_lite2_int8.tflite` (`7.21 MB`) & `efficientdet_lite0_int8.tflite` (`4.35 MB`)
+- `yolov8n_float16.tflite` (`6.13 MB`, 80-class COCO)
+- `midas_small_256_fp16.tflite` (`31.95 MB`, `32×32` metric depth grid) & `hand_landmarker.task` (`7.46 MB`)
 
 ---
 
@@ -172,30 +178,26 @@ flowchart TD
 | 8 | **Banknote / Price Tag** (`check_currency`) | Cloud + Offline OCR | HKD banknotes (`$10–$1,000`), Octopus screens & tags (+ optional Doc Framing); never guesses |
 | 9 | **Expiry / Medicine Label** (`check_expiry`) | Cloud + Offline OCR | Reads `EXP` / `Best Before` / `此日期前最佳` & dosage (+ optional Doc Framing); OCR retry |
 | 10 | **Retry / Retake** (`retry_last`) | Hybrid | Re-runs last capture/query (`LastAction`) on user request or bad capture |
-| 11 | **Toggle Wake Word** (`toggle_wake_word`) | On-Device | Hands-free `"Hey Glass"` / `"你好眼鏡"` (7 EN + 6 Cantonese phrases; pauses while speaking) |
-| 12 | **Start Obstacle Mode** (`obstacle_start`) | Offline-First + Depth | Real-time 5-way hazards, fused distance, TTC, drop-off, beacons & Quiet/Haptic-Only toggle |
+| 11 | **Toggle Wake Word** (`toggle_wake_word`) | On-Device | Hands-free `"Hey Glass"` / `"你好眼鏡"` (`IDLE_PASSIVE` energy gate; pauses while speaking) |
+| 12 | **Start Obstacle Mode** (`obstacle_start`) | Offline-First + Depth | 7 local models + indep. Hybrid Cloud JSON (`1s/3.5s`), calibrated depth, TTC, drop-off, **fork cues** & Quiet mode |
 | 13 | **Stop Obstacle Mode** (`obstacle_stop`) | Local Control | Cleanly stops stream, awaits async depth job, releases TFLite & logs run summary |
 | 14 | **Stop Speaking** (`stop_audio`) | Local Control | Instant barge-in cancellation across TTS and active Find-Object Radar |
 | 15 | **Identify Item / Color** (`identify_item`) | Hybrid (Close-Up) | Center `55%` crop + offline 12-color HSV ID + Vision AI item/color/text; offline fallback |
 | 16 | **Repeat Last Answer** (`repeat_last`) | Local Control | Replays last spoken reply on tap or voice (`"repeat last"`, `"講多次"`) |
 
-**Extra Hands-Free & Eyes-Free UX:** Follow-Up Q&A (`3` turns / `60 s`) · Auto-Connect on launch · Voice Help (`"what can you do"`) · Quiet/Haptic-Only Obstacle Mode · Audio Document-Framing Guide · Close-Up Color/Item ID · Tap / Long-Press / Volume shortcuts / TalkBack / Earcons.
+**Extra Hands-Free & Eyes-Free UX:** Full-screen `CameraAssistActivity` · Material 3 (light/dark/system) & Landscape · Hardware Zoom · Voice Gender · Merged 7-Model Selector + Independent Hybrid Cloud Toggle · Follow-Up Q&A (`3` turns / `60 s`) · Auto-Connect & Voice Help · Quiet/Haptic-Only Mode · Audio Document-Framing Guide · Close-Up Color/Item ID · Volume shortcuts / TalkBack / Earcons.
 
 ---
 
 ### 1.5 Column 2 — Safety & HK Localization Highlights
 
-**Safety-First Engineering:**
-- **3-Tier Priority Speech + Barge-In:** `URGENT` hazards interrupt `NORMAL` responses & `LOW` `"Path clear"` cues instantly (`1.15×` obstacle alerts, `1.25×` TTC, distance-jitter dedupe, `onStop()` mutex unlock).
-- **Guaranteed `#00E676` Green Box & `ObstaclePolicy` (`349f831`):** Pure-Kotlin `ObstaclePolicy` filters alerts to collision/trip hazards and large blocking obstacles (uncertain/low-confidence/`close_surface` speaks `"Obstacle"` / `"障礙物"`). `pinnedAlertBoxRef` (`2.5 s`) + `2.6 s` overlay freshness guarantee a green box on **all 4 alert paths** (Local TTC, Local spatial, MiDaS Depth, Cloud VLM).
-- **Tuned Cloud JSON Fusion (`349f831`):** Single-line JSON with `[ymin,xmin,ymax,xmax]` (`0..1000`) runs every **`1.0 s` walking / `3.5 s` stationary**, suppressing duplicates only when a specific local alert fired in the same direction within **`1.8 s`** (so Cloud clarifies generic depth warnings immediately).
-- **Door > Refrigerator Weighting (`b5300cc`):** `1.25×` door vs `0.60×` fridge priority + raw-top swap prevents closed doors from being misread as refrigerators.
-- **Approaching-Speed TTC Alerts:** Corridor-only `ApproachTracker` (`minSpeed = 0.95 m/s`, `2.8 s` cooldown) → urgent `1.25×` speech + stereo beep + `URGENT_DOUBLE` haptic.
-- **Step-Down / Drop-Off Heuristic:** `DepthAnalyzer` inspects lower-center floor bands (`x ∈ [0.30, 0.70]`) to warn of stairs-down / curbs ahead (`"Caution, step down or stairs ahead"` / `"小心，正前有落差或落樓梯"`).
-- **Auto-Offline Fallback:** After **2 consecutive cloud errors**, `VISION_AI` obstacle mode automatically switches to local `BALANCED_LITE2` + Depth; failed scene/Q&A/OCR calls fall back to `OV70` + `MLKIT_CHINESE`.
-- **Stillness Power-Saver:** Accelerometer `StillnessDetector` (`5 s` quiet) doubles depth interval & pauses `380 ms`/loop while standing still (with `3 s` post-alert guard).
-- **Capture Quality Auto-Retry:** Checks luma & sharpness (`TOO_DARK`, `OVEREXPOSED`, `TOO_BLURRY`) and auto-retakes once before alerting.
-- **Persistent Safety Notice Banner:** High-contrast amber banner on both Main and Settings screens (*assistive aid only; does not replace a white cane or guide dog*).
+**Safety-First Engineering (`305f184`):**
+- **ObstaclePolicy & Guaranteed `#00E676` Green Box:** Pure-Kotlin `ObstaclePolicy` filters alerts to hazards and large blocking obstacles (uncertain → `"Obstacle"` / `"障礙物"`); `pinnedAlertBoxRef` + `2.6 s` overlay freshness guarantee green boxes on **all 4 alert paths**.
+- **Floor-Calibrated Depth & Tracker:** `DepthCalibrator` (`32×32` metric grid, **93.8%–98.6%** valid rate) + `ObstacleTracker` IoU voting/EMA (**−71%** `Lite0` jitter) + `MotionSensorLocation` IMU gating (`HOST_DEVICE` on live phone/RayNeo/INMO vs `NONE` on Rokid/video).
+- **7 Local Models + Independent Hybrid Cloud:** Pick any local model with optional parallel Cloud JSON (`1.0 s` walk / `3.5 s` still; `1.8 s` same-direction dedupe lets Cloud clarify generic depth alerts immediately).
+- **Fork / Split-Road Detection (P4):** `ForkDetector` (`>= 2` consecutive metric depth frames + cloud JSON `fork_conf >= 0.6`) gives cautious `LOW`-priority EN/Cantonese cues, stereo beacons, quiet-mode support, `20 s` cooldown & `3.5 s` `"Path clear"` suppression (resets on depth failure/urgent hazard).
+- **P0/P1 Speed & Camera Smoothness:** `StageTimings` per stage, ref-counted `AndroidFrameDecodeCache`, reusable detector buffers & reused CameraX binding (`640×480 @ 15 FPS`, eliminating `1–2 s` unbind/rebind freezes).
+- **3-Tier Barge-In, TTC, Drop-Off & Power:** Instant urgent speech cut-in, corridor TTC (`0.95 m/s`, `2.8 s` cooldown), step-down check, stereo `"bib-bib"` beacons, `StillnessDetector` power-saver & 2-error auto-offline fallback.
 
 **Hong Kong Localization:**
 - **Zero-VPN AI Endpoint:** Routes directly to **HKUST GenAI API** (`hkust.azure-api.net`) using `api-key` auth (Google AI Studio Gemini API is region-blocked in HK).
@@ -231,6 +233,21 @@ flowchart TD
 
 *Note: Urgent total reflects per-trial logged urgent events; `emulator-5554` numbers reflect host-CPU `x86_64` debug execution without mobile NPU/GPU delegates. Re-run on a physical `arm64-v8a` phone before final FYP report latency claims.*
 
+#### Table C: 7-Model On-Device Benchmark (`2027-01-01`, `hkust_emulator`, 398 Frames/Mode, 0 Errors)
+*Source: [`model_benchmark_hkust_emulator.md`](../benchmarks/results/model_benchmark_hkust_emulator.md) & [`obstacle_accuracy_hkust_emulator.md`](../benchmarks/results/obstacle_accuracy_hkust_emulator.md). Rendered as `figures/fig4_7model_benchmark.png` on the poster.*
+
+| Mode | Det avg / p95 (ms) | Infer (ms) | Pre / Post (ms) | Total (ms) | Path F1 (raw / stab) | Person Rec | Door / Chair Rec | FA Rate (clear) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`ov70`** | 96.5 / 119 | 83.2 | 6.5 / 0.1 | 205.5 | 38.7% / **40.0%** | 87.2% | **3.8%** / **44.4%** | 30.7% / **28.0%** |
+| `mlkit` | **21.3 / 29** | **19.6** | 0.0 / 0.0 | **129.6** | 33.3% / 33.3% | 0.0% | 0.0% / 0.0% | 30.0% |
+| `yolo` (v8n) | 155.6 / 161 | 104.8 | 27.1 / 2.0 | 263.5 | 30.6% / 30.9% | **92.3%** | 0.0% / 22.2% | 29.3% / 28.7% |
+| `lite0` | **55.6 / 57** | 44.3 | 3.0 / 0.0 | 163.6 | 25.7% / 25.7% | 76.9% | 0.0% / 22.2% | 30.0% |
+| `ssd_mv2` | 78.1 / 82 | 24.7 | 4.1 / **29.4** | 186.0 | 24.1% / 24.1% | 89.7% | 0.0% / 22.2% | 30.0% |
+| `lite2` | 147.3 / 150 | 131.7 | 5.6 / 0.0 | 256.2 | 22.4% / 22.4% | 76.9% | 0.0% / 22.2% | 30.0% |
+| `yolo11n` | 211.3 / 219 | 133.6 | **67.0** / 2.0 | 321.6 | 21.4% / 21.4% | 89.7% | 0.0% / 22.2% | 28.0% |
+
+*All 7 modes kept **93.8%–98.6%** floor-calibration validity. `x86_64` emulator CPU timings only — re-run `benchmark_models.py` on physical `arm64-v8a` phone before final FYP report claims.*
+
 > **Before vs. After OV70 Fix Mini-Banner:** `0 → 14 Urgent + 18 Beacons` · `1.80 → 2.13 FPS (472.7 → 404.7 ms)` · `Closed Door / Escalator` vs `Refrigerator / Surfboard`
 >
 > **🏆 CALLOUT BOX — OV70 Tensor Fix & Semantic Win vs COCO / ML Kit**
@@ -261,8 +278,8 @@ Capture all 4 screenshots at native portrait resolution (`≥1080 px` wide), usi
   *Shows:* `Enlarge View (2.2x)` output displaying a targeted or finger-pointed sign/label rendered with **`Yellow on Black`** (or **`High Contrast`**) progressive 2-step upscale filter inside `ivPreview`.  
   *Poster caption:* `"Targeted / finger-pointed 2.2x enlarge with low-vision Yellow-on-Black enhancement."`
 - [ ] **Screenshot 3 — Settings & Safety Controls (`[PLACEHOLDER_S3_SETTINGS.png]`):**  
-  *Shows:* `SettingsActivity` scrolled to display **Performance Mode**, **Obstacle Sensitivity (`0.5x–2.0x`)**, **Enlarge View Filter**, **Hands-Free Wake Word**, **Accessibility & Audio** (Speech Speed, Verbosity, Earcons, Volume Shortcuts), and **Safety & Power** (Auto-Offline Fallback, Stillness Power-Saver). *(Mask/blur API key field completely!)*  
-  *Poster caption:* `"Unified SettingsManager controlling AI tier, low-vision UX, accessibility, and safety toggles."`
+  *Shows:* `SettingsActivity` scrolled to display **7-Model Detection Selector + Independent Hybrid Cloud Toggle**, **Obstacle Sensitivity (`0.5x–2.0x`)**, **Enlarge View Filter**, **Hands-Free Wake Word**, **Accessibility & Audio** (Speech Speed, Voice Gender, Verbosity, Earcons, Volume Shortcuts), and **Safety & Power** (Auto-Offline Fallback, Stillness Power-Saver). *(Mask/blur API key field completely!)*  
+  *Poster caption:* `"Unified SettingsManager controlling 7 local models, hybrid cloud toggle, accessibility & safety."`
 - [ ] **Screenshot 4 — HK Localization Demo (`[PLACEHOLDER_S4_HK_DEMO.png]`):**  
   *Shows:* `Blind Helper` Glasses Display output for a Hong Kong scenario — e.g., **HKD banknote / Octopus balance**, **Traffic Light / Crosswalk** with mandatory Cantonese/EN safety reminder, or **bilingual menu Smart OCR** with `[OCR: Vision AI (Online)]` source badge.  
   *Poster caption:* `"HK-localized Smart OCR / crosswalk / HKD mode with Cantonese output and safety reminder."`
@@ -272,10 +289,10 @@ Capture all 4 screenshots at native portrait resolution (`≥1080 px` wide), usi
 ### 1.8 Column 3 — Next Steps (Phase C Roadmap, Feb–Apr 2027)
 
 1. **Physical Smart Glasses Deployment:** Deploy & debug unmodified `BlindHelperEntry` on **Rokid, RayNeo, and INMO** hardware (BLE/Wi-Fi pairing, real camera FPS vs `photo-fallback`, temple gestures, open-ear speaker routing).
-2. **Physical `arm64-v8a` Phone Benchmarks:** Re-run `run_obstacle_benchmark.py` across all 4 modes on real mobile hardware (with CPU/GPU/NPU delegate profiling) to replace emulator `x86_64` latency numbers.
+2. **Physical `arm64-v8a` Phone Benchmarks:** Re-run `benchmark_models.py` across all 7 models on real mobile hardware (with CPU/GPU/NPU delegate profiling) to replace emulator `x86_64` latency numbers.
 3. **Custom HKUST Campus Dataset:** Capture 20–30 s clips & photos across campus stairs, escalators, curbs, glass doors, wet-floor signs, and bilingual menus; evaluate accuracy, drop-off recall, and TTC timing.
 4. **Volunteer & NGO User Evaluation:** Conduct supervised usability sessions with visually impaired/blindfolded volunteers measuring task completion time, latency CDF, false-alarm rate, Cantonese clarity, and System Usability Scale (SUS).
-5. **Final SDK Polish & Packaging:** Finalize [`docs/vision-assist-sdk-api.md`](../../../docs/vision-assist-sdk-api.md), integration templates, and regression tests (**`119`** Kotlin unit tests passing: `83` core + `4` app-contract + `19` core-android + `13` xgglass_app_logic; `132` CLI pytest passed, `2` skipped).
+5. **Final SDK Polish & Packaging:** Re-run full device-adapter test matrix, finalize [`docs/vision-assist-sdk-api.md`](../../../docs/vision-assist-sdk-api.md), integration templates, and regression tests (**`137`** latest Kotlin unit tests: `104` core + `22` core-android + `11` xgglass_app_logic; `132` CLI pytest passed, `2` skipped prior to refactor).
 
 ---
 
@@ -337,7 +354,7 @@ Capture all 4 screenshots at native portrait resolution (`≥1080 px` wide), usi
 - **Stage Cue:** Step to Column 3. Point to **Table A** → **Table B** → **Gold OV70 Callout Box**.
 - **Script (~170 words):**
   > "Every engineering choice is backed by data. First, we ran **60 Vision AI calls across 6 models** on HKUST GenAI. **`gemini-2.5-flash-lite`** averaged **1,537 milliseconds** with natural HK Cantonese and zero price hallucinations — our best default. **`gemini-3.8-flash`** nailed dense two-column menus at **7,088 milliseconds**, while `gemini-2.5-flash` truncated both menu runs due to hidden thinking tokens. Critically, `gpt-4o-mini` and local `qwen-vl` **fabricated menu prices** — proving why we never rely on `qwen-vl` for OCR.
-  > Second, we benchmarked **4 offline obstacle modes across 3 videos** — **12 of 12 runs, zero errors** on our `x86_64` emulator. **Lite0** hit **3.40 FPS** at **113.7 milliseconds**; **ML Kit** ran fastest per frame at **81.3 milliseconds** but emitted 36 generic `'object'` labels. And our **best engineering catch**: benchmarking revealed our YOLO tensor check misclassified `OV70` (`[1, 106, 2100]`) as end-to-end, silently returning **zero detections**. Fixing `YoloPostProcessor` pushed **OV70** to **2.13 FPS, 404.7 milliseconds, 14 urgent alerts, and 18 side beacons** — correctly labeling **escalators, traffic signs, closed doors, and shelves** instead of COCO's surfboards and trains. We also fixed ART's 65K `invokeSuspend` limit and a depth-thread `SIGSEGV` on stop, and our floor-calibrated metric depth + tracker cut `Lite0` distance jitter by **71%** while raising `OV70` path-blocked F1 from **33.1% to 37.9%** with **8 pp fewer false alarms**."
+  > Second, we benchmarked **all 7 on-device detectors across 3 HKUST walking clips** — **398 frames per mode, zero errors** — alongside 12 live-stream FPS runs on our `x86_64` emulator. **OV70** led indoor accuracy at **40.0% stable path-blocked F1**, **87.2% person recall**, **44.4% chair recall**, and the only non-zero door recall — while our tensor-layout fix lifted live OV70 alerts from **0 to 14 urgent and 18 side beacons** at **2.13 FPS**. **Lite0** was our fastest semantic COCO detector at **55.6 ms**, whereas **ML Kit** hit **21.3 ms** with zero semantic class recall. Floor-calibrated metric depth stayed valid on **93.8% to 98.6%** of frames, cutting `Lite0` distance jitter by **71%** and `OV70` false alarms by **8 percentage points**. We also fixed ART's 65K limit, stop-time `SIGSEGV`, and `1–2 s` CameraX freezes."
 
 ---
 
